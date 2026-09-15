@@ -134,26 +134,29 @@ async function runSplitTask(task) {
   }
   stage('shared-globals', { keys: Object.keys(shared) });
 
-  // 2) placeholder 转发（Proxy → 共享 table）
+  // 2) placeholder 转发（→ 共享 table）
+  // 注意：不能用 Proxy —— iOS 运行时疑似以【属性枚举】而非 [[Get]] 读取 imports 对象，
+  // 导致 Proxy 上的键不可见 → "missing import function"（Android 可接受 Proxy，但为跨端一致统一用普通对象）。
+  // placeholder 导入名 = 表索引（实测 1..21095）；多提供键无害。
+  const PH_MAX = 21095;
   let primaryTable = null;
   let secondaryLoaded = false;
   let placeholderCalls = 0;
   const madeFns = new Set();
-  const phNS = new Proxy({}, {
-    get(_t, prop) {
-      const idx = Number(prop);
-      const fwd = (...args) => {
+  const phNS = {};
+  for (let i = 0; i <= PH_MAX; i++) {
+    phNS[String(i)] = (function (idx) {
+      return function () {
         placeholderCalls++;
         const fn = primaryTable.get(idx);
         if (madeFns.has(fn)) {
-          throw new Error('placeholder ' + prop + '：table[' + idx + '] 仍为占位符（secondary 未填充）');
+          throw new Error('placeholder ' + idx + '：table[' + idx + '] 仍为占位符（secondary 未填充）');
         }
-        return fn(...args);
+        return fn.apply(null, arguments);
       };
-      madeFns.add(fwd);
-      return fwd;
-    },
-  });
+    })(i);
+  }
+  stage('placeholder-ns', { count: PH_MAX + 1 });
 
   // 3) instantiateWasm 钩子：primary → secondary（先于 glue ctors）→ 放行
   let primaryInstance = null;

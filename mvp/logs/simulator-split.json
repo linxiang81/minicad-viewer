@@ -1,5 +1,5 @@
 {
-  "at": "2026-09-15T06:32:54.826Z",
+  "at": "2026-09-15T06:38:18.012Z",
   "suite": "split",
   "env": {
     "batteryLevel": 100,
@@ -57,6 +57,6 @@
   "gate0": null,
   "gate05": null,
   "split": {
-    "result": "P0.5 拆分模式: PASS（8/8 件）\n两阶段实例化: 1862ms\nplaceholder 转发次数: 0\n解析总耗时: 484ms / 测量: 429ms\n  [capability] {\"type\":\"stage\",\"stage\":\"capability\",\"hasGlobalCtor\":true}\n  [shared-globals] {\"type\":\"stage\",\"stage\":\"shared-globals\",\"keys\":[\"%yn\",\"%zn\"]}\n  [primary-ready] {\"type\":\"stage\",\"stage\":\"primary-ready\",\"path\":\"pkg-cad/occt-primary.wasm.br\",\"exports\":796,\"hasTable\":true}\n  [secondary-ready] {\"type\":\"stage\",\"stage\":\"secondary-ready\",\"path\":\"pkg-step/occt-secondary.wasm.br\"}\n  [kernel-ready] {\"type\":\"stage\",\"stage\":\"kernel-ready\",\"instantiateMs\":1862,\"secondaryLoaded\":true,\"placeholderCalls\":0}"
+    "result": "P0.5 拆分模式: PASS（8/8 件）\n两阶段实例化: 1793ms\nplaceholder 转发次数: 0\n解析总耗时: 488ms / 测量: 437ms\n  [capability] {\"type\":\"stage\",\"stage\":\"capability\",\"hasGlobalCtor\":true}\n  [shared-globals] {\"type\":\"stage\",\"stage\":\"shared-globals\",\"keys\":[\"%yn\",\"%zn\"]}\n  [placeholder-ns] {\"type\":\"stage\",\"stage\":\"placeholder-ns\",\"count\":21096}\n  [primary-ready] {\"type\":\"stage\",\"stage\":\"primary-ready\",\"path\":\"pkg-cad/occt-primary.wasm.br\",\"exports\":796,\"hasTable\":true}\n  [secondary-ready] {\"type\":\"stage\",\"stage\":\"secondary-ready\",\"path\":\"pkg-step/occt-secondary.wasm.br\"}\n  [kernel-ready] {\"type\":\"stage\",\"stage\":\"kernel-ready\",\"instantiateMs\":1793,\"secondaryLoaded\":true,\"placeholderCalls\":0}"
   }
 }
