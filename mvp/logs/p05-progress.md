@@ -173,14 +173,98 @@ filletbox 5804.696/1989.451/918.796、compound 12000/4400/960）+ 一次异常�
 
 **规范**：所有跨调用中间产物一律写入 `~/`（WSL 原生）或 `/mnt/e/...`（Windows 侧），**不要用 `/tmp`**。
 
-## 7. 下一步
+## 6.5 【重大进展】P0.5 完成：拆分 + externalize + 联调全部打通
+
+### 6.5.1 拆分方案（按名 keep-funcs）
+
+**根因修复**：`--split-funcs` / `--keep-funcs` 需匹配 **binaryen 转义名**：
+`(`→`\28`、`)`→`\29`、`,`→`\2c`、空格→`\20`、`[`→`\5b`、`]`→`\5d`、`;`→`\3b`、`\`→`\5c`
+（`:`, `<`, `>`, `&`, `*`, `~` 等**不**转义）。工具：`mvp/tools/p05-escape-funcs.mjs`
+
+**BREP 闭包提取**：`poc-trim-brep` + `-g` 重链 → **9,861 个函数**（= BREP-only 构建经 DCE 后的精确闭包）。
+
+**拆分**（在 20.3MB 带名 base.wasm 上）：
+
+| 模块 | raw（strip 后） | **brotli q11** | 判定 |
+|---|---|---|---|
+| **primary**（BREP 核心） | 6.34 MiB | **1,801 KB（1.759 MiB）** | ✅ < 1.85 MiB |
+| **secondary**（STEP 闭包） | 7.18 MiB | **896 KB（0.875 MiB）** | ✅ 余量充足 |
+
+### 6.5.2 ABI 分析（externalize 目标）
+
+```
+secondary imports: 781 func + 1 memory + 1 table + 2 mutable global（%yn/%zn）
+primary exports  : 794 func + memory + table + 2 mutable global
+placeholder 导入 : 14,684 个 "placeholder.deferred".<tableIndex>
+secondary elem   : 1,339 段 → 写入共享 table 的真实函数
+```
+
+| global | 初值 | 用途 |
+|---|---|---|
+| `%yn`（原 $global$0） | **10,934,640** | 堆栈指针（__stack_pointer） |
+| `%zn`（原 $global$1） | **0** | runtime 全局 |
+
+### 6.5.3 Externalize 实现（iOS 兼容的关键）
+
+把「primary 定义并导出、secondary 从 primary 导入」改为「**双方从 `shared`（JS 创建）导入**」：
+
+- `primary`：删除 2 个 global 定义与导出，改为 `(import "shared" "%yn|%zn" (global (mut i32)))`
+- `secondary`：`(import "primary" "%yn|%zn" ...)` → `(import "shared" ...)`
+- 体积**完全不变**（transform 是等价的）
+- 工具：`mvp/occt-trim/scripts/p05-externalize.sh`（WAT 文本层转换 + `wasm-as` 重组）
+
+### 6.5.4 Node 联调结果（**PASS**）
+
+加载顺序（关键）：
+
+```js
+const g0 = new WebAssembly.Global({value:'i32',mutable:true}, 10934640);
+const g1 = new WebAssembly.Global({value:'i32',mutable:true}, 0);
+const shared = { '%yn': g0, '%zn': g1 };
+// 1) 实例化 primary：glue 的 env imports + 注入 shared + placeholder.deferred(Proxy→table.get(idx))
+// 2) 【在 glue 运行 __wasm_call_ctors 之前】实例化 secondary(imports={primary:primary.exports, shared})
+//    → secondary 的 elem 段把真实函数写入共享 table
+// 3) 放行 glue 继续启动（embind 注册）
+```
+
+```
+secondary 已在 primary 启动前完成填充（elem 段写入共享 table）
+primary 已实例化（embind kernel 就绪）
+importStep(box.step): 110ms vol=6000.000 area=2200.000 len=480.000 edges=12 tris=12
+fromBREP(box.brep):    3ms vol=6000.000
+Golden: {volume:true, area:true, length:true, edgeCount:true, triangles:true}
+P05_NODE_TEST_PASS
+```
+
+**结论**：STEP 路径（经 secondary）与 BREP 路径（primary 内）**均数值正确**，且使用 **Gate 0.5 验证过的 iOS 可用 ABI**
+（JS-created Global；**不再依赖 WASM 导出的 mutable global**）。
+
+### 6.5.5 打包方案（体积已验证）
+
+| 分包 | 内容 | 大小 | 判定 |
+|---|---|---|---|
+| **pkg-cad** | primary-ext.wasm.br（1,801 KB）+ pages | ~1,806 KB | ✅ < 2,048 KB |
+| **pkg-step** | secondary-ext.wasm.br（896 KB） | 896 KB | ✅ |
+| 主包 | **glue 285 KB（-g 版未压缩）** + assets 163 + pages + workers | ~840 KB | ✅ |
+
+> **glue 不放 pkg-cad**：OCCT 全在 Worker 内，glue 只需 worker 可 require → 放主包 worker 目录。
+> 若放 pkg-cad 则 1,801+285=2,086 KB 会超限；放主包则两侧都舒适。
+> （生产可进一步用 DevTools `minified:true` 或 terser 压缩 -g glue）
+
+### 6.5.6 性能注记
+
+`importStep` 110ms（拆分后）vs 拆分前 ~14ms —— 占位符转发经 **JS trampoline**（每次调用一次 JS 往返）。
+POC 阶段可接受；生产若需优化，可考虑 binaryen 的 wasm-level trampoline 或 JSPI（指引 §8.2）。
+
+## 7. 下一步（真机验证前已完成的部分）
 
 | # | 任务 | 状态 |
 |---|---|---|
 | 1 | name 段链路（对象/链接/wasm-opt 三处 `-g` + `--strip-dwarf`） | ✅ |
-| 2 | 按名拆分（`--split-funcs`，3,550 个名） | ⚠️ 名单未命中（secondary 1KB）→ 已改走 profile |
-| 3 | **profile 路线**：`--instrument` + harness 采集 | ✅（含 glue 命名空间 `a`/`env` 的根因修复） |
-| 4 | `--profile` 拆分（两轮 workload） | ✅ 机制成立：primary 3.92 MB / secondary 10.64 MB（strip 后） |
-| 5 | **使 secondary 收敛到 ≤ ~1.85 MB br** | ⏳ 见 §5.4（建议先做路径 B：修名称转义 + `--split-funcs`） |
-| 6 | global externalize（目标仅 1 个 `%Yo`，i32 mut） | ⏳（secondary 侧无需跨模块 global，ABI 简单） |
-| 7 | 真实 STEP 真机（Android/iOS）+ Golden + 11 项闭环 | ⏳ |
+| 2 | binaryen 转义名匹配（`--split-funcs`/`--keep-funcs`） | ✅ |
+| 3 | BREP 闭包提取（9,861 函数） + 按名拆分 | ✅ |
+| 4 | **体积达标**：primary 1,801 KB / secondary 896 KB | ✅ |
+| 5 | **ABI externalize**（2 个 global → JS 创建 shared） | ✅ |
+| 6 | **Node 联调**：importStep + fromBREP + Golden 全 PASS | ✅ |
+| 7 | 打包进小程序（primary→pkg-cad / secondary→pkg-step / glue→主包 worker） | ⏳ 下一步 |
+| 8 | **真机验证**（Android / iOS，用户执行） | ⏳ |
