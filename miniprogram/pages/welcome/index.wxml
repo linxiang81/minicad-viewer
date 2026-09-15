@@ -1,0 +1,36 @@
+<view class="page">
+  <view class="hero">
+    <view class="title">数模快读</view>
+    <view class="sub">STEP / STP / STL / BREP · 纯本地 3D 查看与测量</view>
+    <button class="btn btn-block pick" bindtap="onPickFile" loading="{{loading}}" disabled="{{loading}}">选择文件打开</button>
+    <view class="hint">从微信聊天中选择 CAD 文件</view>
+  </view>
+
+  <view class="section">
+    <view class="sec-title">{{tip}}</view>
+    <view wx:if="{{hasHistory}}" class="list">
+      <view wx:for="{{history}}" wx:key="savedPath" class="item card"
+            data-item="{{item}}" bindtap="onTapItem" bindlongpress="onLongPressItem">
+        <view class="row-between">
+          <view class="name">{{item.name}}</view>
+          <view class="tag">{{item.format}}</view>
+        </view>
+        <view class="row-between meta">
+          <text class="muted">{{item.sizeText}}</text>
+          <text class="muted">{{item.timeText}}</text>
+        </view>
+      </view>
+    </view>
+    <view wx:else class="empty muted">打开过的模型会显示在这里，可离线查看</view>
+  </view>
+
+  <view class="section">
+    <view class="sec-title">示例模型（模拟器自测）</view>
+    <view class="samples">
+      <view class="sample card" data-key="box.step" bindtap="onLoadSample">方盒 STEP</view>
+      <view class="sample card" data-key="box.brep" bindtap="onLoadSample">方盒 BREP</view>
+      <view class="sample card" data-key="compound.step" bindtap="onLoadSample">复合体 STEP</view>
+      <view class="sample card" data-key="box.stl" bindtap="onLoadSample">方盒 STL</view>
+    </view>
+  </view>
+</view>

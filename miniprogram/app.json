@@ -1,0 +1,49 @@
+{
+  "pages": [
+    "pages/welcome/index",
+    "pages/viewer/index"
+  ],
+  "subpackages": [
+    {
+      "root": "pkg-cad",
+      "name": "pkg-cad",
+      "pages": [
+        "pages/warmup/index"
+      ]
+    },
+    {
+      "root": "pkg-step",
+      "name": "pkg-step",
+      "pages": [
+        "pages/loading/index"
+      ]
+    }
+  ],
+  "preloadRule": {
+    "pages/welcome/index": {
+      "network": "all",
+      "packages": [
+        "pkg-cad"
+      ]
+    }
+  },
+  "workers": "workers",
+  "window": {
+    "backgroundTextStyle": "dark",
+    "navigationBarBackgroundColor": "#0f172a",
+    "navigationBarTitleText": "数模快读",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#0b1220"
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents",
+  "supportedMaterials": [
+    {
+      "materialType": "application/step",
+      "name": "用${nickname}查看3D",
+      "desc": "查看3D模型并测量",
+      "path": "pages/viewer/index"
+    }
+  ]
+}

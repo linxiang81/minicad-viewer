@@ -1,0 +1,85 @@
+// welcome — 首页：文件历史 + 选文件入口（F1.3 / F2）
+const history = require('../../core/history');
+const { pickFile, saveToUserData, writeBufferToUserData, detectFormat, UnsupportedError } = require('../../core/file-intake');
+const samples = require('../../assets/samples');
+
+function strToBuf(s) {
+  const a = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 0xff;
+  return a.buffer;
+}
+
+Page({
+  data: { history: [], hasHistory: false, loading: false, tip: '' },
+
+  onLoad() { this.refresh(); },
+  onShow() { this.refresh(); },
+
+  refresh() {
+    const list = history.pruneMissing();
+    this.setData({ history: list, hasHistory: list.length > 0, tip: list.length ? '最近文件' : '还没有打开过的模型' });
+  },
+
+  async onPickFile() {
+    if (this.data.loading) return;
+    this.setData({ loading: true });
+    try {
+      const f = await pickFile();
+      const { savedPath } = await saveToUserData(f.tempFilePath, f.name, f.format);
+      history.add({ name: f.name, format: f.format, size: f.size, ts: Date.now(), savedPath });
+      wx.navigateTo({ url: this.viewerUrl(savedPath, f.name, f.format, f.size) });
+    } catch (e) {
+      if (e instanceof UnsupportedError) this.toast(e.message, 3500);
+      else if (/取消/.test(e.message)) this.toast('');
+      else this.toast(e.message || '打开失败');
+    } finally {
+      this.setData({ loading: false });
+      this.refresh();
+    }
+  },
+
+  async onLoadSample(e) {
+    const key = e.currentTarget.dataset.key;
+    const text = samples[key];
+    if (!text) return this.toast('示例不可用');
+    this.setData({ loading: true });
+    try {
+      const format = detectFormat('.' + key.split('.').pop());
+      const name = key.replace(/\./g, '_') + '.' + format;
+      const buf = strToBuf(text);
+      const { savedPath } = await writeBufferToUserData(buf, name, format);
+      history.add({ name, format, size: buf.byteLength, ts: Date.now(), savedPath });
+      wx.navigateTo({ url: this.viewerUrl(savedPath, name, format, buf.byteLength) });
+    } catch (err) {
+      this.toast(err.message || '加载示例失败');
+    } finally {
+      this.setData({ loading: false });
+      this.refresh();
+    }
+  },
+
+  onTapItem(e) {
+    const item = e.currentTarget.dataset.item;
+    if (!item || !item.savedPath) return;
+    wx.navigateTo({ url: this.viewerUrl(item.savedPath, item.name, item.format, item.size) });
+  },
+
+  onLongPressItem(e) {
+    const item = e.currentTarget.dataset.item;
+    if (!item) return;
+    const self = this;
+    wx.showActionSheet({
+      itemList: ['删除'],
+      itemColor: '#ef4444',
+      success(res) {
+        if (res.tapIndex === 0) { history.remove(item.savedPath); self.refresh(); self.toast('已删除'); }
+      },
+    });
+  },
+
+  viewerUrl(savedPath, name, format, size) {
+    return `/pages/viewer/index?savedPath=${encodeURIComponent(savedPath)}&name=${encodeURIComponent(name || '')}&format=${format || ''}&size=${size || 0}`;
+  },
+
+  toast(msg, dur) { if (msg) wx.showToast({ title: msg, icon: 'none', duration: dur || 2200 }); },
+});

@@ -1,0 +1,85 @@
+// model.js — 统一模型加载入口：读文件 → 路由(STL 主线程 / STEP·BREP 走 Worker) → 产出 ParsedModel。
+// 产出形状（与 PRD §9 一致）：
+//   { metadata, mesh:{positions,normals,indices}, edges, edgePoints, edgeGroups, bbox, measures }
+const { readFileBuffer } = require('./file-intake');
+const { parseSTL } = require('./stl-parser');
+const { translate } = require('./errors');
+
+function emptyEdges() { return []; }
+
+// 归一化 worker 回传的二进制：可能是 typed array（真机）、ArrayBuffer（buffer 档）
+// 或普通数组（模拟器 JSON 通道）。统一还原为指定类型的 typed array。
+function toTyped(x, Ctor) {
+  if (!x) return new Ctor(0);
+  if (x instanceof Ctor) return x;
+  if (Array.isArray(x)) return new Ctor(x);
+  if (typeof x.byteLength === 'number' && typeof x.slice === 'function' && typeof x.length !== 'number') {
+    return new Ctor(x);
+  }
+  // 退化的普通对象（{}）：无法还原
+  return new Ctor(0);
+}
+
+function normalizeResult(res) {
+  if (!res || !res.mesh) return res;
+  res.mesh = {
+    positions: toTyped(res.mesh.positions, Float32Array),
+    normals: toTyped(res.mesh.normals, Float32Array),
+    indices: toTyped(res.mesh.indices, Uint32Array),
+  };
+  res.edgePoints = res.edgePoints ? toTyped(res.edgePoints, Float32Array) : null;
+  res.edgeGroups = res.edgeGroups ? toTyped(res.edgeGroups, Int32Array) : null;
+  res.faceGroups = res.faceGroups ? toTyped(res.faceGroups, Int32Array) : null;
+  return res;
+}
+
+// 从 history/chooseMessageFile 落盘后的 savedPath 加载
+async function loadModel({ savedPath, name, format, size, bridge }) {
+  const t0 = Date.now();
+  let buf;
+  try {
+    buf = await readFileBuffer(savedPath);
+  } catch (e) {
+    throw e;
+  }
+
+  if (format === 'stl') {
+    const m = parseSTL(buf);
+    return {
+      metadata: { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: 'STL' },
+      mesh: { positions: m.positions, normals: m.normals, indices: m.indices },
+      edges: emptyEdges(),
+      edgePoints: null,
+      edgeGroups: null,
+      bbox: m.bbox,
+      measures: {
+        triangleCount: m.indices.length / 3,
+        positionCount: m.positions.length / 3,
+        volume: null, area: null, length: null, edgeCount: 0,
+        surfaceArea: null,
+      },
+    };
+  }
+
+  const method = format === 'brep' ? 'fromBREP' : 'importStep';
+  if (!bridge.isReady()) {
+    await bridge.ensureReady();
+  }
+  let res;
+  try {
+    res = await bridge.parse({ fileName: name, method, data: buf });
+  } catch (e) {
+    const t = translate(e);
+    const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
+    throw err;
+  }
+  // worker 结果字段：mesh/edges/edgePoints/edgeGroups/bbox/measures/metadata
+  normalizeResult(res);
+  res.metadata = res.metadata || {};
+  res.metadata.sourceFile = name;
+  res.metadata.fileSize = size;
+  res.metadata.format = format === 'brep' ? 'BREP' : 'STEP';
+  return res;
+}
+
+module.exports = { loadModel };

@@ -1,0 +1,5 @@
+<view class="wrap">
+  <view class="ok">3D 核心组件已就绪</view>
+  <view class="s">可返回查看模型</view>
+  <button class="btn" bindtap="back">返回</button>
+</view>

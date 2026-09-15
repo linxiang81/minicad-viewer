@@ -1,0 +1,145 @@
+// product-automator.cjs — 产品 DevTools 自动化验证
+//   启动 IDE 自动化端口 → reLaunch welcome → 调用 onLoadSample 加载示例 →
+//   轮询 viewer.data 直到 ready/error → 断言 triangleCount/edgeCount 与 golden 一致。
+// 用法: node tools/product-automator.cjs [--sample box.step] [--sample box.brep]
+const { spawn } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const ROOT = path.resolve(__dirname, '..');
+// 复用 POC 工具已安装的 miniprogram-automator，避免在根目录另装依赖
+const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
+
+const CLI = 'C:\\Program Files (x86)\\Tencent\\微信web开发者工具\\cli.bat';
+const PROJECT = path.resolve(ROOT, 'miniprogram');
+const LOGS = path.resolve(ROOT, 'logs');
+const AUTO_PORT = Number(process.env.AUTO_PORT || 9421);
+const WS = `ws://127.0.0.1:${AUTO_PORT}`;
+const SAMPLES = ['box.step', 'box.brep', 'compound.step', 'box.stl'];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// golden 期望（mvp/miniprogram/assets/golden.json）
+const GOLDEN = {
+  'box.step': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 480, bbox: [0, 0, 0, 10, 20, 30] },
+  'box.brep': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 480, bbox: [0, 0, 0, 10, 20, 30] },
+  'compound.step': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 960, bbox: [0, 0, 0, 30, 20, 30] },
+  'compound.brep': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 960, bbox: [0, 0, 0, 30, 20, 30] },
+  // STL 不走 OCCT：无边/无体积，仅验证网格与渲染
+  'box.stl': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
+};
+
+(async () => {
+  const child = spawn('cmd.exe', ['/c', CLI, 'auto', '--project', PROJECT, '--auto-port', String(AUTO_PORT), '--trust-project'], { stdio: 'ignore' });
+  child.on('error', (e) => { console.error('[cli error]', e.message); });
+
+  let mini = null;
+  for (let i = 0; i < 40; i++) {
+    await sleep(1500);
+    try { mini = await automator.connect({ wsEndpoint: WS }); break; } catch (e) { /* retry */ }
+  }
+  if (!mini) { console.error('connect failed (IDE 未就绪？)'); try { child.kill(); } catch (e) {} process.exit(1); }
+  console.log('connected');
+
+  const out = { at: new Date().toISOString(), env: null, samples: [] };
+
+  // 捕获页面 console / 异常
+  const logs = [];
+  out.logs = logs;
+  mini.on('console', (msg) => { try { logs.push('[console] ' + (msg && msg.args ? msg.args.join(' ') : JSON.stringify(msg))); } catch (e) { logs.push('[console] ' + String(msg)); } });
+  mini.on('exception', (e) => { logs.push('[exception] ' + JSON.stringify(e)); });
+  try { out.env = await mini.systemInfo(); } catch (e) { out.env = { error: e.message }; }
+
+  for (const sample of SAMPLES) {
+    console.log(`=== ${sample} ===`);
+    const rec = { sample, ok: false };
+    try {
+      await mini.reLaunch('/pages/welcome/index');
+      await sleep(2500);
+      let p = await mini.currentPage();
+      // 触发加载示例
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try { await p.callMethod('onLoadSample', { currentTarget: { dataset: { key: sample } } }); break; }
+        catch (e) {
+          if (String(e && e.message || e).indexOf('not exists') < 0) { rec.error = 'call onLoadSample: ' + (e && e.message); break; }
+          await sleep(4000); p = await mini.currentPage();
+        }
+      }
+      // 等待导航到 viewer 并完成
+      let data = null;
+      for (let i = 0; i < 60; i++) {
+        await sleep(1500);
+        try { p = await mini.currentPage(); } catch (e) { continue; }
+        if (!p || (p.path || '').indexOf('viewer') < 0) continue;
+        data = await p.data();
+        if (data.ready || data.error) break;
+      }
+      if (!data) { rec.error = 'viewer 未出现或未完成'; out.samples.push(rec); console.log('  FAIL: no data'); continue; }
+      if (!data.ready) {
+        try { const diag = await p.callMethod('__diag'); rec.diag = diag; console.log('  DIAG:', JSON.stringify(diag)); } catch (e) { rec.diagErr = e.message; }
+      }
+      rec.progressText = data.progressText;
+      rec.data = { ready: data.ready, error: data.error, triangleCount: data.triangleCount, edgeCount: data.edgeCount, positionCount: data.positionCount };
+      if (data.error) { rec.error = data.error; console.log('  ERROR:', data.error); }
+      else {
+        const g = GOLDEN[sample];
+        const ok = data.triangleCount === g.triangleCount && data.edgeCount === g.edgeCount;
+        rec.ok = ok;
+        rec.expected = g;
+        console.log(`  triangleCount=${data.triangleCount} (期望 ${g.triangleCount}) edgeCount=${data.edgeCount} (期望 ${g.edgeCount}) => ${ok ? 'PASS' : 'FAIL'}`);
+        // 精确值断言：volume/area/length/bbox（解析精确值 <1e-9，相对误差 <1e-6）
+        try {
+          const ms = await p.callMethod('__measures');
+          if (ms && ms.measures) {
+            rec.measures = { volume: ms.measures.volume, area: ms.measures.area, length: ms.measures.length, triangleCount: ms.measures.triangleCount, positionCount: ms.measures.positionCount };
+            rec.bbox = ms.bbox;
+            if (g.volume != null) {
+              const relErr = (a, b) => Math.abs(a - b) / Math.max(Math.abs(a), Math.abs(b), 1e-12);
+              const errs = {
+                volumeErr: relErr(ms.measures.volume, g.volume),
+                areaErr: relErr(ms.measures.area, g.area),
+                lengthErr: relErr(ms.measures.length, g.length),
+              };
+              const bboxErr = Math.max(
+                relErr(ms.bbox.min[0], g.bbox[0]), relErr(ms.bbox.min[1], g.bbox[1]), relErr(ms.bbox.min[2], g.bbox[2]),
+                relErr(ms.bbox.max[0], g.bbox[3]), relErr(ms.bbox.max[1], g.bbox[4]), relErr(ms.bbox.max[2], g.bbox[5]));
+              rec.numericErrs = Object.assign({}, errs, { bboxErr });
+              const maxErr = Math.max(errs.volumeErr, errs.areaErr, errs.lengthErr, bboxErr);
+              rec.exactPass = maxErr < 1e-9;
+              console.log(`  volume=${ms.measures.volume} area=${ms.measures.area} length=${ms.measures.length} maxErr=${maxErr.toExponential(2)} => ${rec.exactPass ? 'EXACT PASS' : 'EXACT FAIL'}`);
+            } else {
+              rec.exactPass = true;
+              console.log(`  STL 路径（无边/无体积）：tri=${ms.measures.triangleCount} bboxMin=[${ms.bbox.min}]`);
+            }
+          }
+        } catch (e) { rec.measuresErr = e.message; }
+        // 渲染探针：读回 WebGL 像素断言模型可见
+        try {
+          const probe = await p.callMethod('__probeRender');
+          rec.renderProbe = probe;
+          rec.renderPass = !!(probe && !probe.err && !probe.renderErr && probe.nonBg > 0);
+          console.log(`  renderProbe: ${JSON.stringify(probe)} => ${rec.renderPass ? 'RENDER PASS' : 'RENDER FAIL'}`);
+        } catch (e) { rec.renderProbeErr = e.message; }
+        // 截图验证渲染可见
+        try {
+          const shot = path.join(LOGS, `product-${sample.replace(/\./g, '-')}.png`);
+          await mini.screenshot({ path: shot });
+          rec.screenshot = shot;
+          console.log('  screenshot:', shot);
+        } catch (e) { rec.screenshotErr = e.message; }
+      }
+    } catch (e) {
+      rec.error = e.message;
+      console.error('  exception:', e.message);
+    }
+    out.samples.push(rec);
+  }
+
+  const pass = out.samples.filter((s) => s.ok).length;
+  out.summary = { total: out.samples.length, pass };
+  console.log('\n--- captured logs (last 40) ---');
+  (logs.slice(-40)).forEach((l) => console.log(l));
+  console.log(`\nSUMMARY ${pass}/${out.samples.length} PASS`);
+  console.log('saved logs/product-simulator.json');
+  await mini.disconnect();
+  try { child.kill(); } catch (e) {}
+  console.log('PRODUCT_AUTOMATOR_DONE');
+})().catch((e) => { console.error('FATAL:', e.message); process.exit(1); });

@@ -1,0 +1,31 @@
+.viewer { position: relative; width: 100vw; height: 100vh; background: #0b1220; overflow: hidden; }
+.gl { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+.topbar { position: absolute; top: 0; left: 0; right: 0; padding: 20rpx 24rpx 16rpx; background: linear-gradient(to bottom, rgba(11,18,32,0.9), rgba(11,18,32,0)); z-index: 5; }
+.tname { color: #e5edff; font-size: 30rpx; font-weight: 600; word-break: break-all; }
+.tmeta { margin-top: 8rpx; display: flex; align-items: center; gap: 14rpx; font-size: 24rpx; }
+.tag { color: #60a5fa; border: 2rpx solid #3b82f6; padding: 0 12rpx; border-radius: 999rpx; font-size: 22rpx; }
+.muted { color: #9aa7c7; }
+
+.overlay { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20rpx; background: rgba(11,18,32,0.92); }
+.spin { width: 64rpx; height: 64rpx; border: 6rpx solid #1f2c47; border-top-color: #3b82f6; border-radius: 50%; animation: sp 0.8s linear infinite; }
+.ptext { color: #cfe3ff; font-size: 28rpx; }
+.pbar { width: 60%; height: 8rpx; background: #1f2c47; border-radius: 999rpx; overflow: hidden; }
+.pfill { height: 100%; background: #3b82f6; transition: width 0.2s; }
+.err { color: #fecaca; font-size: 30rpx; max-width: 80%; text-align: center; }
+@keyframes sp { to { transform: rotate(360deg); } }
+
+.toolbar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; gap: 12rpx; flex-wrap: wrap; padding: 16rpx 18rpx calc(16rpx + env(safe-area-inset-bottom)); background: linear-gradient(to top, rgba(11,18,32,0.95), rgba(11,18,32,0)); }
+.tbtn { padding: 14rpx 24rpx; border-radius: 14rpx; background: #18243f; color: #cfe3ff; font-size: 26rpx; border: 2rpx solid #1f2c47; }
+.tbtn.on { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+.tbtn.ghost { background: transparent; }
+
+.mpanel { position: absolute; left: 18rpx; right: 18rpx; bottom: calc(120rpx + env(safe-area-inset-bottom)); z-index: 15; background: #111a2e; border: 2rpx solid #1f2c47; border-radius: 18rpx; padding: 22rpx 24rpx; }
+.mph { margin-bottom: 14rpx; }
+.mtitle { color: #e5edff; font-size: 28rpx; font-weight: 600; }
+.mclose { color: #9aa7c7; font-size: 40rpx; line-height: 1; padding: 0 8rpx; }
+.mrow { display: flex; justify-content: space-between; padding: 8rpx 0; }
+.mlab { color: #9aa7c7; font-size: 26rpx; }
+.mval { color: #e5edff; font-size: 26rpx; }
+.mono { font-family: "SFMono-Regular", "Menlo", monospace; }
+.mact { display: flex; gap: 14rpx; margin-top: 16rpx; }

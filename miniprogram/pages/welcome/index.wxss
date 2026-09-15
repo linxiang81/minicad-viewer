@@ -1,0 +1,16 @@
+.page { min-height: 100vh; padding: 32rpx 28rpx 60rpx; }
+.hero { padding: 32rpx 8rpx 16rpx; }
+.title { font-size: 52rpx; font-weight: 700; color: #e5edff; }
+.sub { margin-top: 10rpx; color: #9aa7c7; font-size: 26rpx; }
+.pick { margin-top: 32rpx; }
+.hint { margin-top: 16rpx; color: #6b7; font-size: 24rpx; text-align: center; }
+.section { margin-top: 40rpx; }
+.sec-title { color: #9aa7c7; font-size: 26rpx; margin-bottom: 18rpx; padding-left: 8rpx; }
+.list { display: flex; flex-direction: column; gap: 18rpx; }
+.item { display: flex; flex-direction: column; gap: 10rpx; }
+.name { color: #e5edff; font-size: 30rpx; word-break: break-all; }
+.tag { font-size: 22rpx; color: #60a5fa; border: 2rpx solid #3b82f6; padding: 2rpx 14rpx; border-radius: 999rpx; }
+.meta { font-size: 24rpx; }
+.empty { padding: 40rpx 8rpx; text-align: center; }
+.samples { display: flex; gap: 18rpx; flex-wrap: wrap; }
+.sample { flex: 1 1 30%; text-align: center; color: #cfe3ff; font-size: 26rpx; }

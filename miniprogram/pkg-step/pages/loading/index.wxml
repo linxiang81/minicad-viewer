@@ -1,0 +1,5 @@
+<view class="loading">
+  <view class="spin"></view>
+  <view class="t">正在准备 3D 组件…</view>
+  <view class="s">首次打开需要下载 STEP 解析模块</view>
+</view>
