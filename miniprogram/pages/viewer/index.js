@@ -76,6 +76,7 @@ Page({
     showInfo: false, modelInfo: null,
     modelKind: 'occt',
     canvasW: 0, canvasH: 0,
+    navTop: 26, navRight: 24, panelTop: 84, statusBarHeight: 20,
   },
 
   onLoad(options) {
@@ -130,6 +131,27 @@ Page({
     };
     try { wx.onThemeChange(this._onThemeChange); } catch (e) {}
     try { wx.showShareMenu({ menus: ['shareAppMessage'] }); } catch (e) {}
+    // 自定义导航栏避让：状态栏（时间/电量）与微信胶囊无法隐藏，改为下移 + 让出胶囊宽度
+    this._applyNavInsets();
+  },
+
+  _applyNavInsets() {
+    let statusBarHeight = 20;
+    let navRight = 24;
+    let winW = 375;
+    try {
+      const win = (typeof wx.getWindowInfo === 'function') ? wx.getWindowInfo() : wx.getSystemInfoSync();
+      statusBarHeight = win.statusBarHeight || 20;
+      winW = win.windowWidth || 375;
+    } catch (e) {}
+    try {
+      if (typeof wx.getMenuButtonBoundingClientRect === 'function') {
+        const cap = wx.getMenuButtonBoundingClientRect();
+        if (cap && cap.width) navRight = Math.max(24, (winW - cap.left) + 8);
+      }
+    } catch (e) {}
+    const navTop = statusBarHeight + 6;
+    this.setData({ navTop, navRight, panelTop: navTop + 58, statusBarHeight });
   },
 
   onReady() { this.initCanvas(); },
@@ -538,6 +560,7 @@ Page({
       scene: (() => { try { return wx.getEnterOptionsSync().scene; } catch (e) { return null; } })(),
       forward: this.forward ? { name: this.forward.name, format: this.forward.format, size: this.forward.size } : null,
       source: this.params && this.params.source,
+      navInsets: { navTop: this.data.navTop, navRight: this.data.navRight, statusBarHeight: this.data.statusBarHeight, panelTop: this.data.panelTop },
     };
   },
   __measures() {

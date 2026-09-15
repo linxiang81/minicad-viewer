@@ -200,10 +200,20 @@ const GOLDEN = {
         rec.sourceText = data.sourceText;
         rec.sourcePass = data.sourceText === '示例模型';
         console.log(`  source: ${data.sourceText} => ${rec.sourcePass ? 'SOURCE PASS' : 'SOURCE FAIL'}`);
+        // 顶部信息避让状态栏/胶囊（仅首个样例校验）
+        if (sample === SAMPLES[0]) {
+          try {
+            const diag = await p.callMethod('__diag');
+            const ni = diag && diag.navInsets;
+            rec.navInsets = ni;
+            rec.navInsetPass = !!(ni && ni.statusBarHeight >= 20 && ni.navTop > ni.statusBarHeight && ni.navRight >= 24 && ni.panelTop > ni.navTop);
+            console.log(`  navInsets: ${JSON.stringify(ni)} => ${rec.navInsetPass ? 'NAVINSET PASS' : 'NAVINSET FAIL'}`);
+          } catch (e) { rec.navInsetErr = e.message; }
+        }
         // 汇总所有子项
         const fails = [];
         if (!rec.geometryOk) fails.push('geometry');
-        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass', 'sourcePass', 'gridPass']
+        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass', 'sourcePass', 'gridPass', 'navInsetPass']
           .forEach((k) => { if (rec[k] === false) fails.push(k); });
         rec.failedChecks = fails;
         rec.ok = fails.length === 0;

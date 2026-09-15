@@ -3,8 +3,8 @@
     bindtouchstart="onTouchStart" bindtouchmove="onTouchMove" bindtouchend="onTouchEnd"
     disable-scroll="true"></canvas>
 
-  <!-- 顶部信息栏 -->
-  <view class="topbar">
+  <!-- 顶部信息栏（下移避让状态栏；右侧让出微信胶囊） -->
+  <view class="topbar" style="padding-top:{{navTop}}px; padding-right:{{navRight}}px;">
     <view class="tname">{{fileName}}</view>
     <view class="tmeta">
       <text class="tag">{{fileFormat}}</text>
@@ -32,7 +32,7 @@
   </view>
 
   <!-- 模型信息面板 -->
-  <view wx:if="{{showInfo && modelInfo}}" class="ipanel">
+  <view wx:if="{{showInfo && modelInfo}}" class="ipanel" style="top:{{panelTop}}px;">
     <view class="row-between mph">
       <text class="mtitle">模型信息</text>
       <view class="mclose" data-which="showInfo" bindtap="toggleSide">×</view>
