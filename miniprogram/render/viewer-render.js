@@ -43,6 +43,9 @@ function createViewer(canvas, opts) {
   let edgeGroupsArr = null;
 
   let selectedEdge = -1;
+  let selectedFace = -1;
+  let faceOverlay = null;
+  let faces = [];
   let dirty = true;
   let lastModel = null;
   let lastMeshStats = null;
@@ -165,11 +168,14 @@ function createViewer(canvas, opts) {
 
   function setModel(parsed) {
     lastModel = parsed;
+    faces = parsed.faces || [];
     // 清旧
     if (solidMesh) { meshGroup.remove(solidMesh); solidMesh.geometry.dispose(); solidMesh.material.dispose(); solidMesh = null; }
     if (edgeLines) { meshGroup.remove(edgeLines); edgeLines.geometry.dispose(); edgeLines.material.dispose(); edgeLines = null; }
+    if (faceOverlay) { meshGroup.remove(faceOverlay); faceOverlay.geometry.dispose(); faceOverlay.material.dispose(); faceOverlay = null; }
     if (!highlightLines) highlightLines = buildHighlight();
     selectedEdge = -1;
+    selectedFace = -1;
     setHighlightEdge(-1);
 
     solidMesh = buildSolid(parsed.mesh);
@@ -295,7 +301,126 @@ function createViewer(canvas, opts) {
     setHighlightEdge(best);
     return best;
   }
-  function clearPick() { selectedEdge = -1; setHighlightEdge(-1); }
+  function clearPick() { selectedEdge = -1; setHighlightEdge(-1); clearPickFace(); }
+
+  // ── 面拾取（射线 → 三角面 → OCCT 面）──
+  function faceOfTriangle(triIndex) {
+    const idx = triIndex * 3;
+    for (let i = 0; i < faces.length; i++) {
+      const f = faces[i];
+      if (f.triCount > 0 && idx >= f.triStart && idx < f.triStart + f.triCount) return f;
+    }
+    return null;
+  }
+
+  function clearPickFace() {
+    selectedFace = -1;
+    if (faceOverlay) faceOverlay.visible = false;
+    dirty = true;
+  }
+
+  function setHighlightFace(faceIndex) {
+    selectedFace = faceIndex;
+    if (!solidMesh || !lastModel) return;
+    const f = faces[faceIndex];
+    if (!f || f.triCount <= 0) { if (faceOverlay) faceOverlay.visible = false; dirty = true; return; }
+    const src = solidMesh.geometry;
+    const posAttr = src.getAttribute('position');
+    const idxAttr = src.getIndex();
+    const triCount = f.triCount / 3;
+    const pos = new Float32Array(triCount * 9);
+    const ind = new Uint32Array(triCount * 3);
+    for (let t = 0; t < triCount; t++) {
+      for (let k = 0; k < 3; k++) {
+        const gi = idxAttr.getX(f.triStart + t * 3 + k);
+        pos[(t * 3 + k) * 3 + 0] = posAttr.getX(gi);
+        pos[(t * 3 + k) * 3 + 1] = posAttr.getY(gi);
+        pos[(t * 3 + k) * 3 + 2] = posAttr.getZ(gi);
+        ind[t * 3 + k] = t * 3 + k;
+      }
+    }
+    if (!faceOverlay) {
+      const g = new THREE.BufferGeometry();
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthTest: true });
+      faceOverlay = new THREE.Mesh(g, mat);
+      faceOverlay.renderOrder = 998;
+      meshGroup.add(faceOverlay);
+    }
+    faceOverlay.geometry.dispose();
+    const ng = new THREE.BufferGeometry();
+    ng.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    ng.setIndex(new THREE.BufferAttribute(ind, 1));
+    ng.computeVertexNormals();
+    faceOverlay.geometry = ng;
+    faceOverlay.visible = true;
+    dirty = true;
+  }
+
+  const _ray = new THREE.Raycaster();
+  const _ndc = new THREE.Vector2();
+  function pickFace(px, py) {
+    if (!solidMesh) return null;
+    _ndc.set((px / cssW) * 2 - 1, -(py / cssH) * 2 + 1);
+    _ray.setFromCamera(_ndc, camera);
+    let hits = [];
+    try { hits = _ray.intersectObject(solidMesh, false); } catch (e) { hits = []; }
+    if (!hits.length) return null;
+    const hit = hits[0];
+    const f = faceOfTriangle(hit.faceIndex);
+    if (!f) return null;
+    setHighlightFace(f.index);
+    return {
+      faceIndex: f.index,
+      point: [hit.point.x, hit.point.y, hit.point.z],
+      distance: hit.distance,
+      face: f,
+    };
+  }
+
+  // ── 两点测距可视化（连线 + 端点标记）──
+  let measureLine = null;
+  let measureMarkers = null;
+  function setMeasurePoints(pts) {
+    if (!measureLine) {
+      const lg = new THREE.BufferGeometry();
+      const lm = new THREE.LineBasicMaterial({ color: 0x22c55e, depthTest: false, transparent: true });
+      measureLine = new THREE.LineSegments(lg, lm);
+      measureLine.renderOrder = 1000;
+      meshGroup.add(measureLine);
+      const mg = new THREE.BufferGeometry();
+      const mm = new THREE.PointsMaterial({ color: 0x22c55e, size: 9, sizeAttenuation: false, depthTest: false });
+      measureMarkers = new THREE.Points(mg, mm);
+      measureMarkers.renderOrder = 1001;
+      meshGroup.add(measureMarkers);
+    }
+    if (!pts || !pts.length) { measureLine.visible = false; measureMarkers.visible = false; dirty = true; return; }
+    const lp = [];
+    for (let i = 0; i < pts.length - 1; i++) lp.push(pts[i][0], pts[i][1], pts[i][2], pts[i + 1][0], pts[i + 1][1], pts[i + 1][2]);
+    measureLine.geometry.dispose();
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(lp), 3));
+    measureLine.geometry = lg;
+    measureLine.visible = lp.length > 0;
+    measureMarkers.geometry.dispose();
+    const mp = [];
+    pts.forEach((p) => mp.push(p[0], p[1], p[2]));
+    const mg = new THREE.BufferGeometry();
+    mg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(mp), 3));
+    measureMarkers.geometry = mg;
+    measureMarkers.visible = true;
+    dirty = true;
+  }
+  function clearMeasure() { setMeasurePoints(null); }
+
+  // 边折线中点投影到屏幕（供自动化选边验证 / 未来标注重定位）
+  function edgeMidScreen(edgeIndex) {
+    if (!edgePointsArr || !edgeGroupsArr) return null;
+    const start = edgeGroupsArr[edgeIndex * 3];
+    const count = edgeGroupsArr[edgeIndex * 3 + 1];
+    if (!count || count < 2) return null;
+    const mid = start + Math.floor(count / 2);
+    return projectToScreen(edgePointsArr[mid * 3], edgePointsArr[mid * 3 + 1], edgePointsArr[mid * 3 + 2]);
+  }
 
   // ── 触摸控制器 ──
   let lastTouches = null;
@@ -435,19 +560,26 @@ function createViewer(canvas, opts) {
     if (solidMesh) { solidMesh.geometry.dispose(); solidMesh.material.dispose(); }
     if (edgeLines) { edgeLines.geometry.dispose(); edgeLines.material.dispose(); }
     if (highlightLines) { highlightLines.geometry.dispose(); highlightLines.material.dispose(); }
+    if (faceOverlay) { faceOverlay.geometry.dispose(); faceOverlay.material.dispose(); }
+    if (measureLine) { measureLine.geometry.dispose(); measureLine.material.dispose(); }
+    if (measureMarkers) { measureMarkers.geometry.dispose(); measureMarkers.material.dispose(); }
     if (grid) { grid.geometry.dispose(); grid.material.dispose(); }
     try { renderer.dispose(); } catch (e) {}
     try { platform.dispose(); } catch (e) {}
-    solidMesh = edgeLines = highlightLines = grid = null;
+    solidMesh = edgeLines = highlightLines = faceOverlay = grid = measureLine = measureMarkers = null;
     segP0 = segP1 = segEdgeId = null;
     edgePointsArr = edgeGroupsArr = null;
+    faces = [];
   }
 
   return {
     setModel, setMode, setView, fitView, setGrid,
-    pickEdge, clearPick, touchStart, touchMove, touchEnd,
+    pickEdge, clearPick, pickFace, clearPickFace, edgeMidScreen, setHighlightFace,
+    setMeasurePoints, clearMeasure,
+    touchStart, touchMove, touchEnd,
     resize, getInfo, dispose, probeRender,
     get selectedEdge() { return selectedEdge; },
+    get selectedFace() { return selectedFace; },
     THREE,
   };
 }

@@ -49,6 +49,7 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
       metadata: { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: 'STL' },
       mesh: { positions: m.positions, normals: m.normals, indices: m.indices },
       edges: emptyEdges(),
+      faces: [],
       edgePoints: null,
       edgeGroups: null,
       bbox: m.bbox,

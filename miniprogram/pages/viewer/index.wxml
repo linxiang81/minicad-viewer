@@ -9,7 +9,7 @@
     <view class="tmeta">
       <text class="tag">{{fileFormat}}</text>
       <text class="muted">{{fileSizeText}}</text>
-      <text wx:if="{{ready}}" class="muted">· {{triangleCount}} 三角面</text>
+      <text wx:if="{{ready}}" class="muted">· {{triangleCount}} 面 / {{edgeCount}} 边</text>
     </view>
   </view>
 
@@ -26,39 +26,79 @@
     <navigator class="btn" open-type="navigateBack" delta="1">返回</navigator>
   </view>
 
-  <!-- 工具栏 -->
-  <view wx:if="{{ready && !error}}" class="toolbar">
-    <view class="tbtn {{mode==='shaded'?'on':''}}" data-mode="shaded" bindtap="setMode" wx:if="{{showModes}}">着色</view>
-    <view class="tbtn {{mode==='wireframe'?'on':''}}" data-mode="wireframe" bindtap="setMode" wx:if="{{showModes}}">线框</view>
-    <view class="tbtn {{mode==='mixed'?'on':''}}" data-mode="mixed" bindtap="setMode" wx:if="{{showModes}}">混合</view>
-    <view class="tbtn {{mode==='transparent'?'on':''}}" data-mode="transparent" bindtap="setMode" wx:if="{{showModes}}">透明</view>
-
-    <view class="tbtn" data-view="front" bindtap="setView" wx:if="{{showViews}}">正视</view>
-    <view class="tbtn" data-view="top" bindtap="setView" wx:if="{{showViews}}">俯视</view>
-    <view class="tbtn" data-view="left" bindtap="setView" wx:if="{{showViews}}">侧视</view>
-    <view class="tbtn" data-view="iso" bindtap="setView" wx:if="{{showViews}}">等轴</view>
-    <view class="tbtn" data-view="fit" bindtap="setView" wx:if="{{showViews}}">适配</view>
-
-    <view class="tbtn {{showModes?'on':''}}" bindtap="toggleModes" wx:if="{{!showModes}}">模式</view>
-    <view class="tbtn {{showViews?'on':''}}" bindtap="toggleViews" wx:if="{{!showModes}}">视图</view>
-    <view class="tbtn {{measureMode?'on':''}}" bindtap="toggleMeasure">测量</view>
-    <view class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
-    <view class="tbtn" bindtap="cycleUnit">{{unit}}</view>
+  <!-- 模型信息面板 -->
+  <view wx:if="{{showInfo && modelInfo}}" class="ipanel">
+    <view class="row-between mph">
+      <text class="mtitle">模型信息</text>
+      <view class="mclose" data-which="showInfo" bindtap="toggleSide">×</view>
+    </view>
+    <view class="mrow"><text class="mlab">类型</text><text class="mval">{{modelInfo.shapeType}}</text></view>
+    <view class="mrow"><text class="mlab">体积</text><text class="mval mono">{{modelInfo.volumeText}}</text></view>
+    <view class="mrow"><text class="mlab">表面积</text><text class="mval mono">{{modelInfo.areaText}}</text></view>
+    <view class="mrow"><text class="mlab">总边长</text><text class="mval mono">{{modelInfo.edgeLenText}}</text></view>
+    <view class="mrow"><text class="mlab">外形尺寸</text><text class="mval mono">{{modelInfo.bboxSizeText}}</text></view>
+    <view class="mrow"><text class="mlab">三角面/边/面</text><text class="mval mono">{{modelInfo.tri}} / {{modelInfo.edges}} / {{modelInfo.faces}}</text></view>
   </view>
 
-  <!-- 测量信息面板 -->
-  <view wx:if="{{measurePanel && edgeInfo}}" class="mpanel">
+  <!-- 测量面板 -->
+  <view wx:if="{{hasPanel}}" class="mpanel">
     <view class="row-between mph">
-      <text class="mtitle">边测量</text>
-      <view class="mclose" bindtap="closeMeasurePanel">×</view>
+      <text class="mtitle">{{edgeInfo ? '边测量' : (faceInfo ? '面测量' : '两点距离')}}</text>
+      <view class="mclose" bindtap="clearSelection">×</view>
     </view>
-    <view class="mrow"><text class="mlab">类型</text><text class="mval">{{edgeInfo.type}}</text></view>
-    <view class="mrow"><text class="mlab">长度</text><text class="mval mono">{{edgeInfo.lengthText}}</text></view>
-    <view class="mrow"><text class="mlab">端点1</text><text class="mval mono">{{edgeInfo.v0Text}}</text></view>
-    <view class="mrow"><text class="mlab">端点2</text><text class="mval mono">{{edgeInfo.v1Text}}</text></view>
+    <block wx:if="{{edgeInfo}}">
+      <view class="mrow"><text class="mlab">类型</text><text class="mval">{{edgeInfo.type}}</text></view>
+      <view class="mrow"><text class="mlab">长度</text><text class="mval mono">{{edgeInfo.lengthText}}</text></view>
+      <view class="mrow"><text class="mlab">端点1</text><text class="mval mono">{{edgeInfo.v0Text}}</text></view>
+      <view class="mrow"><text class="mlab">端点2</text><text class="mval mono">{{edgeInfo.v1Text}}</text></view>
+      <view class="mrow"><text class="mlab">闭合</text><text class="mval">{{edgeInfo.closedText}}</text></view>
+    </block>
+    <block wx:if="{{faceInfo}}">
+      <view class="mrow"><text class="mlab">类型</text><text class="mval">{{faceInfo.typeText}}</text></view>
+      <view class="mrow"><text class="mlab">面积</text><text class="mval mono">{{faceInfo.areaText}}</text></view>
+      <view class="mrow"><text class="mlab">拾取点</text><text class="mval mono">{{faceInfo.hitText}}</text></view>
+      <view class="mrow"><text class="mlab">三角面</text><text class="mval mono">{{faceInfo.triCount}}</text></view>
+    </block>
+    <block wx:if="{{distanceInfo}}">
+      <view class="mrow"><text class="mlab">距离</text><text class="mval mono">{{distanceInfo.distText}}</text></view>
+      <view class="mrow"><text class="mlab">点1</text><text class="mval mono">{{distanceInfo.aText}}</text></view>
+      <view class="mrow"><text class="mlab">点2</text><text class="mval mono">{{distanceInfo.bText}}</text></view>
+    </block>
     <view class="mact">
-      <view class="tbtn" bindtap="copyResult">复制结果</view>
-      <view class="tbtn ghost" bindtap="clearEdge">取消选择</view>
+      <view class="tbtn" bindtap="copyResult">复制</view>
+      <button class="tbtn share" open-type="share">分享</button>
+      <view class="tbtn ghost" bindtap="clearSelection">取消选择</view>
     </view>
+  </view>
+
+  <!-- 工具栏 -->
+  <view wx:if="{{ready && !error}}" class="toolbar">
+    <block wx:if="{{showModes}}">
+      <view class="tbtn {{mode==='shaded'?'on':''}}" data-mode="shaded" bindtap="setMode">着色</view>
+      <view class="tbtn {{mode==='wireframe'?'on':''}}" data-mode="wireframe" bindtap="setMode">线框</view>
+      <view class="tbtn {{mode==='mixed'?'on':''}}" data-mode="mixed" bindtap="setMode">混合</view>
+      <view class="tbtn {{mode==='transparent'?'on':''}}" data-mode="transparent" bindtap="setMode">透明</view>
+    </block>
+    <block wx:elif="{{showViews}}">
+      <view class="tbtn" data-view="front" bindtap="setView">正视</view>
+      <view class="tbtn" data-view="top" bindtap="setView">俯视</view>
+      <view class="tbtn" data-view="left" bindtap="setView">侧视</view>
+      <view class="tbtn" data-view="iso" bindtap="setView">等轴</view>
+      <view class="tbtn" data-view="fit" bindtap="setView">适配</view>
+    </block>
+    <block wx:elif="{{showMeasureMenu}}">
+      <view class="tbtn {{measureMode && measureKind==='edge'?'on':''}}" data-kind="edge" bindtap="chooseMeasureKind">选边</view>
+      <view class="tbtn {{measureMode && measureKind==='face'?'on':''}}" data-kind="face" bindtap="chooseMeasureKind">选面</view>
+      <view class="tbtn {{measureMode && measureKind==='distance'?'on':''}}" data-kind="distance" bindtap="chooseMeasureKind">测距</view>
+      <view class="tbtn {{!measureMode?'on':''}}" data-kind="off" bindtap="chooseMeasureKind">关闭</view>
+    </block>
+    <block wx:else>
+      <view class="tbtn {{showModes?'on':''}}" data-which="showModes" bindtap="toggleSide">模式</view>
+      <view class="tbtn {{showViews?'on':''}}" data-which="showViews" bindtap="toggleSide">视图</view>
+      <view class="tbtn {{measureMode?'on':''}}" data-which="showMeasureMenu" bindtap="toggleSide">测量</view>
+      <view class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
+      <view class="tbtn" bindtap="cycleUnit">{{unit}}</view>
+      <view class="tbtn {{showInfo?'on':''}}" data-which="showInfo" bindtap="toggleSide">信息</view>
+    </block>
   </view>
 </view>

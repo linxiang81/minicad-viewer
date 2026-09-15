@@ -81,10 +81,11 @@ const GOLDEN = {
       if (data.error) { rec.error = data.error; console.log('  ERROR:', data.error); }
       else {
         const g = GOLDEN[sample];
-        const ok = data.triangleCount === g.triangleCount && data.edgeCount === g.edgeCount;
-        rec.ok = ok;
+        const geometryOk = data.triangleCount === g.triangleCount && data.edgeCount === g.edgeCount;
+        rec.ok = geometryOk;
+        rec.geometryOk = geometryOk;
         rec.expected = g;
-        console.log(`  triangleCount=${data.triangleCount} (期望 ${g.triangleCount}) edgeCount=${data.edgeCount} (期望 ${g.edgeCount}) => ${ok ? 'PASS' : 'FAIL'}`);
+        console.log(`  triangleCount=${data.triangleCount} (期望 ${g.triangleCount}) edgeCount=${data.edgeCount} (期望 ${g.edgeCount}) => ${geometryOk ? 'PASS' : 'FAIL'}`);
         // 精确值断言：volume/area/length/bbox（解析精确值 <1e-9，相对误差 <1e-6）
         try {
           const ms = await p.callMethod('__measures');
@@ -118,6 +119,64 @@ const GOLDEN = {
           rec.renderPass = !!(probe && !probe.err && !probe.renderErr && probe.nonBg > 0);
           console.log(`  renderProbe: ${JSON.stringify(probe)} => ${rec.renderPass ? 'RENDER PASS' : 'RENDER FAIL'}`);
         } catch (e) { rec.renderProbeErr = e.message; }
+        // 选边管线：对每条边的中点屏幕投影处做拾取，统计命中/精确命中
+        try {
+          const pickAll = await p.callMethod('__pickAll');
+          if (pickAll) {
+            const total = pickAll.length;
+            const hits = pickAll.filter((x) => x.hit).length;
+            const exact = pickAll.filter((x) => x.exact).length;
+            rec.pick = { total, hits, exact };
+            const ok = total > 0 ? hits === total : true; // 命中率 100%（可能不精确命中，因遮挡/共线）
+            rec.pickPass = ok;
+            console.log(`  pick: 命中 ${hits}/${total}，精确 ${exact}/${total} => ${ok ? 'PICK PASS' : 'PICK FAIL'}`);
+          }
+        } catch (e) { rec.pickErr = e.message; }
+        // 选面管线：屏幕中心射线拾取
+        try {
+          const facePick = await p.callMethod('__pickFaceTest');
+          rec.facePick = facePick;
+          const expectFace = g.volume != null; // STEP/BREP 应有面；STL 无
+          rec.facePickPass = expectFace ? !!(facePick && facePick.faceIndex >= 0 && facePick.area > 0) : !!(facePick && (facePick.miss || facePick.faceIndex < 0));
+          console.log(`  facePick: ${JSON.stringify(facePick)} => ${rec.facePickPass ? 'FACE PASS' : 'FACE FAIL'}`);
+        } catch (e) { rec.facePickErr = e.message; }
+        // 两点测距（走真实 tapDistance 路径）
+        try {
+          const dtest = await p.callMethod('__distanceTapTest');
+          rec.distance = dtest && dtest.raw ? { d: dtest.raw.d, a: dtest.raw.a, b: dtest.raw.b } : dtest;
+          const expect = g.volume != null;
+          const ok = expect ? !!(dtest && dtest.raw && dtest.raw.d > 0 && isFinite(dtest.raw.d)) : true;
+          rec.distancePass = ok;
+          console.log(`  distance: ${JSON.stringify(rec.distance)} => ${ok ? 'DIST PASS' : 'DIST FAIL'}`);
+        } catch (e) { rec.distanceErr = e.message; }
+        // 模型信息（体积文本）——STEP/BREP 才校验
+        try {
+          if (g.volume != null && data.modelInfo) {
+            const vt = data.modelInfo.volumeText || '';
+            rec.volumeText = vt;
+            rec.volumePass = vt.indexOf(String(g.volume)) >= 0;
+            console.log(`  modelVolume: ${vt} => ${rec.volumePass ? 'VOL PASS' : 'VOL FAIL'}`);
+          }
+        } catch (e) { rec.volumeErr = e.message; }
+        // 显示模式 + 标准视图
+        try {
+          const mv = await p.callMethod('__modeViewTest');
+          rec.modeView = mv;
+          if (mv && mv.modes && mv.views) {
+            const modeOk = mv.modes.every((x) => !x.err && (x.mode === 'wireframe' ? true : x.nonBg > 0));
+            const viewOk = mv.views.every((x) => !x.err && x.nonBg > 0);
+            rec.modeViewPass = modeOk && viewOk;
+            console.log(`  modeView: ${JSON.stringify(mv)} => ${rec.modeViewPass ? 'MODEVIEW PASS' : 'MODEVIEW FAIL'}`);
+          } else { rec.modeViewPass = false; }
+        } catch (e) { rec.modeViewErr = e.message; }
+        // 汇总所有子项
+        const fails = [];
+        if (!rec.geometryOk) fails.push('geometry');
+        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass']
+          .forEach((k) => { if (rec[k] === false) fails.push(k); });
+        rec.failedChecks = fails;
+        rec.ok = fails.length === 0;
+        console.log(`  => ${rec.ok ? 'ALL PASS' : 'FAIL: ' + fails.join(',')}`);
         // 截图验证渲染可见
         try {
           const shot = path.join(LOGS, `product-${sample.replace(/\./g, '-')}.png`);

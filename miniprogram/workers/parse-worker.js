@@ -75,6 +75,10 @@ function vecToArr(v) {
   return out;
 }
 
+function safe(fn, dflt) {
+  try { return fn(); } catch (_) { return dflt; }
+}
+
 // ── 两阶段实例化 ──
 async function initKernel() {
   const t0 = Date.now();
@@ -225,6 +229,27 @@ async function runParse(task) {
     }
     lastEdges = edgeMeta;
 
+    // ── 面信息（面积/类型/hash；triStart/triCount 在网格化后按 hash 对齐 faceGroups）──
+    progress('faces', 55);
+    const faceVec = kernel.getSubShapes(shapeId, 'face');
+    const faceCount = faceVec.size();
+    const faces = [];
+    const hashToFace = new Map();
+    for (let i = 0; i < faceCount; i++) {
+      const fid = faceVec.get(i);
+      const f = {
+        index: i,
+        id: fid,
+        area: safe(() => kernel.getSurfaceArea(fid), 0),
+        surfaceType: safe(() => kernel.surfaceType(fid), 'other'),
+        hash: safe(() => kernel.hashCode(fid, 2147483647), -1),
+        triStart: -1,
+        triCount: 0,
+      };
+      faces.push(f);
+      if (f.hash >= 0) hashToFace.set(f.hash, f);
+    }
+
     // ── 网格化 ──
     progress('tessellate', 65);
     const mesh = kernel.tessellate(shapeId, linearDeflection, angularDeflection);
@@ -258,6 +283,13 @@ async function runParse(task) {
       const fgCount = mesh.faceGroupCount;
       if (fgPtr && fgCount > 0) faceGroups = new Int32Array(mem, fgPtr, fgCount).slice();
     } catch (_) {}
+    // 用 faceGroups 的 hash 回填每个 OCCT 面的三角范围（triStart/triCount 以 index 计）
+    if (faceGroups && faceGroups.length) {
+      for (let g = 0; g < faceGroups.length; g += 3) {
+        const f = hashToFace.get(faceGroups[g + 2]);
+        if (f) { f.triStart = faceGroups[g]; f.triCount = faceGroups[g + 1]; }
+      }
+    }
 
     const edgePoints = new Float32Array(edgePts);
     const edgeGroupsArr = new Int32Array(edgeGroups);
@@ -272,7 +304,7 @@ async function runParse(task) {
     const metadata = {
       parseDuration: parseMs,
       hasNormals: normals.length === positions.length,
-      faceCount: faceGroups ? faceGroups.length / 3 : 0,
+      faceCount: faces.length,
     };
 
     progress('done', 100);
@@ -290,6 +322,7 @@ async function runParse(task) {
       id,
       mesh: { positions: pack(positions), normals: pack(normals), indices: pack(indices) },
       edges: edgeMeta,
+      faces,
       edgePoints: pack(edgePoints),
       edgeGroups: pack(edgeGroupsArr),
       faceGroups: faceGroups ? pack(faceGroups) : null,

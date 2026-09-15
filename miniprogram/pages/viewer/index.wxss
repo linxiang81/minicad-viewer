@@ -29,3 +29,7 @@
 .mval { color: #e5edff; font-size: 26rpx; }
 .mono { font-family: "SFMono-Regular", "Menlo", monospace; }
 .mact { display: flex; gap: 14rpx; margin-top: 16rpx; }
+.tbtn.share { line-height: 1.6; margin: 0; }
+.tbtn.share::after { border: none; }
+
+.ipanel { position: absolute; left: 18rpx; right: 18rpx; top: 130rpx; z-index: 15; background: #111a2e; border: 2rpx solid #1f2c47; border-radius: 18rpx; padding: 22rpx 24rpx; }

@@ -1,21 +1,40 @@
-// viewer — 3D 查看器：canvas + 工具栏 + 信息面板 + Worker 桥 + 生命周期释放
+// viewer — 3D 查看器：canvas + 工具栏 + 测量面板 + 信息面板 + Worker 桥 + 生命周期释放
 const { createViewer } = require('../../render/viewer-render');
 const { createBridge } = require('../../core/worker-bridge');
 const { loadModel } = require('../../core/model');
 const { translate } = require('../../core/errors');
-const history = require('../../core/history');
 
-const EDGE_TYPE_ZH = { line: '直线', circle: '圆', arc: '圆弧', bspline: 'B样条', bezier: '贝塞尔', other: '其它' };
-const UNIT_FACTOR = { mm: 1, cm: 0.1, inch: 1 / 25.4 };
+const EDGE_TYPE_ZH = {
+  line: '直线', circle: '圆', ellipse: '椭圆', arc: '圆弧',
+  hyperbola: '双曲线', parabola: '抛物线', bezier: '贝塞尔', bspline: 'B 样条',
+  offset: '偏置曲线', other: '其它',
+};
+const SURFACE_TYPE_ZH = {
+  plane: '平面', cylinder: '圆柱面', cone: '圆锥面', sphere: '球面', torus: '环面',
+  bezier: '贝塞尔曲面', bspline: 'B 样条曲面', other: '其它',
+};
+// 单位换算：长度 mm 基准；面积 mm²；体积 mm³
+const LEN_F = { mm: 1, cm: 0.1, inch: 1 / 25.4 };
+const AREA_F = { mm: 1, cm: 0.01, inch: 1 / 645.16 };
+const VOL_F = { mm: 1, cm: 0.001, inch: 1 / 16387.064 };
+const UNIT_AREA = { mm: 'mm²', cm: 'cm²', inch: 'in²' };
+const UNIT_VOL = { mm: 'mm³', cm: 'cm³', inch: 'in³' };
 
 function fmtLen(v, unit) {
   if (v == null || isNaN(v)) return '—';
-  const f = UNIT_FACTOR[unit] || 1;
-  return (v * f).toFixed(3) + ' ' + unit;
+  return (v * LEN_F[unit]).toFixed(3) + ' ' + unit;
+}
+function fmtArea(v, unit) {
+  if (v == null || isNaN(v)) return '—';
+  return (v * AREA_F[unit]).toFixed(3) + ' ' + UNIT_AREA[unit];
+}
+function fmtVol(v, unit) {
+  if (v == null || isNaN(v)) return '—';
+  return (v * VOL_F[unit]).toFixed(2) + ' ' + UNIT_VOL[unit];
 }
 function fmtVec3(arr, unit) {
   if (!arr) return '—';
-  const f = UNIT_FACTOR[unit] || 1;
+  const f = LEN_F[unit];
   return `(${(arr[0] * f).toFixed(2)}, ${(arr[1] * f).toFixed(2)}, ${(arr[2] * f).toFixed(2)})`;
 }
 function fmtSize(b) {
@@ -30,32 +49,34 @@ Page({
     fileName: '', fileFormat: '', fileSizeText: '',
     loading: true, progressText: '准备中…', percent: 0,
     ready: false, error: '',
-    triangleCount: 0, edgeCount: 0, positionCount: 0,
+    triangleCount: 0, edgeCount: 0, positionCount: 0, faceCount: 0,
     mode: 'shaded',
-    showModes: false, showViews: false,
-    measureMode: false,
+    showModes: false, showViews: false, showMeasureMenu: false,
+    measureMode: false, measureKind: 'edge',
     gridOn: false,
     unit: 'mm',
-    edgeInfo: null,
+    edgeInfo: null, faceInfo: null, distanceInfo: null,
+    hasPanel: false,
+    showInfo: false, modelInfo: null,
     canvasW: 0, canvasH: 0,
-    measurePanel: false,
   },
 
   onLoad(options) {
-    const app = getApp();
+    this.app = getApp();
     this.bridge = null;
     this.viewer = null;
     this.rect = null;
     this.parsed = null;
     this.touchStart = null;
+    this.measurePts = [];
+    this.raw = { edge: null, face: null, distance: null };
     this.params = {
       savedPath: options.savedPath ? decodeURIComponent(options.savedPath) : (options.path || ''),
-      name: options.name ? decodeURIComponent(options.name) : (options.name || '模型'),
+      name: options.name ? decodeURIComponent(options.name) : '模型',
       format: options.format || '',
       size: Number(options.size) || 0,
     };
     if (!this.params.savedPath && options.path) {
-      // supportedMaterials 聊天打开：临时文件，格式由扩展名推断
       this.params.format = require('../../core/file-intake').detectFormat(options.path) || this.params.format;
     }
     this.setData({
@@ -63,16 +84,18 @@ Page({
       fileFormat: (this.params.format || '').toUpperCase(),
       fileSizeText: fmtSize(this.params.size),
     });
-    // 暂存 app 引用，避免后续 getApp 为空
-    this.app = app;
+    try { wx.showShareMenu({ menus: ['shareAppMessage'] }); } catch (e) {}
   },
 
-  onReady() {
-    this.initCanvas();
-  },
-
+  onReady() { this.initCanvas(); },
   onUnload() { this.cleanup(); },
-  onHide() { /* 留在后台；不释放以支持快速返回 */ },
+  onShareAppMessage() {
+    let title = '数模快读 · ' + (this.data.fileName || '3D 模型');
+    if (this.data.edgeInfo) title += ' | 边长 ' + this.data.edgeInfo.lengthText;
+    else if (this.data.faceInfo) title += ' | 面积 ' + this.data.faceInfo.areaText;
+    else if (this.data.distanceInfo && this.raw.distance) title += ' | 距离 ' + this.data.distanceInfo.distText;
+    return { title, path: '/pages/welcome/index' };
+  },
 
   initCanvas() {
     try {
@@ -92,42 +115,9 @@ Page({
     }
   },
 
-  __diag() {
-    return {
-      hasCanvas: !!this.canvas,
-      hasViewer: !!this.viewer,
-      rect: this.rect,
-      params: this.params,
-      error: this.data.error,
-      progressText: this.data.progressText,
-      ready: this.data.ready,
-      initErr: this._initErr || null,
-      hasBridge: !!this.bridge,
-      bridgeReady: !!(this.bridge && this.bridge.isReady()),
-      rawError: this.data.rawError || null,
-    };
-  },
-
-  __measures() {
-    if (!this.parsed) return null;
-    return {
-      measures: this.parsed.measures,
-      bbox: this.parsed.bbox,
-      metadata: this.parsed.metadata,
-      edgeCount: this.parsed.edges ? this.parsed.edges.length : 0,
-      edgeSample: (this.parsed.edges || []).slice(0, 2),
-    };
-  },
-
-  __probeRender() {
-    if (!this.viewer) return { err: 'no viewer' };
-    return this.viewer.probeRender();
-  },
-
   async startLoad() {
     const p = this.params;
     try {
-      // STEP/BREP 需要 secondary 分包；STL 不需要 wasm
       if (p.format === 'step' || p.format === 'brep') {
         this.setProgress('下载 STEP 解析模块…', 2);
         await this.app.ensurePkgStep();
@@ -146,47 +136,54 @@ Page({
       this.setProgress('构建 3D 模型…', 99);
       this.viewer.setModel(this.parsed);
       const ms = this.parsed.measures || {};
+      this.buildModelInfo(ms, this.parsed.bbox);
       this.setData({
         loading: false, ready: true, percent: 100,
         triangleCount: ms.triangleCount || 0,
         edgeCount: ms.edgeCount || 0,
         positionCount: ms.positionCount || 0,
+        faceCount: this.parsed.faces ? this.parsed.faces.length : 0,
       });
     } catch (e) {
       const t = e && e.translated ? e : translate(e);
-      console.warn('[viewer] startLoad failed:', t.raw || (e && e.message));
       this.setData({ rawError: t.raw || (e && e.message) });
       this.fail(t.zh || (e && e.message) || '加载失败');
     }
   },
 
+  buildModelInfo(ms, bbox) {
+    const u = this.data.unit;
+    const size = bbox ? [bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]] : null;
+    this.raw.model = { ms, bbox };
+    this.setData({
+      modelInfo: {
+        volumeText: fmtVol(ms.volume, u),
+        areaText: fmtArea(ms.area, u),
+        edgeLenText: fmtLen(ms.length, u),
+        bboxSizeText: size ? `${fmtLen(size[0], u)} × ${fmtLen(size[1], u)} × ${fmtLen(size[2], u)}` : '—',
+        shapeType: ms.shapeType || '—',
+        tri: ms.triangleCount || 0,
+        edges: ms.edgeCount || 0,
+        faces: this.parsed.faces ? this.parsed.faces.length : 0,
+      },
+    });
+  },
+
   stageText(s) {
     return ({
-      decode: '解码文件…',
-      parse: '解析几何…',
-      measure: '计算测量…',
-      edges: '提取边线…',
-      tessellate: '网格化…',
-      done: '整理结果…',
+      decode: '解码文件…', parse: '解析几何…', measure: '计算测量…',
+      edges: '提取边线…', tessellate: '网格化…', done: '整理结果…',
     })[s] || (s ? ('处理中：' + s) : '处理中…');
   },
 
-  // worker 阶段 → 进度文案/百分比
   onWorkerProgress(m) {
     if (!m || !this.data.loading) return;
     const map = {
-      capability: [6, '初始化 3D 内核…'],
-      'shared-globals': [7, '初始化 3D 内核…'],
-      'placeholder-ns': [8, '初始化 3D 内核…'],
-      'primary-ready': [10, '初始化 3D 内核…'],
-      'secondary-ready': [13, '初始化 3D 内核…'],
-      'kernel-ready': [16, '初始化 3D 内核…'],
-      decode: [25, '解码文件…'],
-      parse: [40, '解析几何…'],
-      measure: [55, '计算测量…'],
-      edges: [68, '提取边线…'],
-      tessellate: [82, '网格化…'],
-      done: [95, '整理结果…'],
+      capability: [6, '初始化 3D 内核…'], 'shared-globals': [7, '初始化 3D 内核…'],
+      'placeholder-ns': [8, '初始化 3D 内核…'], 'primary-ready': [10, '初始化 3D 内核…'],
+      'secondary-ready': [13, '初始化 3D 内核…'], 'kernel-ready': [16, '初始化 3D 内核…'],
+      decode: [25, '解码文件…'], parse: [40, '解析几何…'], measure: [50, '计算测量…'],
+      edges: [60, '提取边线…'], faces: [66, '分析曲面…'], tessellate: [82, '网格化…'], done: [95, '整理结果…'],
     };
     const e = map[m.stage];
     if (e) this.setProgress(e[1], e[0]);
@@ -198,6 +195,7 @@ Page({
   cleanup() {
     try { if (this.viewer) { this.viewer.dispose(); this.viewer = null; } } catch (e) {}
     try { if (this.bridge) { this.bridge.dispose(); this.bridge = null; } } catch (e) {}
+    this.parsed = null;
   },
 
   // ── 触摸 ──
@@ -205,9 +203,7 @@ Page({
     const r = this.rect; if (!r) return [];
     const ts = e.touches || [];
     const out = [];
-    for (let i = 0; i < ts.length; i++) {
-      out.push({ x: ts[i].clientX - r.left, y: ts[i].clientY - r.top });
-    }
+    for (let i = 0; i < ts.length; i++) out.push({ x: ts[i].clientX - r.left, y: ts[i].clientY - r.top });
     return out;
   },
   onTouchStart(e) {
@@ -215,15 +211,13 @@ Page({
     this.touchStart = { x: ts[0] ? ts[0].x : 0, y: ts[0] ? ts[0].y : 0, t: Date.now() };
     this.viewer && this.viewer.touchStart(ts);
   },
-  onTouchMove(e) {
-    this.viewer && this.viewer.touchMove(this.relTouches(e));
-  },
+  onTouchMove(e) { this.viewer && this.viewer.touchMove(this.relTouches(e)); },
   onTouchEnd(e) {
     const ts = this.relTouches(e);
     this.viewer && this.viewer.touchEnd(ts);
-    // 判定点击（单指、移动小、时长短）
-    if (this.touchStart && ts.length === 0) {
-      const moved = Math.hypot((e.changedTouches[0].clientX - this.rect.left) - this.touchStart.x,
+    if (this.touchStart && ts.length === 0 && e.changedTouches && e.changedTouches[0]) {
+      const moved = Math.hypot(
+        (e.changedTouches[0].clientX - this.rect.left) - this.touchStart.x,
         (e.changedTouches[0].clientY - this.rect.top) - this.touchStart.y);
       const dt = Date.now() - this.touchStart.t;
       if (moved < 10 && dt < 300) this.handleTap(this.touchStart.x, this.touchStart.y);
@@ -232,55 +226,233 @@ Page({
   },
 
   handleTap(x, y) {
-    if (!this.viewer || !this.data.ready) return;
-    if (!this.data.measureMode) return;
+    if (!this.viewer || !this.data.ready || !this.data.measureMode) return;
+    const kind = this.data.measureKind;
+    if (kind === 'edge') return this.tapEdge(x, y);
+    if (kind === 'face') return this.tapFace(x, y);
+    if (kind === 'distance') return this.tapDistance(x, y);
+  },
+
+  tapEdge(x, y) {
     const idx = this.viewer.pickEdge(x, y);
-    if (idx < 0) { this.setData({ edgeInfo: null }); return; }
+    if (idx < 0) { this.clearPanel(); return; }
     const edge = this.parsed.edges[idx];
-    if (!edge) { this.setData({ edgeInfo: null }); return; }
-    const u = this.data.unit;
+    if (!edge) { this.clearPanel(); return; }
+    this.raw.edge = edge;
     this.setData({
       edgeInfo: {
-        index: idx,
         type: EDGE_TYPE_ZH[edge.type] || edge.type || '其它',
-        lengthText: fmtLen(edge.length, u),
-        v0Text: fmtVec3(edge.vertices && edge.vertices[0], u),
-        v1Text: fmtVec3(edge.vertices && edge.vertices[1], u),
-        raw: edge.length,
+        lengthText: fmtLen(edge.length, this.data.unit),
+        v0Text: fmtVec3(edge.vertices && edge.vertices[0], this.data.unit),
+        v1Text: fmtVec3(edge.vertices && edge.vertices[1], this.data.unit),
+        closedText: edge.closed ? '是' : '否',
       },
-      measurePanel: true,
+      hasPanel: true,
     });
   },
 
-  // ── 工具栏 ──
-  toggleModes() { this.setData({ showModes: !this.data.showModes, showViews: false }); },
-  toggleViews() { this.setData({ showViews: !this.data.showViews, showModes: false }); },
-  setMode(e) {
-    const mode = e.currentTarget.dataset.mode;
-    this.viewer && this.viewer.setMode(mode);
-    this.setData({ mode, showModes: false });
+  tapFace(x, y) {
+    const r = this.viewer.pickFace(x, y);
+    if (!r) { this.clearPanel(); return; }
+    this.raw.face = { area: r.face.area, surfaceType: r.face.surfaceType };
+    this.setData({
+      faceInfo: {
+        typeText: SURFACE_TYPE_ZH[r.face.surfaceType] || r.face.surfaceType || '其它',
+        areaText: fmtArea(r.face.area, this.data.unit),
+        hitText: fmtVec3(r.point, this.data.unit),
+        triCount: r.face.triCount / 3,
+      },
+      hasPanel: true,
+    });
   },
-  setView(e) {
-    const v = e.currentTarget.dataset.view;
-    this.viewer && (v === 'fit' ? this.viewer.fitView() : this.viewer.setView(v));
-    this.setData({ showViews: false });
-  },
-  toggleMeasure() { this.setData({ measureMode: !this.data.measureMode, measurePanel: false }); if (!this.data.measureMode) this.viewer && this.viewer.clearPick(); },
-  toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },
-  cycleUnit() {
-    const order = ['mm', 'cm', 'inch'];
-    const i = order.indexOf(this.data.unit);
-    const u = order[(i + 1) % order.length];
-    this.setData({ unit: u });
-    if (this.data.edgeInfo) {
-      const edge = this.parsed.edges[this.data.edgeInfo.index];
-      this.setData({ 'edgeInfo.lengthText': fmtLen(edge.length, u), 'edgeInfo.v0Text': fmtVec3(edge.vertices[0], u), 'edgeInfo.v1Text': fmtVec3(edge.vertices[1], u) });
+
+  tapDistance(x, y) {
+    const r = this.viewer.pickFace(x, y);
+    if (!r) return;
+    if (this.measurePts.length >= 2) this.measurePts = [];
+    this.measurePts.push(r.point);
+    this.viewer.setMeasurePoints(this.measurePts);
+    const u = this.data.unit;
+    if (this.measurePts.length === 2) {
+      const a = this.measurePts[0], b = this.measurePts[1];
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      this.raw.distance = { d, a, b };
+      this.setData({ distanceInfo: { distText: fmtLen(d, u), aText: fmtVec3(a, u), bText: fmtVec3(b, u) }, hasPanel: true });
+    } else {
+      this.raw.distance = null;
+      this.setData({ distanceInfo: { distText: '请选择第二个点', aText: fmtVec3(this.measurePts[0], u), bText: '—' }, hasPanel: true });
     }
   },
-  closeMeasurePanel() { this.setData({ measurePanel: false }); },
-  clearEdge() { this.viewer && this.viewer.clearPick(); this.setData({ edgeInfo: null, measurePanel: false }); },
+
+  clearPanel() {
+    this.setData({ edgeInfo: null, faceInfo: null, distanceInfo: null, hasPanel: false });
+  },
+
+  // ── 工具栏 ──
+  toggleSide(e) {
+    const which = e.currentTarget.dataset.which;
+    const cur = this.data[which];
+    this.setData({ showModes: false, showViews: false, showMeasureMenu: false });
+    this.setData({ [which]: !cur });
+  },
+  setMode(e) { const mode = e.currentTarget.dataset.mode; this.viewer && this.viewer.setMode(mode); this.setData({ mode, showModes: false }); },
+  setView(e) { const v = e.currentTarget.dataset.view; this.viewer && (v === 'fit' ? this.viewer.fitView() : this.viewer.setView(v)); this.setData({ showViews: false }); },
+
+  chooseMeasureKind(e) {
+    const kind = e.currentTarget.dataset.kind;
+    if (kind === 'off') {
+      this.setData({ measureMode: false, measureKind: this.data.measureKind, showMeasureMenu: false });
+      this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
+      this.measurePts = [];
+      this.clearPanel();
+      return;
+    }
+    this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
+    this.measurePts = [];
+    this.clearPanel();
+    this.setData({ measureMode: true, measureKind: kind, showMeasureMenu: false });
+  },
+
+  toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },
+
+  cycleUnit() {
+    const order = ['mm', 'cm', 'inch'];
+    const u = order[(order.indexOf(this.data.unit) + 1) % order.length];
+    this.setData({ unit: u });
+    this.refreshUnits(u);
+  },
+  refreshUnits(u) {
+    const d = {};
+    if (this.raw.edge) {
+      d.edgeInfo = {
+        type: this.data.edgeInfo.type,
+        lengthText: fmtLen(this.raw.edge.length, u),
+        v0Text: fmtVec3(this.raw.edge.vertices[0], u),
+        v1Text: fmtVec3(this.raw.edge.vertices[1], u),
+        closedText: this.data.edgeInfo.closedText,
+      };
+    }
+    if (this.raw.face) {
+      d.faceInfo = {
+        typeText: this.data.faceInfo.typeText,
+        areaText: fmtArea(this.raw.face.area, u),
+        hitText: this.data.faceInfo.hitText,
+        triCount: this.data.faceInfo.triCount,
+      };
+    }
+    if (this.raw.distance) {
+      d.distanceInfo = {
+        distText: fmtLen(this.raw.distance.d, u),
+        aText: fmtVec3(this.raw.distance.a, u),
+        bText: fmtVec3(this.raw.distance.b, u),
+      };
+    }
+    if (this.raw.model && this.data.modelInfo) {
+      const mi = this.buildModelInfoTexts(this.raw.model.ms, this.raw.model.bbox, u);
+      d.modelInfo = mi;
+    }
+    this.setData(d);
+  },
+  buildModelInfoTexts(ms, bbox, u) {
+    const size = bbox ? [bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]] : null;
+    return {
+      volumeText: fmtVol(ms.volume, u),
+      areaText: fmtArea(ms.area, u),
+      edgeLenText: fmtLen(ms.length, u),
+      bboxSizeText: size ? `${fmtLen(size[0], u)} × ${fmtLen(size[1], u)} × ${fmtLen(size[2], u)}` : '—',
+      shapeType: ms.shapeType || '—',
+      tri: ms.triangleCount || 0,
+      edges: ms.edgeCount || 0,
+      faces: this.parsed && this.parsed.faces ? this.parsed.faces.length : 0,
+    };
+  },
+
+  clearSelection() {
+    this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
+    this.measurePts = [];
+    this.clearPanel();
+  },
+
   copyResult() {
-    const e = this.data.edgeInfo; if (!e) return;
-    wx.setClipboardData({ data: `边类型: ${e.type}\n长度: ${e.lengthText}\n端点1: ${e.v0Text}\n端点2: ${e.v1Text}` });
+    const d = this.raw.distance, e = this.raw.edge, f = this.raw.face;
+    let text = '';
+    if (e) text = `边类型: ${this.data.edgeInfo.type}\n长度: ${this.data.edgeInfo.lengthText}\n端点1: ${this.data.edgeInfo.v0Text}\n端点2: ${this.data.edgeInfo.v1Text}`;
+    else if (f) text = `面类型: ${this.data.faceInfo.typeText}\n面积: ${this.data.faceInfo.areaText}`;
+    else if (d) text = `两点距离: ${this.data.distanceInfo.distText}\n点1: ${this.data.distanceInfo.aText}\n点2: ${this.data.distanceInfo.bText}`;
+    if (!text) return;
+    wx.setClipboardData({ data: text });
+  },
+
+  // ── 自动化诊断 ──
+  __diag() {
+    return {
+      hasCanvas: !!this.canvas, hasViewer: !!this.viewer, rect: this.rect, params: this.params,
+      error: this.data.error, progressText: this.data.progressText, ready: this.data.ready,
+      rawError: this.data.rawError || null, hasBridge: !!this.bridge, bridgeReady: !!(this.bridge && this.bridge.isReady()),
+    };
+  },
+  __measures() {
+    if (!this.parsed) return null;
+    return {
+      measures: this.parsed.measures, bbox: this.parsed.bbox, metadata: this.parsed.metadata,
+      edgeCount: this.parsed.edges ? this.parsed.edges.length : 0,
+      faceCount: this.parsed.faces ? this.parsed.faces.length : 0,
+      faceSample: (this.parsed.faces || []).slice(0, 3),
+      edgeSample: (this.parsed.edges || []).slice(0, 2),
+    };
+  },
+  __probeRender() { return this.viewer ? this.viewer.probeRender() : { err: 'no viewer' }; },
+  __pickTest(edgeIndex) {
+    if (!this.viewer) return { err: 'no viewer' };
+    const pos = this.viewer.edgeMidScreen(edgeIndex);
+    if (!pos) return { err: 'no pos', edgeIndex };
+    const picked = this.viewer.pickEdge(pos[0], pos[1]);
+    const edge = this.parsed.edges[picked];
+    return { pos, expected: edgeIndex, picked, length: edge ? edge.length : null, type: edge ? edge.type : null };
+  },
+  __pickAll() {
+    if (!this.viewer || !this.parsed) return null;
+    const out = [];
+    for (let i = 0; i < this.parsed.edges.length; i++) {
+      const pos = this.viewer.edgeMidScreen(i);
+      const picked = pos ? this.viewer.pickEdge(pos[0], pos[1]) : -1;
+      out.push({ i, picked, hit: picked >= 0, exact: picked === i });
+    }
+    return out;
+  },
+  __pickFaceTest() {
+    if (!this.viewer) return { err: 'no viewer' };
+    const center = [this.data.canvasW / 2, this.data.canvasH / 2];
+    const r = this.viewer.pickFace(center[0], center[1]);
+    return r ? { faceIndex: r.faceIndex, area: r.face.area, surfaceType: r.face.surfaceType, point: r.point } : { miss: true };
+  },
+  // 走真实 tapDistance 路径验证两点测距
+  __distanceTapTest() {
+    if (!this.viewer) return { err: 'no viewer' };
+    const cx = this.data.canvasW / 2, cy = this.data.canvasH / 2;
+    this.setData({ measureMode: true, measureKind: 'distance' });
+    this.measurePts = [];
+    this.tapDistance(cx - 24, cy - 24);
+    this.tapDistance(cx + 24, cy + 24);
+    return { info: this.data.distanceInfo, raw: this.raw.distance };
+  },
+  // 显示模式 + 标准视图切换验证（无异常 + 可见像素）
+  __modeViewTest() {
+    if (!this.viewer) return { err: 'no viewer' };
+    const out = { modes: [], views: [] };
+    for (const m of ['shaded', 'wireframe', 'mixed', 'transparent']) {
+      this.viewer.setMode(m);
+      const pr = this.viewer.probeRender();
+      out.modes.push({ mode: m, nonBg: pr.nonBg, err: pr.err || pr.renderErr || null });
+    }
+    this.viewer.setMode('shaded');
+    for (const v of ['front', 'top', 'left', 'iso']) {
+      this.viewer.setView(v);
+      const pr = this.viewer.probeRender();
+      out.views.push({ view: v, nonBg: pr.nonBg, err: pr.err || pr.renderErr || null });
+    }
+    this.viewer.fitView();
+    this.viewer.setMode(this.data.mode || 'shaded');
+    return out;
   },
 });
