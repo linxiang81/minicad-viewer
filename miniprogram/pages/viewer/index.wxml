@@ -5,17 +5,12 @@
 
   <!-- 顶部信息栏 -->
   <view class="topbar">
-    <view class="tb-head">
-      <view class="home-btn" bindtap="goHome">⌂ 首页</view>
-      <view class="tname-wrap">
-        <view class="tname">{{fileName}}</view>
-        <view class="tmeta">
-          <text class="tag">{{fileFormat}}</text>
-          <text class="muted">{{fileSizeText}}</text>
-          <text wx:if="{{sourceText}}" class="muted">· {{sourceText}}</text>
-          <text wx:if="{{ready}}" class="muted">· {{triangleCount}} 面 / {{edgeCount}} 边</text>
-        </view>
-      </view>
+    <view class="tname">{{fileName}}</view>
+    <view class="tmeta">
+      <text class="tag">{{fileFormat}}</text>
+      <text class="muted">{{fileSizeText}}</text>
+      <text wx:if="{{sourceText}}" class="muted">· {{sourceText}}</text>
+      <text wx:if="{{ready}}" class="muted">· {{triangleCount}} 面 / {{edgeCount}} 边</text>
     </view>
   </view>
 
@@ -32,7 +27,7 @@
     <view wx:if="{{errorDetail}}" class="errdetail mono">{{errorDetail}}</view>
     <view class="mact">
       <view class="tbtn" bindtap="copyError">复制详情</view>
-      <view class="tbtn" bindtap="goHome">返回首页</view>
+      <navigator class="tbtn" open-type="navigateBack" delta="1">返回</navigator>
     </view>
   </view>
 

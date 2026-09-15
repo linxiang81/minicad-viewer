@@ -205,24 +205,6 @@ const GOLDEN = {
         if (!rec.geometryOk) fails.push('geometry');
         ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass', 'sourcePass', 'gridPass']
           .forEach((k) => { if (rec[k] === false) fails.push(k); });
-        // 快捷返回首页（仅首个样例验证一次，避免拖长整体耗时）
-        if (sample === SAMPLES[0]) {
-          try {
-            const homeBtn = await p.$('.home-btn');
-            await p.callMethod('goHome');
-            let back = null;
-            for (let i = 0; i < 10; i++) {
-              await sleep(800);
-              try { const cp = await mini.currentPage(); back = cp && cp.path; } catch (e) { continue; }
-              if (back && back.indexOf('welcome') >= 0) break;
-            }
-            rec.homeButtonPresent = !!homeBtn;
-            rec.homeReturned = back;
-            rec.homePass = !!(homeBtn && back && back.indexOf('welcome') >= 0);
-            console.log(`  goHome: 按钮=${rec.homeButtonPresent} 返回后路径=${back} => ${rec.homePass ? 'HOME PASS' : 'HOME FAIL'}`);
-          } catch (e) { rec.homeErr = e.message; }
-          if (rec.homePass === false) fails.push('homePass');
-        }
         rec.failedChecks = fails;
         rec.ok = fails.length === 0;
         console.log(`  => ${rec.ok ? 'ALL PASS' : 'FAIL: ' + fails.join(',')}`);
