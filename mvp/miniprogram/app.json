@@ -21,8 +21,7 @@
     "pages/index/index": {
       "network": "all",
       "packages": [
-        "pkg-cad",
-        "pkg-step"
+        "pkg-cad"
       ]
     }
   },

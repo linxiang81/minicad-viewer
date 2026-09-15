@@ -136,10 +136,35 @@ Page({
     else wx.showToast({ title: '暂无结果', icon: 'none' });
   },
   // P0.5 拆分模式（primary=BREP核心 / secondary=STEP闭包 + JS 创建 shared globals）
+  // 注意：微信限制「同一 preloadRule 的所有分包总和 ≤ 2MB」（本工程两包合计 ~2.7MB），
+  // 故 preloadRule 只预下载 pkg-cad；pkg-step 通过导航到其页面按需触发下载。
+  async ensureStepPackage() {
+    if (this._stepPkgReady) return true;
+    this.setData({ splitResult: '正在下载 pkg-step 分包…（导航触发）' });
+    const ok = await new Promise((resolve) => {
+      wx.navigateTo({
+        url: '/pkg-step/pages/info/info',
+        success: () => {
+          setTimeout(() => {
+            wx.navigateBack({ complete: () => resolve(true) });
+          }, 400);
+        },
+        fail: () => resolve(false),
+      });
+    });
+    if (ok) this._stepPkgReady = true;
+    return ok;
+  },
   async runSplit() {
     if (this.data.running) return;
     const { runSplit } = require('../../core/worker-tests.js');
-    this.setData({ running: true, splitResult: 'P0.5 拆分模式运行中…（最长 120s；含两阶段实例化 + 8 件解析）' });
+    this.setData({ running: true, splitResult: 'P0.5 拆分模式准备中…' });
+    const pkgOk = await this.ensureStepPackage();
+    if (!pkgOk) {
+      this.setData({ running: false, splitResult: 'pkg-step 分包下载失败（无法加载 secondary）' });
+      return;
+    }
+    this.setData({ splitResult: 'P0.5 拆分模式运行中…（最长 120s；含两阶段实例化 + 8 件解析）' });
     const env = await runSplit({
       timeoutMs: 120000,
       onStage: (m) => {
