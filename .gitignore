@@ -1,0 +1,16 @@
+# 大型构建产物（均可由 mvp/occt-trim/scripts 再生，不入库）
+mvp/occt-trim/dist-baseline/
+mvp/occt-trim/dist-trim/
+mvp/occt-trim/dist-trim-brep/
+mvp/occt-trim/dist-inst/
+mvp/occt-trim/*.wasm
+mvp/occt-trim/*.wasm.br
+
+# Node 依赖
+mvp/tools/node_modules/
+
+# Kilo 会话/工具状态
+.kilo/
+
+# 临时
+*.log.tmp

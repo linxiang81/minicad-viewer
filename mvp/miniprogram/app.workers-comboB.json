@@ -1,0 +1,7 @@
+// G3 组合 B（workers 分包）需要把 "workers" 字段改为下方对象形式后重新编译：
+//   "workers": { "path": "pkg-workers", "isSubpackage": true }
+// 并删除字符串形式 "workers": "workers"。
+// 用 mvp/tools/switch-combo.mjs comboB 可自动切换；switch-combo.mjs comboA 切回。
+{
+  "workers": { "path": "pkg-workers", "isSubpackage": true }
+}

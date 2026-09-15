@@ -1,0 +1,182 @@
+{
+  "box.step": {
+    "volume": 6000,
+    "area": 2200,
+    "length": 480,
+    "edgeCount": 12,
+    "edgeLengths": [
+      10,
+      10,
+      10,
+      10,
+      20,
+      20,
+      20,
+      20,
+      30,
+      30,
+      30,
+      30
+    ],
+    "bbox": {
+      "xmin": 0,
+      "ymin": 0,
+      "zmin": 0,
+      "xmax": 10,
+      "ymax": 20,
+      "zmax": 30
+    },
+    "tol": 1e-9
+  },
+  "box.brep": {
+    "volume": 6000,
+    "area": 2200,
+    "length": 480,
+    "edgeCount": 12,
+    "edgeLengths": [
+      10,
+      10,
+      10,
+      10,
+      20,
+      20,
+      20,
+      20,
+      30,
+      30,
+      30,
+      30
+    ],
+    "bbox": {
+      "xmin": 0,
+      "ymin": 0,
+      "zmin": 0,
+      "xmax": 10,
+      "ymax": 20,
+      "zmax": 30
+    },
+    "tol": 1e-9
+  },
+  "cylinder.step": {
+    "volume": 1570.7963267948965,
+    "area": 785.3981633974482,
+    "length": 165.66370614359172,
+    "edgeCount": 3,
+    "edgeLengths": [
+      20,
+      31.41592653589793,
+      31.41592653589793
+    ],
+    "bbox": {
+      "xmin": -5,
+      "ymin": -5,
+      "zmin": 0,
+      "xmax": 5,
+      "ymax": 5,
+      "zmax": 20
+    },
+    "tol": 1e-9
+  },
+  "cylinder.brep": {
+    "volume": 1570.7963267948965,
+    "area": 785.3981633974482,
+    "length": 165.66370614359172,
+    "edgeCount": 3,
+    "edgeLengths": [
+      20,
+      31.41592653589793,
+      31.41592653589793
+    ],
+    "bbox": {
+      "xmin": -5,
+      "ymin": -5,
+      "zmin": 0,
+      "xmax": 5,
+      "ymax": 5,
+      "zmax": 20
+    },
+    "tol": 1e-9
+  },
+  "compound.step": {
+    "volume": 12000,
+    "area": 4400,
+    "length": 960,
+    "edgeCount": 24,
+    "edgeLengths": [
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      30,
+      30,
+      30,
+      30,
+      30,
+      30,
+      30,
+      30
+    ],
+    "bbox": {
+      "xmin": 0,
+      "ymin": 0,
+      "zmin": 0,
+      "xmax": 30,
+      "ymax": 20,
+      "zmax": 30
+    },
+    "tol": 1e-9
+  },
+  "compound.brep": {
+    "volume": 12000,
+    "area": 4400,
+    "length": 960,
+    "edgeCount": 24,
+    "edgeLengths": [
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      10,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      20,
+      30,
+      30,
+      30,
+      30,
+      30,
+      30,
+      30,
+      30
+    ],
+    "bbox": {
+      "xmin": 0,
+      "ymin": 0,
+      "zmin": 0,
+      "xmax": 30,
+      "ymax": 20,
+      "zmax": 30
+    },
+    "tol": 1e-9
+  }
+}

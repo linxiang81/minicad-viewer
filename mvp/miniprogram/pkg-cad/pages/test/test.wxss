@@ -1,0 +1,22 @@
+.container { padding: 24rpx; }
+.row { display: flex; justify-content: space-between; align-items: center; }
+.elapsed { color: #60a5fa; font-size: 26rpx; }
+.statusline {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 26rpx;
+  color: #fbbf24;
+  background: #0b1220;
+  border: 1rpx solid #374151;
+  border-radius: 8rpx;
+  padding: 16rpx;
+  margin-top: 8rpx;
+  word-break: break-all;
+}
+.stages { margin-top: 12rpx; }
+.stage {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 22rpx;
+  color: #9ca3af;
+  line-height: 1.6;
+  word-break: break-all;
+}

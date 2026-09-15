@@ -1,0 +1,721 @@
+{
+  "at": "2026-09-14T17:55:47.674Z",
+  "env": {
+    "batteryLevel": 100,
+    "benchmarkLevel": -1,
+    "brand": "devtools",
+    "memorySize": 2048,
+    "model": "iPhone 12/13 (Pro)",
+    "system": "iOS 10.0.1",
+    "platform": "devtools",
+    "pixelRatio": 3,
+    "safeArea": {
+      "top": 47,
+      "left": 0,
+      "right": 390,
+      "bottom": 810,
+      "width": 390,
+      "height": 763
+    },
+    "screenWidth": 390,
+    "screenHeight": 844,
+    "screenTop": 91,
+    "windowWidth": 390,
+    "windowHeight": 753,
+    "statusBarHeight": 47,
+    "version": "8.0.5",
+    "language": "zh_CN",
+    "SDKVersion": "2.27.3",
+    "enableDebug": false,
+    "fontSizeScaleFactor": 0.93,
+    "fontSizeSetting": 16,
+    "mode": "default",
+    "host": {
+      "env": "WeChat"
+    },
+    "bluetoothEnabled": true,
+    "locationEnabled": true,
+    "wifiEnabled": true,
+    "locationReducedAccuracy": true,
+    "albumAuthorized": true,
+    "bluetoothAuthorized": true,
+    "cameraAuthorized": true,
+    "locationAuthorized": true,
+    "microphoneAuthorized": true,
+    "notificationAuthorized": true,
+    "notificationAlertAuthorized": true,
+    "notificationBadgeAuthorized": true,
+    "notificationSoundAuthorized": true,
+    "phoneCalendarAuthorized": true,
+    "deviceOrientation": "portrait",
+    "devicePixelRatio": 3
+  },
+  "probes": {
+    "summary": "7/7 PASS（内存警告: 0）",
+    "rows": [
+      {
+        "id": "simd",
+        "title": "SIMD (v128)",
+        "status": "pass",
+        "detail": "值=50，7ms，路径 probes-wasm/simd.wasm"
+      },
+      {
+        "id": "tailcall",
+        "title": "Tail calls (return_call)",
+        "status": "pass",
+        "detail": "值=2147450880，8ms，路径 probes-wasm/tailcall.wasm"
+      },
+      {
+        "id": "exceptions",
+        "title": "wasm-exceptions (try/catch + tag)",
+        "status": "pass",
+        "detail": "值=42，6ms，路径 probes-wasm/exceptions.wasm"
+      },
+      {
+        "id": "bulkmem",
+        "title": "Bulk memory (memory.fill)",
+        "status": "pass",
+        "detail": "值=10944，6ms，路径 probes-wasm/bulkmem.wasm"
+      },
+      {
+        "id": "mutableglobals",
+        "title": "Mutable globals (export/modify)",
+        "status": "pass",
+        "detail": "OK，6ms，路径 probes-wasm/mutableglobals.wasm"
+      },
+      {
+        "id": "i64bigint",
+        "title": "BigInt / i64 导出 (WASM_BIGINT)",
+        "status": "pass",
+        "detail": "值=42，4ms，路径 probes-wasm/i64bigint.wasm"
+      },
+      {
+        "id": "crosspkg",
+        "title": "跨包路径实例化（主包页 → pkg-cad 内 wasm）",
+        "status": "pass",
+        "detail": "值=50，5ms，路径 pkg-cad/probe-cross.wasm"
+      }
+    ]
+  },
+  "g2": {
+    "summary": "8/8 PASS，解析总耗时 249ms，测量总耗时 224ms（内存警告: 0）",
+    "statusText": "完成",
+    "rows": [
+      {
+        "name": "box.step",
+        "ok": true,
+        "line1": "PASS  解析 103ms / 测量 19ms",
+        "line2": "体积 6000.0000 面积 2200.0000 边 12 三角形 12 最大误差 0"
+      },
+      {
+        "name": "cylinder.step",
+        "ok": true,
+        "line1": "PASS  解析 13ms / 测量 7ms",
+        "line2": "体积 1570.7963 面积 785.3982 边 3 三角形 100 最大误差 0"
+      },
+      {
+        "name": "filletbox.step",
+        "ok": true,
+        "line1": "PASS  解析 81ms / 测量 88ms",
+        "line2": "体积 5804.6961 面积 1989.4513 边 56 三角形 628 最大误差 0"
+      },
+      {
+        "name": "compound.step",
+        "ok": true,
+        "line1": "PASS  解析 43ms / 测量 14ms",
+        "line2": "体积 12000.0000 面积 4400.0000 边 24 三角形 24 最大误差 0"
+      },
+      {
+        "name": "box.brep",
+        "ok": true,
+        "line1": "PASS  解析 4ms / 测量 5ms",
+        "line2": "体积 6000.0000 面积 2200.0000 边 12 三角形 12 最大误差 0"
+      },
+      {
+        "name": "cylinder.brep",
+        "ok": true,
+        "line1": "PASS  解析 0ms / 测量 6ms",
+        "line2": "体积 1570.7963 面积 785.3982 边 3 三角形 100 最大误差 0"
+      },
+      {
+        "name": "filletbox.brep",
+        "ok": true,
+        "line1": "PASS  解析 3ms / 测量 76ms",
+        "line2": "体积 5804.6961 面积 1989.4513 边 56 三角形 628 最大误差 0"
+      },
+      {
+        "name": "compound.brep",
+        "ok": true,
+        "line1": "PASS  解析 2ms / 测量 9ms",
+        "line2": "体积 12000.0000 面积 4400.0000 边 24 三角形 24 最大误差 0"
+      }
+    ]
+  },
+  "g3": {
+    "comboResult": "comboA 结果：PASS（8/8 件）\nworker 实例化耗时: 3022ms\n解析总耗时: 237ms\n测量总耗时: 215ms",
+    "workersForm": "object-form",
+    "lastEnv": {
+      "schema": "minicad-poc-v1",
+      "kind": "worker-g3",
+      "env": {
+        "platform": "devtools",
+        "system": "iOS 10.0.1",
+        "SDKVersion": "2.27.3",
+        "version": "8.0.5",
+        "model": "iPhone 12/13 (Pro)",
+        "benchmarkLevel": -1,
+        "miniProgram": {
+          "appId": "touristappid",
+          "envVersion": "develop"
+        },
+        "hasWXWebAssembly": true,
+        "hasWebAssembly": false,
+        "hasTag": false
+      },
+      "startedAt": "2026-09-14T17:56:57.927Z",
+      "memoryWarnings": 0,
+      "results": [
+        {
+          "name": "box.step",
+          "method": "importStep",
+          "parseMs": 102,
+          "measureMs": 19,
+          "metrics": {
+            "shapeType": "solid",
+            "volume": 6000,
+            "area": 2200,
+            "length": 480,
+            "bbox": {
+              "xmin": 0,
+              "ymin": 0,
+              "zmin": 0,
+              "xmax": 10,
+              "ymax": 20,
+              "zmax": 30
+            },
+            "edgeCount": 12,
+            "edgeLengths": [
+              10,
+              10,
+              10,
+              10,
+              20,
+              20,
+              20,
+              20,
+              30,
+              30,
+              30,
+              30
+            ],
+            "triangleCount": 12,
+            "positionCount": 24
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "cylinder.step",
+          "method": "importStep",
+          "parseMs": 12,
+          "measureMs": 6,
+          "metrics": {
+            "shapeType": "solid",
+            "volume": 1570.7963267948967,
+            "area": 785.3981633974896,
+            "length": 165.66370614359172,
+            "bbox": {
+              "xmin": -5,
+              "ymin": -5,
+              "zmin": 0,
+              "xmax": 5,
+              "ymax": 5,
+              "zmax": 20
+            },
+            "edgeCount": 3,
+            "edgeLengths": [
+              20,
+              31.41592653589793,
+              31.41592653589793
+            ],
+            "triangleCount": 100,
+            "positionCount": 106
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "filletbox.step",
+          "method": "importStep",
+          "parseMs": 77,
+          "measureMs": 84,
+          "metrics": {
+            "shapeType": "solid",
+            "volume": 5804.696111127642,
+            "area": 1989.4512719466986,
+            "length": 918.7964473723198,
+            "bbox": {
+              "xmin": -4.440892098501e-16,
+              "ymin": -4.440892098501e-16,
+              "zmin": -4.440892098501e-16,
+              "xmax": 10,
+              "ymax": 20,
+              "zmax": 30
+            },
+            "edgeCount": 56,
+            "edgeLengths": [
+              1.2986898615891274e-12,
+              1.2986898615891274e-12,
+              1.2986898615891274e-12,
+              1.2986898615891274e-12,
+              1.2986898615891278e-12,
+              1.2986898615891278e-12,
+              1.2986898615891278e-12,
+              1.2986898615891278e-12,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              3.141592653589793,
+              6,
+              6,
+              6,
+              6,
+              6,
+              6,
+              6,
+              6,
+              16,
+              16,
+              16,
+              16,
+              16,
+              16,
+              16,
+              16,
+              26,
+              26,
+              26,
+              26,
+              26,
+              26,
+              26,
+              26
+            ],
+            "triangleCount": 628,
+            "positionCount": 536
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "compound.step",
+          "method": "importStep",
+          "parseMs": 39,
+          "measureMs": 13,
+          "metrics": {
+            "shapeType": "compound",
+            "volume": 12000,
+            "area": 4400,
+            "length": 960,
+            "bbox": {
+              "xmin": 0,
+              "ymin": 0,
+              "zmin": 0,
+              "xmax": 30,
+              "ymax": 20,
+              "zmax": 30
+            },
+            "edgeCount": 24,
+            "edgeLengths": [
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              30,
+              30,
+              30,
+              30,
+              30,
+              30,
+              30,
+              30
+            ],
+            "triangleCount": 24,
+            "positionCount": 48
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "box.brep",
+          "method": "fromBREP",
+          "parseMs": 3,
+          "measureMs": 5,
+          "metrics": {
+            "shapeType": "solid",
+            "volume": 6000,
+            "area": 2200,
+            "length": 480,
+            "bbox": {
+              "xmin": 0,
+              "ymin": 0,
+              "zmin": 0,
+              "xmax": 10,
+              "ymax": 20,
+              "zmax": 30
+            },
+            "edgeCount": 12,
+            "edgeLengths": [
+              10,
+              10,
+              10,
+              10,
+              20,
+              20,
+              20,
+              20,
+              30,
+              30,
+              30,
+              30
+            ],
+            "triangleCount": 12,
+            "positionCount": 24
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "cylinder.brep",
+          "method": "fromBREP",
+          "parseMs": 0,
+          "measureMs": 5,
+          "metrics": {
+            "shapeType": "solid",
+            "volume": 1570.7963267948978,
+            "area": 785.3981633974487,
+            "length": 165.66370614359178,
+            "bbox": {
+              "xmin": -5,
+              "ymin": -5,
+              "zmin": 0,
+              "xmax": 5,
+              "ymax": 5,
+              "zmax": 20
+            },
+            "edgeCount": 3,
+            "edgeLengths": [
+              20,
+              31.41592653589795,
+              31.41592653589795
+            ],
+            "triangleCount": 100,
+            "positionCount": 106
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "filletbox.brep",
+          "method": "fromBREP",
+          "parseMs": 3,
+          "measureMs": 74,
+          "metrics": {
+            "shapeType": "solid",
+            "volume": 5804.696111127531,
+            "area": 1989.4512719466766,
+            "length": 918.7964473723098,
+            "bbox": {
+              "xmin": -4.440892098500626e-16,
+              "ymin": -4.440892098500626e-16,
+              "zmin": -4.440892098500626e-16,
+              "xmax": 10,
+              "ymax": 20,
+              "zmax": 30
+            },
+            "edgeCount": 56,
+            "edgeLengths": [
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              6,
+              6,
+              6,
+              6,
+              6,
+              6,
+              6,
+              6,
+              16,
+              16,
+              16,
+              16,
+              16,
+              16,
+              16,
+              16,
+              26,
+              26,
+              26,
+              26,
+              26,
+              26,
+              26,
+              26
+            ],
+            "triangleCount": 628,
+            "positionCount": 536
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "compound.brep",
+          "method": "fromBREP",
+          "parseMs": 1,
+          "measureMs": 9,
+          "metrics": {
+            "shapeType": "compound",
+            "volume": 12000,
+            "area": 4400,
+            "length": 960,
+            "bbox": {
+              "xmin": 0,
+              "ymin": 0,
+              "zmin": 0,
+              "xmax": 30,
+              "ymax": 20,
+              "zmax": 30
+            },
+            "edgeCount": 24,
+            "edgeLengths": [
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              30,
+              30,
+              30,
+              30,
+              30,
+              30,
+              30,
+              30
+            ],
+            "triangleCount": 24,
+            "positionCount": 48
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        }
+      ],
+      "combo": {
+        "id": "comboA",
+        "title": "组合 A：主包 worker + 跨包 wasm（pkg-cad）",
+        "workerPath": "workers/parse.js",
+        "wasmPaths": [
+          "pkg-cad/occt.wasm.br",
+          "/pkg-cad/occt.wasm.br"
+        ]
+      },
+      "assetPath": "assets/box.step.json",
+      "stages": [
+        {
+          "type": "stage",
+          "stage": "wasm-diag",
+          "diag": {
+            "pkg-cad/occt.wasm.br": "ERR TypeError: WebAssembly.instantiate(): Import #0 \"a\": module is not an object or function @TypeError: WebAssembly.instantiate(): Import #0 \"a\": module is not an object or function",
+            "/pkg-cad/occt.wasm.br": "ERR TypeError: WebAssembly.instantiate(): Import #0 \"a\": module is not an object or function @TypeError: WebAssembly.instantiate(): Import #0 \"a\": module is not an object or function",
+            "pkg-cad/probe-cross.wasm": "OK instance",
+            "probes-wasm/simd.wasm": "OK instance"
+          },
+          "hasWX": "object"
+        },
+        {
+          "type": "stage",
+          "stage": "loading-glue",
+          "wasmPath": "pkg-cad/occt.wasm.br"
+        },
+        {
+          "type": "stage",
+          "stage": "wasm-ready",
+          "instantiateMs": 3022
+        },
+        {
+          "type": "stage",
+          "stage": "kernel-ready"
+        }
+      ],
+      "summary": {
+        "total": 8,
+        "pass": 8,
+        "instantiateMs": 3022,
+        "totalParseMs": 237,
+        "totalMeasureMs": 215
+      },
+      "totalMs": 3571,
+      "ok": true
+    }
+  }
+}

@@ -1,0 +1,6 @@
+<view class="container">
+  <view class="card">
+    <view class="title">pkg-step 分包</view>
+    <view class="mono">{{info}}</view>
+  </view>
+</view>

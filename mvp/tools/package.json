@@ -1,0 +1,16 @@
+{
+  "name": "minicad-poc-tools",
+  "private": true,
+  "type": "module",
+  "description": "MiniCAD POC Node 工具：测试件生成 / golden 基准 / brotli / 体积守卫",
+  "scripts": {
+    "gen-tests": "node gen-tests.mjs",
+    "golden": "node golden.mjs",
+    "brotli": "node brotli.mjs",
+    "size-guard": "node size-guard.mjs",
+    "switch-combo": "node switch-combo.mjs"
+  },
+  "dependencies": {
+    "miniprogram-automator": "^0.12.1"
+  }
+}

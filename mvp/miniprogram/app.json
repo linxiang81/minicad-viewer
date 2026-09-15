@@ -1,0 +1,40 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/probes/probes"
+  ],
+  "subpackages": [
+    {
+      "root": "pkg-cad",
+      "pages": [
+        "pages/test/test"
+      ]
+    },
+    {
+      "root": "pkg-step",
+      "pages": [
+        "pages/info/info"
+      ]
+    }
+  ],
+  "preloadRule": {
+    "pages/index/index": {
+      "network": "all",
+      "packages": [
+        "pkg-cad",
+        "pkg-step"
+      ]
+    }
+  },
+  "workers": "workers",
+  "window": {
+    "backgroundTextStyle": "dark",
+    "navigationBarBackgroundColor": "#111827",
+    "navigationBarTitleText": "MiniCAD POC",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#0b1220"
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents"
+}

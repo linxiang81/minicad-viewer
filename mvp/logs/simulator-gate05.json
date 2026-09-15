@@ -1,0 +1,61 @@
+{
+  "at": "2026-09-15T04:14:14.900Z",
+  "suite": "gate05",
+  "env": {
+    "batteryLevel": 100,
+    "benchmarkLevel": -1,
+    "brand": "devtools",
+    "memorySize": 2048,
+    "model": "iPhone 12/13 (Pro)",
+    "system": "iOS 10.0.1",
+    "platform": "devtools",
+    "pixelRatio": 3,
+    "safeArea": {
+      "top": 47,
+      "left": 0,
+      "right": 390,
+      "bottom": 810,
+      "width": 390,
+      "height": 763
+    },
+    "screenWidth": 390,
+    "screenHeight": 844,
+    "screenTop": 91,
+    "windowWidth": 390,
+    "windowHeight": 753,
+    "statusBarHeight": 47,
+    "version": "8.0.5",
+    "language": "zh_CN",
+    "SDKVersion": "2.27.3",
+    "enableDebug": false,
+    "fontSizeScaleFactor": 0.46,
+    "fontSizeSetting": 16,
+    "mode": "default",
+    "host": {
+      "env": "WeChat"
+    },
+    "bluetoothEnabled": true,
+    "locationEnabled": true,
+    "wifiEnabled": true,
+    "locationReducedAccuracy": true,
+    "albumAuthorized": true,
+    "bluetoothAuthorized": true,
+    "cameraAuthorized": true,
+    "locationAuthorized": true,
+    "microphoneAuthorized": true,
+    "notificationAuthorized": true,
+    "notificationAlertAuthorized": true,
+    "notificationBadgeAuthorized": true,
+    "notificationSoundAuthorized": true,
+    "phoneCalendarAuthorized": true,
+    "deviceOrientation": "portrait",
+    "devicePixelRatio": 3
+  },
+  "probes": null,
+  "g2": null,
+  "g3": null,
+  "gate0": null,
+  "gate05": {
+    "result": "comboA Gate 0.5：PASS（12/12 项）\n能力: {\"hasWXWebAssembly\":true,\"hasGlobalCtor\":true,\"globalCtorType\":\"function\",\"hasWebAssembly\":true}\n✓ 能力探测（WXWebAssembly.Global 构造器）：{\"hasWXWebAssembly\":true,\"hasGlobalCtor\":true,\"globalCtorType\":\"function\",\"hasWebAssembly\":true}\n✓ 创建 mutable Global（初值 7）：typeof=object，value=7\n✓ [raw .wasm] 实例化 primary（import shared.g）：19ms, exports=[inc,get,ready] @pkg-cad/g-primary.wasm\n✓ [raw .wasm] 实例化 secondary（同一 Global 对象）：8ms, exports=[add10,get,ready] @pkg-step/g-secondary.wasm\n✓ [raw .wasm] primary 写 → secondary 可见：secondary.get()=8（期望 8）\n✓ [raw .wasm] secondary 写 → primary 可见：primary.get()=18（期望 18）\n✓ [raw .wasm] JS 侧同一 Global 同步：g.value=18（期望 18）\n✓ [.wasm.br] 实例化 primary（import shared.g）：16ms, exports=[inc,get,ready] @pkg-cad/g-primary.wasm.br\n✓ [.wasm.br] 实例化 secondary（同一 Global 对象）：7ms, exports=[add10,get,ready] @pkg-step/g-secondary.wasm.br\n✓ [.wasm.br] primary 写 → secondary 可见：secondary.get()=8（期望 8）\n✓ [.wasm.br] secondary 写 → primary 可见：primary.get()=18（期望 18）\n✓ [.wasm.br] JS 侧同一 Global 同步：g.value=18（期望 18）"
+  }
+}

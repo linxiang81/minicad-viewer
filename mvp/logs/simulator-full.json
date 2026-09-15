@@ -1,0 +1,473 @@
+{
+  "at": "2026-09-15T04:14:44.143Z",
+  "suite": "all",
+  "env": {
+    "batteryLevel": 100,
+    "benchmarkLevel": -1,
+    "brand": "devtools",
+    "memorySize": 2048,
+    "model": "iPhone 12/13 (Pro)",
+    "system": "iOS 10.0.1",
+    "platform": "devtools",
+    "pixelRatio": 3,
+    "safeArea": {
+      "top": 47,
+      "left": 0,
+      "right": 390,
+      "bottom": 810,
+      "width": 390,
+      "height": 763
+    },
+    "screenWidth": 390,
+    "screenHeight": 844,
+    "screenTop": 91,
+    "windowWidth": 390,
+    "windowHeight": 753,
+    "statusBarHeight": 47,
+    "version": "8.0.5",
+    "language": "zh_CN",
+    "SDKVersion": "2.27.3",
+    "enableDebug": false,
+    "fontSizeScaleFactor": 0.46,
+    "fontSizeSetting": 16,
+    "mode": "default",
+    "host": {
+      "env": "WeChat"
+    },
+    "bluetoothEnabled": true,
+    "locationEnabled": true,
+    "wifiEnabled": true,
+    "locationReducedAccuracy": true,
+    "albumAuthorized": true,
+    "bluetoothAuthorized": true,
+    "cameraAuthorized": true,
+    "locationAuthorized": true,
+    "microphoneAuthorized": true,
+    "notificationAuthorized": true,
+    "notificationAlertAuthorized": true,
+    "notificationBadgeAuthorized": true,
+    "notificationSoundAuthorized": true,
+    "phoneCalendarAuthorized": true,
+    "deviceOrientation": "portrait",
+    "devicePixelRatio": 3
+  },
+  "probes": {
+    "summary": "7/7 特性 PASS（另有 1 项 API 边界信息）（内存警告: 0）",
+    "rows": [
+      {
+        "id": "simd",
+        "title": "SIMD (v128)",
+        "detail": "值=50，28ms，路径 probes-wasm/simd.wasm",
+        "status": "pass",
+        "statusLabel": "PASS",
+        "statusClass": "pass"
+      },
+      {
+        "id": "tailcall",
+        "title": "Tail calls (return_call)",
+        "detail": "值=2147450880，6ms，路径 probes-wasm/tailcall.wasm",
+        "status": "pass",
+        "statusLabel": "PASS",
+        "statusClass": "pass"
+      },
+      {
+        "id": "exceptions",
+        "title": "wasm-exceptions (try/catch + tag)",
+        "detail": "值=42，20ms，路径 probes-wasm/exceptions.wasm",
+        "status": "pass",
+        "statusLabel": "PASS",
+        "statusClass": "pass"
+      },
+      {
+        "id": "bulkmem",
+        "title": "Bulk memory (memory.fill)",
+        "detail": "值=10944，6ms，路径 probes-wasm/bulkmem.wasm",
+        "status": "pass",
+        "statusLabel": "PASS",
+        "statusClass": "pass"
+      },
+      {
+        "id": "mutableglobals",
+        "title": "Mutable globals (export/modify)",
+        "detail": "值=get()/set() 正常 + Global 对象可用，6ms，路径 probes-wasm/mutableglobals.wasm",
+        "status": "pass",
+        "statusLabel": "PASS",
+        "statusClass": "pass"
+      },
+      {
+        "id": "i64bigint",
+        "title": "BigInt / i64 导出 (WASM_BIGINT)",
+        "detail": "值=42，6ms，路径 probes-wasm/i64bigint.wasm",
+        "status": "pass",
+        "statusLabel": "PASS",
+        "statusClass": "pass"
+      },
+      {
+        "id": "crosspkg",
+        "title": "跨包路径实例化（主包页 → pkg-cad 内 wasm）",
+        "detail": "值=50，6ms，路径 pkg-cad/probe-cross.wasm",
+        "status": "pass",
+        "statusLabel": "PASS",
+        "statusClass": "pass"
+      },
+      {
+        "id": "bytesinst",
+        "title": "字节流实例化（API 边界，非特性门槛）",
+        "detail": "不支持字节流实例化（WebAssembly.instantiate: first argument must be a string）→ wasm 分片进多分包方案不可行",
+        "status": "info",
+        "statusLabel": "INFO（边界项）",
+        "statusClass": "info"
+      }
+    ]
+  },
+  "g2": {
+    "summary": "4/4 PASS，解析总耗时 39ms，测量总耗时 287ms（变体: brep-only，内存警告: 0）",
+    "statusText": "完成",
+    "rows": [
+      {
+        "name": "box.brep",
+        "ok": true,
+        "line1": "PASS  解析 13ms / 测量 47ms",
+        "line2": "体积 6000.0000 面积 2200.0000 边 12 三角形 12 最大误差 0"
+      },
+      {
+        "name": "cylinder.brep",
+        "ok": true,
+        "line1": "PASS  解析 4ms / 测量 16ms",
+        "line2": "体积 1570.7963 面积 785.3982 边 3 三角形 100 最大误差 0"
+      },
+      {
+        "name": "filletbox.brep",
+        "ok": true,
+        "line1": "PASS  解析 16ms / 测量 196ms",
+        "line2": "体积 5804.6961 面积 1989.4513 边 56 三角形 628 最大误差 0"
+      },
+      {
+        "name": "compound.brep",
+        "ok": true,
+        "line1": "PASS  解析 6ms / 测量 28ms",
+        "line2": "体积 12000.0000 面积 4400.0000 边 24 三角形 24 最大误差 0"
+      }
+    ]
+  },
+  "g3": {
+    "comboResult": "comboA 结果：PASS（4/4 件）\nworker 实例化耗时: 1296ms\n解析总耗时: 26ms\n测量总耗时: 260ms",
+    "lastEnv": {
+      "schema": "minicad-poc-v1",
+      "kind": "worker-g3",
+      "env": {
+        "platform": "devtools",
+        "system": "iOS 10.0.1",
+        "SDKVersion": "2.27.3",
+        "version": "8.0.5",
+        "model": "iPhone 12/13 (Pro)",
+        "benchmarkLevel": -1,
+        "miniProgram": {
+          "appId": "touristappid",
+          "envVersion": "develop"
+        },
+        "hasWXWebAssembly": true,
+        "hasWebAssembly": false,
+        "hasTag": false
+      },
+      "startedAt": "2026-09-15T04:15:57.054Z",
+      "memoryWarnings": 0,
+      "results": [
+        {
+          "name": "box.brep",
+          "method": "fromBREP",
+          "parseMs": 13,
+          "measureMs": 43,
+          "metrics": {
+            "shapeType": "solid",
+            "volume": 6000,
+            "area": 2200,
+            "length": 480,
+            "bbox": {
+              "xmin": 0,
+              "ymin": 0,
+              "zmin": 0,
+              "xmax": 10,
+              "ymax": 20,
+              "zmax": 30
+            },
+            "edgeCount": 12,
+            "edgeLengths": [
+              10,
+              10,
+              10,
+              10,
+              20,
+              20,
+              20,
+              20,
+              30,
+              30,
+              30,
+              30
+            ],
+            "triangleCount": 12,
+            "positionCount": 24
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "cylinder.brep",
+          "method": "fromBREP",
+          "parseMs": 1,
+          "measureMs": 16,
+          "metrics": {
+            "shapeType": "solid",
+            "volume": 1570.7963267948978,
+            "area": 785.3981633974487,
+            "length": 165.66370614359178,
+            "bbox": {
+              "xmin": -5,
+              "ymin": -5,
+              "zmin": 0,
+              "xmax": 5,
+              "ymax": 5,
+              "zmax": 20
+            },
+            "edgeCount": 3,
+            "edgeLengths": [
+              20,
+              31.41592653589795,
+              31.41592653589795
+            ],
+            "triangleCount": 100,
+            "positionCount": 106
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "filletbox.brep",
+          "method": "fromBREP",
+          "parseMs": 8,
+          "measureMs": 179,
+          "metrics": {
+            "shapeType": "solid",
+            "volume": 5804.696111127531,
+            "area": 1989.4512719466766,
+            "length": 918.7964473723098,
+            "bbox": {
+              "xmin": -4.440892098500626e-16,
+              "ymin": -4.440892098500626e-16,
+              "zmin": -4.440892098500626e-16,
+              "xmax": 10,
+              "ymax": 20,
+              "zmax": 30
+            },
+            "edgeCount": 56,
+            "edgeLengths": [
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              1.9236706937217937e-16,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              3.1415926535898,
+              6,
+              6,
+              6,
+              6,
+              6,
+              6,
+              6,
+              6,
+              16,
+              16,
+              16,
+              16,
+              16,
+              16,
+              16,
+              16,
+              26,
+              26,
+              26,
+              26,
+              26,
+              26,
+              26,
+              26
+            ],
+            "triangleCount": 628,
+            "positionCount": 536
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        },
+        {
+          "name": "compound.brep",
+          "method": "fromBREP",
+          "parseMs": 4,
+          "measureMs": 22,
+          "metrics": {
+            "shapeType": "compound",
+            "volume": 12000,
+            "area": 4400,
+            "length": 960,
+            "bbox": {
+              "xmin": 0,
+              "ymin": 0,
+              "zmin": 0,
+              "xmax": 30,
+              "ymax": 20,
+              "zmax": 30
+            },
+            "edgeCount": 24,
+            "edgeLengths": [
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              10,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              20,
+              30,
+              30,
+              30,
+              30,
+              30,
+              30,
+              30,
+              30
+            ],
+            "triangleCount": 24,
+            "positionCount": 48
+          },
+          "goldenDelta": {
+            "volumeErr": 0,
+            "areaErr": 0,
+            "lengthErr": 0,
+            "bboxErr": 0,
+            "edgeCountMatch": true,
+            "edgeLenErr": 0,
+            "triangleCountMatch": true,
+            "positionCountMatch": true,
+            "maxErr": 0,
+            "pass": true
+          },
+          "ok": true
+        }
+      ],
+      "combo": {
+        "id": "comboA",
+        "title": "组合 A：主包 worker + 跨包 wasm（pkg-cad）",
+        "workerPath": "workers/parse.js",
+        "wasmPaths": [
+          "pkg-cad/occt.wasm.br",
+          "/pkg-cad/occt.wasm.br"
+        ]
+      },
+      "assetPath": "assets-data.js:box.step.json",
+      "stages": [
+        {
+          "type": "stage",
+          "stage": "loading-glue",
+          "wasmPath": "pkg-cad/occt.wasm.br"
+        },
+        {
+          "type": "stage",
+          "stage": "wasm-ready",
+          "instantiateMs": 1296
+        },
+        {
+          "type": "stage",
+          "stage": "kernel-ready"
+        },
+        {
+          "type": "stage",
+          "stage": "variant",
+          "buildVariant": "brep-only",
+          "fileCount": 4
+        }
+      ],
+      "summary": {
+        "total": 4,
+        "pass": 4,
+        "instantiateMs": 1296,
+        "totalParseMs": 26,
+        "totalMeasureMs": 260
+      },
+      "totalMs": 1858,
+      "ok": true
+    }
+  },
+  "gate0": {
+    "result": "comboA Gate 0：PASS（10/10 项）\n✓ 实例化 primary：11ms, exports=[memory,table,sharedGlobal,add,getGlobal,target]\n✓ primary add(20,22)=42：got 42\n✓ primary sharedGlobal 初值=7：got 7\n✓ primary 导出 memory：byteLength=65536\n✓ primary 导出 table：ok\n✓ 实例化 secondary（imports=primary.exports）：16ms, exports=[writeSharedMemory,readSharedMemory,bumpGlobal,readGlobal,callAdd,callViaTable,secondaryReady]\n✓ 共享内存（B 写 4096 → A 读）：A=12345 B=12345\n✓ 共享可变全局（B 自增 → A 可见）：before=7 afterB=8 afterA=8\n✓ WASM→WASM 函数导入（B 调 A.add）：got 42\n✓ 共享 table 间接调用（B call_indirect → A.target）：got 4242"
+  },
+  "gate05": {
+    "result": "comboA Gate 0.5：PASS（12/12 项）\n能力: {\"hasWXWebAssembly\":true,\"hasGlobalCtor\":true,\"globalCtorType\":\"function\",\"hasWebAssembly\":true}\n✓ 能力探测（WXWebAssembly.Global 构造器）：{\"hasWXWebAssembly\":true,\"hasGlobalCtor\":true,\"globalCtorType\":\"function\",\"hasWebAssembly\":true}\n✓ 创建 mutable Global（初值 7）：typeof=object，value=7\n✓ [raw .wasm] 实例化 primary（import shared.g）：17ms, exports=[inc,get,ready] @pkg-cad/g-primary.wasm\n✓ [raw .wasm] 实例化 secondary（同一 Global 对象）：6ms, exports=[add10,get,ready] @pkg-step/g-secondary.wasm\n✓ [raw .wasm] primary 写 → secondary 可见：secondary.get()=8（期望 8）\n✓ [raw .wasm] secondary 写 → primary 可见：primary.get()=18（期望 18）\n✓ [raw .wasm] JS 侧同一 Global 同步：g.value=18（期望 18）\n✓ [.wasm.br] 实例化 primary（import shared.g）：12ms, exports=[inc,get,ready] @pkg-cad/g-primary.wasm.br\n✓ [.wasm.br] 实例化 secondary（同一 Global 对象）：7ms, exports=[add10,get,ready] @pkg-step/g-secondary.wasm.br\n✓ [.wasm.br] primary 写 → secondary 可见：secondary.get()=8（期望 8）\n✓ [.wasm.br] secondary 写 → primary 可见：primary.get()=18（期望 18）\n✓ [.wasm.br] JS 侧同一 Global 同步：g.value=18（期望 18）"
+  }
+}

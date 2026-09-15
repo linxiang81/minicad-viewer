@@ -1,0 +1,82 @@
+spawning cli auto on port 9420
+[cli!] - initialize
+
+[cli!] (node:11616) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `微信开发者工具 --trace-deprecation ...` to show where the warning was created)
+[cli!] √ IDE server has started, listening on http://127.0.0.1:62674
+[cli!] - preparing
+[cli!] - Fetching AppID () permissions
+[cli!] √ Using AppID: touristappid
+  waiting... Failed connecting to ws://127.0.0.1:9420, check if target project window is open
+[cli!] √ auto
+[cli exited] 0
+connected to automation at ws://127.0.0.1:9420 after 4.5 s
+current page: pages/index/index
+navigated to: pkg-cad/pages/test/test
+--- 方式1: 调用页面 start() 并读 data ---
+statusText: 完成
+summary: 0/8 PASS，解析总耗时 0ms，测量总耗时 0ms（内存警告: 0）
+rows: [
+  {
+    "name": "box.step",
+    "ok": false,
+    "line1": "FAIL  thrown([object Object]): {\"errMsg\":\"readFile:fail permission denied, open /assets/box.step\"}",
+    "line2": ""
+  },
+  {
+    "name": "cylinder.step",
+    "ok": false,
+    "line1": "FAIL  thrown([object Object]): {\"errMsg\":\"readFile:fail permission denied, open /assets/cylinder.step\"}",
+    "line2": ""
+  },
+  {
+    "name": "filletbox.step",
+    "ok": false,
+    "line1": "FAIL  thrown([object Object]): {\"errMsg\":\"readFile:fail permission denied, open /assets/filletbox.step\"}",
+    "line2": ""
+  },
+  {
+    "name": "compound.step",
+    "ok": false,
+    "line1": "FAIL  thrown([object Object]): {\"errMsg\":\"readFile:fail permission denied, open /assets/compound.step\"}",
+    "line2": ""
+  },
+  {
+    "name": "box.brep",
+    "ok": false,
+    "line1": "FAIL  thrown([object Object]): {\"errMsg\":\"readFile:fail permission denied, open /assets/box.brep\"}",
+    "line2": ""
+  },
+  {
+    "name": "cylinder.brep",
+    "ok": false,
+    "line1": "FAIL  thrown([object Object]): {\"errMsg\":\"readFile:fail permission denied, open /assets/cylinder.brep\"}",
+    "line2": ""
+  },
+  {
+    "name": "filletbox.brep",
+    "ok": false,
+    "line1": "FAIL  thrown([object Object]): {\"errMsg\":\"readFile:fail permission denied, open /assets/filletbox.brep\"}",
+    "line2": ""
+  },
+  {
+    "name": "compound.brep",
+    "ok": false,
+    "line1": "FAIL  thrown([object Object]): {\"errMsg\":\"readFile:fail permission denied, open /assets/compound.brep\"}",
+    "line2": ""
+  }
+]
+--- 方式2: 资源路径读取诊断 ---
+DIAG: {
+  "env": "http://usr",
+  "pkg-cad/assets/box.step": "ERR Error: readFileSync:fail permission denied, open pkg-cad/assets/box.step",
+  "/pkg-cad/assets/box.step": "ERR Error: readFileSync:fail permission denied, open /pkg-cad/assets/box.step",
+  "assets/box.step": "ERR Error: readFileSync:fail permission denied, open assets/box.step",
+  "./pkg-cad/assets/box.step": "ERR Error: readFileSync:fail permission denied, open ./pkg-cad/assets/box.step",
+  "pkg-cad/assets/box.step?": "ERR Error: readFileSync:fail permission denied, open pkg-cad/assets/box.step?",
+  "probes-wasm/simd.wasm": "OK len=260",
+  "/probes-wasm/simd.wasm": "OK len=260",
+  "wasm-probes/simd.wasm": "ERR Error: readFileSync:fail no such file or directory wasm-probes/simd.wasm",
+  "stat:pkg-cad/assets/box.step": "ERR Error: statSync:fail permission denied, open pkg-cad/assets/box.step"
+}
+DEBUG_DONE

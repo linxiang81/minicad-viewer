@@ -1,0 +1,31 @@
+<view class="container">
+  <view class="card">
+    <view class="title">OCCT wasm（pkg-cad）主线程解析测试</view>
+    <view class="hint">{{envText}}</view>
+    <button class="btn btn-primary" bindtap="start" disabled="{{running}}">{{running ? '测试进行中…（' + elapsed + 's）' : '开始测试'}}</button>
+  </view>
+
+  <!-- 状态区：始终可见（含阶段日志），卡住时可直接截图/复制 -->
+  <view class="card">
+    <view class="row">
+      <view class="title">当前状态</view>
+      <view class="elapsed">{{running ? elapsed + 's' : ''}}</view>
+    </view>
+    <view class="statusline">{{statusText}}</view>
+    <view class="stages" wx:if="{{stages.length}}">
+      <view class="stage" wx:for="{{stages}}" wx:key="index">[{{item.dt}}] {{item.text}}</view>
+    </view>
+  </view>
+
+  <view class="card" wx:for="{{rows}}" wx:key="name">
+    <view class="title">{{item.name}}</view>
+    <view class="{{item.ok ? 'pass' : 'fail'}}">{{item.line1}}</view>
+    <view class="mono">{{item.line2}}</view>
+  </view>
+
+  <view class="card" wx:if="{{summary}}">
+    <view class="title">汇总</view>
+    <view class="mono">{{summary}}</view>
+    <button class="btn" bindtap="copy">复制结果 JSON</button>
+  </view>
+</view>

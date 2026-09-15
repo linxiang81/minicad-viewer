@@ -1,0 +1,84 @@
+spawning cli auto on port 9420
+[cli!] - initialize
+
+[cli!] (node:18180) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `微信开发者工具 --trace-deprecation ...` to show where the warning was created)
+[cli!] √ IDE server has started, listening on http://127.0.0.1:62674
+[cli!] - preparing
+[cli!] - Fetching AppID () permissions
+[cli!] √ Using AppID: touristappid
+  waiting... Failed connecting to ws://127.0.0.1:9420, check if target project window is open
+[cli!] √ auto
+[cli exited] 0
+connected to automation at ws://127.0.0.1:9420 after 4.5 s
+current page: pages/index/index
+navigated to: pkg-cad/pages/test/test
+--- 方式1: 调用页面 start() 并读 data ---
+statusText: 完成
+summary: 8/8 PASS，解析总耗时 243ms，测量总耗时 218ms（内存警告: 0）
+rows: [
+  {
+    "name": "box.step",
+    "ok": true,
+    "line1": "PASS  解析 102ms / 测量 19ms",
+    "line2": "体积 6000.0000 面积 2200.0000 边 12 三角形 12 最大误差 0"
+  },
+  {
+    "name": "cylinder.step",
+    "ok": true,
+    "line1": "PASS  解析 12ms / 测量 6ms",
+    "line2": "体积 1570.7963 面积 785.3982 边 3 三角形 100 最大误差 0"
+  },
+  {
+    "name": "filletbox.step",
+    "ok": true,
+    "line1": "PASS  解析 80ms / 测量 86ms",
+    "line2": "体积 5804.6961 面积 1989.4513 边 56 三角形 628 最大误差 0"
+  },
+  {
+    "name": "compound.step",
+    "ok": true,
+    "line1": "PASS  解析 40ms / 测量 14ms",
+    "line2": "体积 12000.0000 面积 4400.0000 边 24 三角形 24 最大误差 0"
+  },
+  {
+    "name": "box.brep",
+    "ok": true,
+    "line1": "PASS  解析 3ms / 测量 5ms",
+    "line2": "体积 6000.0000 面积 2200.0000 边 12 三角形 12 最大误差 0"
+  },
+  {
+    "name": "cylinder.brep",
+    "ok": true,
+    "line1": "PASS  解析 0ms / 测量 5ms",
+    "line2": "体积 1570.7963 面积 785.3982 边 3 三角形 100 最大误差 0"
+  },
+  {
+    "name": "filletbox.brep",
+    "ok": true,
+    "line1": "PASS  解析 4ms / 测量 74ms",
+    "line2": "体积 5804.6961 面积 1989.4513 边 56 三角形 628 最大误差 0"
+  },
+  {
+    "name": "compound.brep",
+    "ok": true,
+    "line1": "PASS  解析 2ms / 测量 9ms",
+    "line2": "体积 12000.0000 面积 4400.0000 边 24 三角形 24 最大误差 0"
+  }
+]
+--- 方式2: 资源路径读取诊断 ---
+DIAG: {
+  "env": "http://usr",
+  "assets/_probe.txt": "ERR Error: readFileSync:fail permission denied, open assets/_probe.txt",
+  "assets/_probe.step.txt": "ERR Error: readFileSync:fail permission denied, open assets/_probe.step.txt",
+  "assets/golden.json": "OK len=16394",
+  "assets/box.step": "ERR Error: readFileSync:fail permission denied, open assets/box.step",
+  "assets/box.step.txt": "ERR Error: readFileSync:fail permission denied, open assets/box.step.txt",
+  "app.json": "ERR Error: readFileSync:fail permission denied, open app.json",
+  "probes-wasm/simd.wasm": "OK len=260",
+  "core/report.js": "ERR Error: readFileSync:fail permission denied, open core/report.js",
+  "assets/": "OK len=",
+  "assets": "OK len=",
+  "stat:pkg-cad/assets/box.step": "ERR Error: statSync:fail permission denied, open pkg-cad/assets/box.step"
+}
+DEBUG_DONE

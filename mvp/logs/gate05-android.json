@@ -1,0 +1,45 @@
+{
+  "schema": "minicad-poc-v1",
+  "kind": "worker-gate05",
+  "env": {
+    "platform": "android",
+    "system": "Android 16",
+    "SDKVersion": "3.17.3",
+    "version": "8.0.78",
+    "model": "V2458A",
+    "benchmarkLevel": 41,
+    "miniProgram": { "appId": "touristappid", "envVersion": "develop" },
+    "hasWXWebAssembly": true,
+    "hasWebAssembly": false,
+    "hasTag": false
+  },
+  "startedAt": "2026-09-15T04:17:39.113Z",
+  "memoryWarnings": 0,
+  "results": [],
+  "gate": "Gate0.5 JS-created shared Global",
+  "combo": { "id": "comboA", "workerPath": "workers/parse.js" },
+  "paths": {
+    "primaryBase": "pkg-cad/g-primary",
+    "secondaryBase": "pkg-step/g-secondary",
+    "variants": [
+      { "suffix": ".wasm", "label": "raw .wasm" },
+      { "suffix": ".wasm.br", "label": ".wasm.br" }
+    ]
+  },
+  "steps": [
+    { "name": "能力探测（WXWebAssembly.Global 构造器）", "ok": true, "detail": "{\"hasWXWebAssembly\":true,\"hasGlobalCtor\":true,\"globalCtorType\":\"function\",\"hasWebAssembly\":true}" },
+    { "name": "创建 mutable Global（初值 7）", "ok": true, "detail": "typeof=object，value=7" },
+    { "name": "[raw .wasm] 实例化 primary（import shared.g）", "ok": true, "detail": "2ms, exports=[inc,get,ready] @pkg-cad/g-primary.wasm" },
+    { "name": "[raw .wasm] 实例化 secondary（同一 Global 对象）", "ok": true, "detail": "5ms, exports=[add10,get,ready] @pkg-step/g-secondary.wasm" },
+    { "name": "[raw .wasm] primary 写 → secondary 可见", "ok": true, "detail": "secondary.get()=8（期望 8）" },
+    { "name": "[raw .wasm] secondary 写 → primary 可见", "ok": true, "detail": "primary.get()=18（期望 18）" },
+    { "name": "[raw .wasm] JS 侧同一 Global 同步", "ok": true, "detail": "g.value=18（期望 18）" },
+    { "name": "[.wasm.br] 实例化 primary（import shared.g）", "ok": true, "detail": "6ms, exports=[inc,get,ready] @pkg-cad/g-primary.wasm.br" },
+    { "name": "[.wasm.br] 实例化 secondary（同一 Global 对象）", "ok": true, "detail": "1ms, exports=[add10,get,ready] @pkg-step/g-secondary.wasm.br" },
+    { "name": "[.wasm.br] primary 写 → secondary 可见", "ok": true, "detail": "secondary.get()=8（期望 8）" },
+    { "name": "[.wasm.br] secondary 写 → primary 可见", "ok": true, "detail": "primary.get()=18（期望 18）" },
+    { "name": "[.wasm.br] JS 侧同一 Global 同步", "ok": true, "detail": "g.value=18（期望 18）" }
+  ],
+  "capability": { "hasWXWebAssembly": true, "hasGlobalCtor": true, "globalCtorType": "function", "hasWebAssembly": true },
+  "pass": true
+}

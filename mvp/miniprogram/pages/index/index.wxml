@@ -1,0 +1,49 @@
+<view class="container">
+  <view class="card">
+    <view class="title">环境信息</view>
+    <view class="mono">{{envText}}</view>
+  </view>
+
+  <view class="card">
+    <view class="title">V0 特性探针</view>
+    <view class="hint">SIMD / tail-calls / wasm-exceptions / bulk-memory / mutable-globals / BigInt-i64 / 跨包路径实例化</view>
+    <button class="btn" bindtap="goProbes">进入探针页</button>
+  </view>
+
+  <view class="card">
+    <view class="title">G2 CAD 解析测试（主线程）</view>
+    <view class="hint">实例化 occt.wasm.br → 解析 8 个 STEP/BREP 测试件 → 网格化+测量 → 与 golden 比对</view>
+    <button class="btn btn-primary" bindtap="goTest">进入测试页（pkg-cad 分包）</button>
+  </view>
+
+  <view class="card">
+    <view class="title">Gate 0 · Cross-WASM 状态共享（wasm-split 前置判决点）</view>
+    <view class="hint">primary（pkg-cad/split-primary.wasm）导出 memory/table/可变全局/函数；
+secondary（pkg-step/split-secondary.wasm）以 primary.exports 作为 imports 实例化，验证共享同一逻辑状态。</view>
+    <button class="btn" bindtap="runGate0A" disabled="{{running || workersMode !== 'a'}}">{{workersMode === 'a' ? 'Gate 0 · 组合 A（主包 worker）' : 'Gate 0 · 组合 A（当前不可用）'}}</button>
+    <button class="btn" bindtap="runGate0B" disabled="{{running || workersMode !== 'b'}}">{{workersMode === 'b' ? 'Gate 0 · 组合 B（workers 分包）' : 'Gate 0 · 组合 B（当前不可用）'}}</button>
+    <view class="hint">当前 app.json workers 配置：组合 {{workersMode}} ／ {{workersMode === 'a' ? 'workers/parse.js（主包）' : 'pkg-workers/parse.js（分包）'}}</view>
+    <view wx:if="{{gate0Result}}" class="mono">{{gate0Result}}</view>
+    <button wx:if="{{gate0Result && !running}}" class="btn" bindtap="copyGate0">复制 Gate 0 结果 JSON</button>
+  </view>
+
+  <view class="card">
+    <view class="title">Gate 0.5 · JS 创建共享 Global（wasm-split 的另一种 ABI）</view>
+    <view class="hint">两模块均「只 import、不导出」global：pkg-cad/g-primary 与 pkg-step/g-secondary 共享同一个由 JS 创建的 WXWebAssembly.Global（初值 7）。
+primary 写 → secondary 读、secondary 写 → primary 读，期望最终 18。raw .wasm 与 .wasm.br 两种形态都会跑。</view>
+    <button class="btn" bindtap="runGate05A" disabled="{{running || workersMode !== 'a'}}">{{workersMode === 'a' ? 'Gate 0.5 · 组合 A（主包 worker）' : 'Gate 0.5 · 组合 A（当前不可用）'}}</button>
+    <button class="btn" bindtap="runGate05B" disabled="{{running || workersMode !== 'b'}}">{{workersMode === 'b' ? 'Gate 0.5 · 组合 B（workers 分包）' : 'Gate 0.5 · 组合 B（当前不可用）'}}</button>
+    <view wx:if="{{gate05Result}}" class="mono">{{gate05Result}}</view>
+    <button wx:if="{{gate05Result && !running}}" class="btn" bindtap="copyGate05">复制 Gate 0.5 结果 JSON</button>
+  </view>
+
+  <view class="card">
+    <view class="title">G3 Worker 组合验证</view>
+    <view class="hint">主线程读文件字节 → worker 内 WXWebAssembly 实例化+解析 → 回传比对</view>
+    <button class="btn" bindtap="runComboA" disabled="{{running || workersMode !== 'a'}}">组合 A：主包 worker + 跨包 wasm{{workersMode !== 'a' ? '（当前不可用）' : ''}}</button>
+    <button class="btn" bindtap="runComboB" disabled="{{running || workersMode !== 'b'}}">组合 B：workers 分包 + 跨包 wasm{{workersMode !== 'b' ? '（当前不可用）' : ''}}</button>
+    <view class="hint">切换组合：node mvp/tools/switch-combo.mjs comboB（或 comboA）后重新编译</view>
+    <view wx:if="{{comboResult}}" class="mono">{{comboResult}}</view>
+    <button wx:if="{{comboResult && !running}}" class="btn" bindtap="copyComboResult">复制结果 JSON</button>
+  </view>
+</view>

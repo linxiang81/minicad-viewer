@@ -1,0 +1,25 @@
+<view class="container">
+  <view class="card">
+    <view class="title">WXWebAssembly 特性矩阵</view>
+    <view class="hint">逐个实例化 1KB 以内探针 wasm 并调用导出函数。真机结果请复制回传。</view>
+    <view class="hint">结果每项落盘：即使中途崩溃，重进本页可看到已完成项。</view>
+    <button class="btn btn-primary" bindtap="start" disabled="{{running}}">{{running ? '运行中…' : '运行全部探针'}}</button>
+  </view>
+
+  <view class="card" wx:if="{{restored}}">
+    <view class="title">上次运行结果（恢复）</view>
+    <view class="hint">{{restored}}</view>
+  </view>
+
+  <view class="card" wx:for="{{rows}}" wx:key="id">
+    <view class="title">{{item.title || item.id}}</view>
+    <view class="mono">{{item.detail}}</view>
+    <view class="{{item.statusClass}}">{{item.statusLabel}}</view>
+  </view>
+
+  <view class="card" wx:if="{{summary}}">
+    <view class="title">汇总</view>
+    <view class="mono">{{summary}}</view>
+    <button class="btn" bindtap="copy">复制结果 JSON</button>
+  </view>
+</view>

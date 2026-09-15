@@ -1,0 +1,40 @@
+{
+  "schema": "minicad-poc-v1",
+  "kind": "probes",
+  "env": {
+    "platform": "ios",
+    "system": "iOS 26.6.2",
+    "SDKVersion": "3.17.2",
+    "version": "8.0.76",
+    "model": "iPhone 13 mini<iPhone14,4>",
+    "benchmarkLevel": 38,
+    "miniProgram": { "appId": "touristappid", "envVersion": "develop" },
+    "hasWXWebAssembly": true,
+    "hasWebAssembly": false,
+    "hasTag": false
+  },
+  "startedAt": "2026-09-15T02:16:00.416Z",
+  "memoryWarnings": 0,
+  "results": [
+    { "id": "simd", "title": "SIMD (v128)", "path": "probes-wasm/simd.wasm", "ok": true, "detail": { "ok": true, "value": 50 }, "ms": 3 },
+    { "id": "tailcall", "title": "Tail calls (return_call)", "ok": false, "skipped": true, "reason": "iOS JSC 实测崩溃（不支持 return_call）；裁剪构建未使用 tail-call，故跳过以保护真机验证", "ms": 0 },
+    { "id": "exceptions", "title": "wasm-exceptions (try/catch + tag)", "path": "probes-wasm/exceptions.wasm", "ok": false, "error": "all paths failed: probes-wasm/exceptions.wasm => CompileError: invalid wasm file | /probes-wasm/exceptions.wasm => CompileError: invalid wasm file", "ms": 1 },
+    { "id": "bulkmem", "title": "Bulk memory (memory.fill)", "path": "probes-wasm/bulkmem.wasm", "ok": true, "detail": { "ok": true, "value": 10944 }, "ms": 0 },
+    { "id": "mutableglobals", "title": "Mutable globals (export/modify)", "path": "probes-wasm/mutableglobals.wasm", "ok": false, "detail": { "ok": false, "detail": "exports.g 不是 Global（引擎以常量暴露可变全局）", "value": "undefined" }, "ms": 1 },
+    { "id": "i64bigint", "title": "BigInt / i64 导出 (WASM_BIGINT)", "path": "probes-wasm/i64bigint.wasm", "ok": false, "detail": { "ok": false, "value": "42", "typeofValue": "number", "detail": "返回非 BigInt（引擎对 i64 导出做了 Number 转换或不支持）" }, "ms": 0 },
+    { "id": "crosspkg", "title": "跨包路径实例化（主包页 → pkg-cad 内 wasm）", "path": "pkg-cad/probe-cross.wasm", "ok": true, "detail": { "ok": true, "value": 50 }, "ms": 0 },
+    { "id": "bytesinst", "title": "字节流实例化（API 边界，非特性门槛）", "bytes": 295, "ok": false, "error": "WXWebAssembly.instantiate: only support file type .wasm or .wasm.br", "info": true, "conclusion": "不支持字节流实例化（only support file type .wasm or .wasm.br）→ wasm 分片进多分包方案不可行", "ms": 2 }
+  ],
+  "finishedAt": "2026-09-15T02:16:00.444Z",
+  "summary": { "total": 6, "pass": 3, "informational": 1, "skipped": 1 },
+  "note": "真机采集：iOS 26.6.2 / 微信 8.0.76 / SDKVersion 3.17.2 / iPhone 13 mini",
+  "analysis": {
+    "pass": ["SIMD", "bulk-memory", "跨包路径实例化"],
+    "fail_platform": {
+      "wasm-exceptions": "CompileError: invalid wasm file —— iOS 运行时不支持 EH 指令（印证裁剪构建去掉 -fwasm-exceptions 的必要性）",
+      "mutableglobals": "导出可变全局未暴露为 JS Global 对象（exports.g = undefined）—— wasm-split 需以 Global 对象作 imports，属高风险信号（见 Gate 0）",
+      "i64bigint": "i64 导出降级为 Number（非 BigInt）—— 当前构建带 -sWASM_BIGINT，G2/G3 通过是因为未触达 i64 边界；潜在精度/兼容风险"
+    },
+    "informational": { "bytesinst": "WXWebAssembly 只接受 .wasm/.wasm.br 路径（真机确认，模拟器报错文案不同但结论一致）" }
+  }
+}

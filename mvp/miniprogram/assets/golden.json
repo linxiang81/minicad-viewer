@@ -1,0 +1,990 @@
+{
+ "schema": "minicad-golden-v1",
+ "generatedAt": "2026-09-14T15:32:43.537Z",
+ "generatedBy": "mvp/tools/golden.mjs",
+ "dist": "E:\\workspace\\coding-agent\\minicad-viewer\\mvp\\occt-trim\\dist-trim",
+ "files": {
+  "box.step": {
+   "metrics": {
+    "shapeType": "solid",
+    "volume": 6000,
+    "area": 2200,
+    "length": 480,
+    "bbox": {
+     "xmin": 0,
+     "ymin": 0,
+     "zmin": 0,
+     "xmax": 10,
+     "ymax": 20,
+     "zmax": 30
+    },
+    "edgeCount": 12,
+    "edgeLengths": [
+     10,
+     10,
+     10,
+     10,
+     20,
+     20,
+     20,
+     20,
+     30,
+     30,
+     30,
+     30
+    ],
+    "triangleCount": 12,
+    "positionCount": 24
+   },
+   "parseMs": 113,
+   "measureMs": 28,
+   "exactCheck": {
+    "fields": {
+     "volume": {
+      "expected": 6000,
+      "actual": 6000,
+      "relErr": 0,
+      "pass": true
+     },
+     "area": {
+      "expected": 2200,
+      "actual": 2200,
+      "relErr": 0,
+      "pass": true
+     },
+     "length": {
+      "expected": 480,
+      "actual": 480,
+      "relErr": 0,
+      "pass": true
+     },
+     "edgeCount": {
+      "expected": 12,
+      "actual": 12,
+      "pass": true
+     },
+     "edgeLengths": {
+      "expected": [
+       10,
+       10,
+       10,
+       10,
+       20,
+       20,
+       20,
+       20,
+       30,
+       30,
+       30,
+       30
+      ],
+      "actual": [
+       10,
+       10,
+       10,
+       10,
+       20,
+       20,
+       20,
+       20,
+       30,
+       30,
+       30,
+       30
+      ],
+      "maxRelErr": 0,
+      "pass": true
+     },
+     "bbox": {
+      "expected": {
+       "xmin": 0,
+       "ymin": 0,
+       "zmin": 0,
+       "xmax": 10,
+       "ymax": 20,
+       "zmax": 30
+      },
+      "actual": {
+       "xmin": 0,
+       "ymin": 0,
+       "zmin": 0,
+       "xmax": 10,
+       "ymax": 20,
+       "zmax": 30
+      },
+      "maxRelErr": 0,
+      "pass": true
+     }
+    },
+    "summary": {
+     "checked": true,
+     "pass": true
+    }
+   }
+  },
+  "cylinder.step": {
+   "metrics": {
+    "shapeType": "solid",
+    "volume": 1570.7963267948967,
+    "area": 785.3981633974896,
+    "length": 165.66370614359172,
+    "bbox": {
+     "xmin": -5,
+     "ymin": -5,
+     "zmin": 0,
+     "xmax": 5,
+     "ymax": 5,
+     "zmax": 20
+    },
+    "edgeCount": 3,
+    "edgeLengths": [
+     20,
+     31.41592653589793,
+     31.41592653589793
+    ],
+    "triangleCount": 100,
+    "positionCount": 106
+   },
+   "parseMs": 14,
+   "measureMs": 9,
+   "exactCheck": {
+    "fields": {
+     "volume": {
+      "expected": 1570.7963267948965,
+      "actual": 1570.7963267948967,
+      "relErr": 1.447505775030507e-16,
+      "pass": true
+     },
+     "area": {
+      "expected": 785.3981633974482,
+      "actual": 785.3981633974896,
+      "relErr": 5.268921021110769e-14,
+      "pass": true
+     },
+     "length": {
+      "expected": 165.66370614359172,
+      "actual": 165.66370614359172,
+      "relErr": 0,
+      "pass": true
+     },
+     "edgeCount": {
+      "expected": 3,
+      "actual": 3,
+      "pass": true
+     },
+     "edgeLengths": {
+      "expected": [
+       20,
+       31.41592653589793,
+       31.41592653589793
+      ],
+      "actual": [
+       20,
+       31.41592653589793,
+       31.41592653589793
+      ],
+      "maxRelErr": 0,
+      "pass": true
+     },
+     "bbox": {
+      "expected": {
+       "xmin": -5,
+       "ymin": -5,
+       "zmin": 0,
+       "xmax": 5,
+       "ymax": 5,
+       "zmax": 20
+      },
+      "actual": {
+       "xmin": -5,
+       "ymin": -5,
+       "zmin": 0,
+       "xmax": 5,
+       "ymax": 5,
+       "zmax": 20
+      },
+      "maxRelErr": 0,
+      "pass": true
+     }
+    },
+    "summary": {
+     "checked": true,
+     "pass": true
+    }
+   }
+  },
+  "filletbox.step": {
+   "metrics": {
+    "shapeType": "solid",
+    "volume": 5804.696111127642,
+    "area": 1989.4512719466986,
+    "length": 918.7964473723198,
+    "bbox": {
+     "xmin": -4.440892098501e-16,
+     "ymin": -4.440892098501e-16,
+     "zmin": -4.440892098501e-16,
+     "xmax": 10,
+     "ymax": 20,
+     "zmax": 30
+    },
+    "edgeCount": 56,
+    "edgeLengths": [
+     1.2986898615891274e-12,
+     1.2986898615891274e-12,
+     1.2986898615891274e-12,
+     1.2986898615891274e-12,
+     1.2986898615891278e-12,
+     1.2986898615891278e-12,
+     1.2986898615891278e-12,
+     1.2986898615891278e-12,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     3.141592653589793,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     26,
+     26,
+     26,
+     26,
+     26,
+     26,
+     26,
+     26
+    ],
+    "triangleCount": 628,
+    "positionCount": 536
+   },
+   "parseMs": 70,
+   "measureMs": 69,
+   "exactCheck": {
+    "summary": {
+     "checked": false,
+     "reason": "无解析精确值（如 filletbox）"
+    }
+   }
+  },
+  "compound.step": {
+   "metrics": {
+    "shapeType": "compound",
+    "volume": 12000,
+    "area": 4400,
+    "length": 960,
+    "bbox": {
+     "xmin": 0,
+     "ymin": 0,
+     "zmin": 0,
+     "xmax": 30,
+     "ymax": 20,
+     "zmax": 30
+    },
+    "edgeCount": 24,
+    "edgeLengths": [
+     10,
+     10,
+     10,
+     10,
+     10,
+     10,
+     10,
+     10,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     30,
+     30,
+     30,
+     30,
+     30,
+     30,
+     30,
+     30
+    ],
+    "triangleCount": 24,
+    "positionCount": 48
+   },
+   "parseMs": 35,
+   "measureMs": 12,
+   "exactCheck": {
+    "fields": {
+     "volume": {
+      "expected": 12000,
+      "actual": 12000,
+      "relErr": 0,
+      "pass": true
+     },
+     "area": {
+      "expected": 4400,
+      "actual": 4400,
+      "relErr": 0,
+      "pass": true
+     },
+     "length": {
+      "expected": 960,
+      "actual": 960,
+      "relErr": 0,
+      "pass": true
+     },
+     "edgeCount": {
+      "expected": 24,
+      "actual": 24,
+      "pass": true
+     },
+     "edgeLengths": {
+      "expected": [
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30
+      ],
+      "actual": [
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30
+      ],
+      "maxRelErr": 0,
+      "pass": true
+     },
+     "bbox": {
+      "expected": {
+       "xmin": 0,
+       "ymin": 0,
+       "zmin": 0,
+       "xmax": 30,
+       "ymax": 20,
+       "zmax": 30
+      },
+      "actual": {
+       "xmin": 0,
+       "ymin": 0,
+       "zmin": 0,
+       "xmax": 30,
+       "ymax": 20,
+       "zmax": 30
+      },
+      "maxRelErr": 0,
+      "pass": true
+     }
+    },
+    "summary": {
+     "checked": true,
+     "pass": true
+    }
+   }
+  },
+  "box.brep": {
+   "metrics": {
+    "shapeType": "solid",
+    "volume": 6000,
+    "area": 2200,
+    "length": 480,
+    "bbox": {
+     "xmin": 0,
+     "ymin": 0,
+     "zmin": 0,
+     "xmax": 10,
+     "ymax": 20,
+     "zmax": 30
+    },
+    "edgeCount": 12,
+    "edgeLengths": [
+     10,
+     10,
+     10,
+     10,
+     20,
+     20,
+     20,
+     20,
+     30,
+     30,
+     30,
+     30
+    ],
+    "triangleCount": 12,
+    "positionCount": 24
+   },
+   "parseMs": 3,
+   "measureMs": 4,
+   "exactCheck": {
+    "fields": {
+     "volume": {
+      "expected": 6000,
+      "actual": 6000,
+      "relErr": 0,
+      "pass": true
+     },
+     "area": {
+      "expected": 2200,
+      "actual": 2200,
+      "relErr": 0,
+      "pass": true
+     },
+     "length": {
+      "expected": 480,
+      "actual": 480,
+      "relErr": 0,
+      "pass": true
+     },
+     "edgeCount": {
+      "expected": 12,
+      "actual": 12,
+      "pass": true
+     },
+     "edgeLengths": {
+      "expected": [
+       10,
+       10,
+       10,
+       10,
+       20,
+       20,
+       20,
+       20,
+       30,
+       30,
+       30,
+       30
+      ],
+      "actual": [
+       10,
+       10,
+       10,
+       10,
+       20,
+       20,
+       20,
+       20,
+       30,
+       30,
+       30,
+       30
+      ],
+      "maxRelErr": 0,
+      "pass": true
+     },
+     "bbox": {
+      "expected": {
+       "xmin": 0,
+       "ymin": 0,
+       "zmin": 0,
+       "xmax": 10,
+       "ymax": 20,
+       "zmax": 30
+      },
+      "actual": {
+       "xmin": 0,
+       "ymin": 0,
+       "zmin": 0,
+       "xmax": 10,
+       "ymax": 20,
+       "zmax": 30
+      },
+      "maxRelErr": 0,
+      "pass": true
+     }
+    },
+    "summary": {
+     "checked": true,
+     "pass": true
+    }
+   }
+  },
+  "cylinder.brep": {
+   "metrics": {
+    "shapeType": "solid",
+    "volume": 1570.7963267948978,
+    "area": 785.3981633974487,
+    "length": 165.66370614359178,
+    "bbox": {
+     "xmin": -5,
+     "ymin": -5,
+     "zmin": 0,
+     "xmax": 5,
+     "ymax": 5,
+     "zmax": 20
+    },
+    "edgeCount": 3,
+    "edgeLengths": [
+     20,
+     31.41592653589795,
+     31.41592653589795
+    ],
+    "triangleCount": 100,
+    "positionCount": 106
+   },
+   "parseMs": 1,
+   "measureMs": 4,
+   "exactCheck": {
+    "fields": {
+     "volume": {
+      "expected": 1570.7963267948965,
+      "actual": 1570.7963267948978,
+      "relErr": 8.685034650183036e-16,
+      "pass": true
+     },
+     "area": {
+      "expected": 785.3981633974482,
+      "actual": 785.3981633974487,
+      "relErr": 5.790023100122026e-16,
+      "pass": true
+     },
+     "length": {
+      "expected": 165.66370614359172,
+      "actual": 165.66370614359178,
+      "relErr": 3.4312536030998867e-16,
+      "pass": true
+     },
+     "edgeCount": {
+      "expected": 3,
+      "actual": 3,
+      "pass": true
+     },
+     "edgeLengths": {
+      "expected": [
+       20,
+       31.41592653589793,
+       31.41592653589793
+      ],
+      "actual": [
+       20,
+       31.41592653589795,
+       31.41592653589795
+      ],
+      "maxRelErr": 5.654319433712916e-16,
+      "pass": true
+     },
+     "bbox": {
+      "expected": {
+       "xmin": -5,
+       "ymin": -5,
+       "zmin": 0,
+       "xmax": 5,
+       "ymax": 5,
+       "zmax": 20
+      },
+      "actual": {
+       "xmin": -5,
+       "ymin": -5,
+       "zmin": 0,
+       "xmax": 5,
+       "ymax": 5,
+       "zmax": 20
+      },
+      "maxRelErr": 0,
+      "pass": true
+     }
+    },
+    "summary": {
+     "checked": true,
+     "pass": true
+    }
+   }
+  },
+  "filletbox.brep": {
+   "metrics": {
+    "shapeType": "solid",
+    "volume": 5804.696111127531,
+    "area": 1989.4512719466766,
+    "length": 918.7964473723098,
+    "bbox": {
+     "xmin": -4.440892098500626e-16,
+     "ymin": -4.440892098500626e-16,
+     "zmin": -4.440892098500626e-16,
+     "xmax": 10,
+     "ymax": 20,
+     "zmax": 30
+    },
+    "edgeCount": 56,
+    "edgeLengths": [
+     1.9236706937217937e-16,
+     1.9236706937217937e-16,
+     1.9236706937217937e-16,
+     1.9236706937217937e-16,
+     1.9236706937217937e-16,
+     1.9236706937217937e-16,
+     1.9236706937217937e-16,
+     1.9236706937217937e-16,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     3.1415926535898,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     26,
+     26,
+     26,
+     26,
+     26,
+     26,
+     26,
+     26
+    ],
+    "triangleCount": 628,
+    "positionCount": 536
+   },
+   "parseMs": 3,
+   "measureMs": 57,
+   "exactCheck": {
+    "summary": {
+     "checked": false,
+     "reason": "无解析精确值（如 filletbox）"
+    }
+   }
+  },
+  "compound.brep": {
+   "metrics": {
+    "shapeType": "compound",
+    "volume": 12000,
+    "area": 4400,
+    "length": 960,
+    "bbox": {
+     "xmin": 0,
+     "ymin": 0,
+     "zmin": 0,
+     "xmax": 30,
+     "ymax": 20,
+     "zmax": 30
+    },
+    "edgeCount": 24,
+    "edgeLengths": [
+     10,
+     10,
+     10,
+     10,
+     10,
+     10,
+     10,
+     10,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     30,
+     30,
+     30,
+     30,
+     30,
+     30,
+     30,
+     30
+    ],
+    "triangleCount": 24,
+    "positionCount": 48
+   },
+   "parseMs": 1,
+   "measureMs": 8,
+   "exactCheck": {
+    "fields": {
+     "volume": {
+      "expected": 12000,
+      "actual": 12000,
+      "relErr": 0,
+      "pass": true
+     },
+     "area": {
+      "expected": 4400,
+      "actual": 4400,
+      "relErr": 0,
+      "pass": true
+     },
+     "length": {
+      "expected": 960,
+      "actual": 960,
+      "relErr": 0,
+      "pass": true
+     },
+     "edgeCount": {
+      "expected": 24,
+      "actual": 24,
+      "pass": true
+     },
+     "edgeLengths": {
+      "expected": [
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30
+      ],
+      "actual": [
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       10,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       20,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30,
+       30
+      ],
+      "maxRelErr": 0,
+      "pass": true
+     },
+     "bbox": {
+      "expected": {
+       "xmin": 0,
+       "ymin": 0,
+       "zmin": 0,
+       "xmax": 30,
+       "ymax": 20,
+       "zmax": 30
+      },
+      "actual": {
+       "xmin": 0,
+       "ymin": 0,
+       "zmin": 0,
+       "xmax": 30,
+       "ymax": 20,
+       "zmax": 30
+      },
+      "maxRelErr": 0,
+      "pass": true
+     }
+    },
+    "summary": {
+     "checked": true,
+     "pass": true
+    }
+   }
+  }
+ },
+ "fidelity": {
+  "compared": "trimmed vs stock(baseline)",
+  "files": {
+   "box.step": {
+    "volumeErr": 0,
+    "areaErr": 0,
+    "lengthErr": 0,
+    "edgeLenErr": 0,
+    "triangleCountMatch": true,
+    "positionCountMatch": true,
+    "edgeCountMatch": true,
+    "pass": true
+   },
+   "cylinder.step": {
+    "volumeErr": 0,
+    "areaErr": 0,
+    "lengthErr": 0,
+    "edgeLenErr": 0,
+    "triangleCountMatch": true,
+    "positionCountMatch": true,
+    "edgeCountMatch": true,
+    "pass": true
+   },
+   "filletbox.step": {
+    "volumeErr": 0,
+    "areaErr": 0,
+    "lengthErr": 0,
+    "edgeLenErr": 0,
+    "triangleCountMatch": true,
+    "positionCountMatch": true,
+    "edgeCountMatch": true,
+    "pass": true
+   },
+   "compound.step": {
+    "volumeErr": 0,
+    "areaErr": 0,
+    "lengthErr": 0,
+    "edgeLenErr": 0,
+    "triangleCountMatch": true,
+    "positionCountMatch": true,
+    "edgeCountMatch": true,
+    "pass": true
+   },
+   "box.brep": {
+    "volumeErr": 0,
+    "areaErr": 0,
+    "lengthErr": 0,
+    "edgeLenErr": 0,
+    "triangleCountMatch": true,
+    "positionCountMatch": true,
+    "edgeCountMatch": true,
+    "pass": true
+   },
+   "cylinder.brep": {
+    "volumeErr": 0,
+    "areaErr": 0,
+    "lengthErr": 0,
+    "edgeLenErr": 0,
+    "triangleCountMatch": true,
+    "positionCountMatch": true,
+    "edgeCountMatch": true,
+    "pass": true
+   },
+   "filletbox.brep": {
+    "volumeErr": 0,
+    "areaErr": 0,
+    "lengthErr": 0,
+    "edgeLenErr": 0,
+    "triangleCountMatch": true,
+    "positionCountMatch": true,
+    "edgeCountMatch": true,
+    "pass": true
+   },
+   "compound.brep": {
+    "volumeErr": 0,
+    "areaErr": 0,
+    "lengthErr": 0,
+    "edgeLenErr": 0,
+    "triangleCountMatch": true,
+    "positionCountMatch": true,
+    "edgeCountMatch": true,
+    "pass": true
+   }
+  },
+  "pass": true
+ }
+}
