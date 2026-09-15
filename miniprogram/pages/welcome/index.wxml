@@ -4,6 +4,8 @@
     <view class="sub">STEP / STP / STL / BREP · 纯本地 3D 查看与测量</view>
     <button class="btn btn-block pick" bindtap="onPickFile" loading="{{loading}}" disabled="{{loading}}">选择文件打开</button>
     <view class="hint">从微信聊天中选择 CAD 文件</view>
+    <view wx:if="{{isIOS}}" class="hint warn">iOS 暂不支持在聊天中直接打开（微信平台限制），请用上方按钮选择文件</view>
+    <view wx:else class="hint">也可在聊天中长按 .stp/.dxf 文件 → 用「数模快读」打开（需体验版/正式版）</view>
   </view>
 
   <view class="section">
@@ -35,5 +37,6 @@
       <view class="sample card" data-key="box.gltf" bindtap="onLoadSample">方盒 glTF</view>
       <view class="sample card" data-key="box.glb" bindtap="onLoadSample">方盒 GLB</view>
     </view>
+    <view class="sample card dev" bindtap="onForwardTest">模拟聊天转发（dev）</view>
   </view>
 </view>

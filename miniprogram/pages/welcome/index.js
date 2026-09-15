@@ -10,9 +10,14 @@ function strToBuf(s) {
 }
 
 Page({
-  data: { history: [], hasHistory: false, loading: false, tip: '' },
+  data: { history: [], hasHistory: false, loading: false, tip: '', isIOS: false },
 
-  onLoad() { this.refresh(); },
+  onLoad() {
+    let isIOS = false;
+    try { isIOS = wx.getSystemInfoSync().platform === 'ios'; } catch (e) {}
+    this.setData({ isIOS });
+    this.refresh();
+  },
   onShow() { this.refresh(); },
 
   refresh() {
@@ -55,6 +60,29 @@ Page({
       wx.navigateTo({ url: this.viewerUrl(savedPath, name, format, buf.byteLength, 'sample') });
     } catch (err) {
       this.toast(err.message || '加载示例失败');
+    } finally {
+      this.setData({ loading: false });
+      this.refresh();
+    }
+  },
+
+  // dev：模拟「聊天素材打开（scene=1173）」链路 —— 把示例写成临时文件并注入 forwardMaterial
+  async onForwardTest() {
+    this.setData({ loading: true });
+    try {
+      const s = samples['box.step'];
+      const buf = strToBuf(s.text);
+      const { savedPath } = await writeBufferToUserData(buf, 'fwd.step', 'step');
+      const app = getApp();
+      app.globalData.forwardMaterial = {
+        type: 'application/step',
+        name: 'fwd.step',
+        path: savedPath,
+        size: buf.byteLength,
+      };
+      wx.reLaunch({ url: '/pages/viewer/index' });
+    } catch (e) {
+      this.toast(e.message || '模拟转发失败');
     } finally {
       this.setData({ loading: false });
       this.refresh();

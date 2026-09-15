@@ -4,8 +4,11 @@ App({
     memoryWarnings: [],
     // pkg-step 分包就绪 Promise（首次导航到 loading 页后 resolve）
     _pkgStepReady: null,
+    // 聊天素材（supportedMaterials）转发文件，scene=1173
+    forwardMaterial: null,
   },
-  onLaunch() {
+  onLaunch(options) {
+    this._captureForward(options);
     try {
       wx.onMemoryWarning((res) => {
         this.globalData.memoryWarnings.push({
@@ -16,6 +19,35 @@ App({
     } catch (e) {
       // 老基础库无此 API，忽略
     }
+  },
+
+  onShow(options) {
+    this._captureForward(options);
+  },
+
+  // 聊天素材打开（scene=1173）：启动参数与 query 同级有 forwardMaterials 数组
+  _captureForward(opts) {
+    try {
+      const arr = (opts && opts.forwardMaterials)
+        || (opts && opts.query && opts.query.forwardMaterials);
+      if (arr && arr.length) this.globalData.forwardMaterial = arr[0];
+    } catch (e) {}
+  },
+
+  // 取出并消费一条转发文件（避免后续普通导航被旧数据误触发）
+  consumeForwardMaterial() {
+    const fm = this.globalData.forwardMaterial;
+    this.globalData.forwardMaterial = null;
+    if (fm && fm.path) return fm;
+    // 兜底：直接读进入参数（App.onShow 可能未覆盖到）
+    try {
+      if (typeof wx.getEnterOptionsSync === 'function') {
+        const e = wx.getEnterOptionsSync();
+        const arr = (e && e.forwardMaterials) || (e && e.query && e.query.forwardMaterials);
+        if (arr && arr.length) return arr[0];
+      }
+    } catch (err) {}
+    return null;
   },
 
   // 确保 pkg-step（secondary wasm）分包已下载。

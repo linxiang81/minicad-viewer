@@ -2,8 +2,16 @@
 const { createViewer } = require('../../render/viewer-render');
 const { createBridge } = require('../../core/worker-bridge');
 const { loadModel } = require('../../core/model');
-const { translate } = require('../../core/errors');
+const { translate, unsupportedFormat } = require('../../core/errors');
+const { detectFormat, saveToUserData } = require('../../core/file-intake');
+const history = require('../../core/history');
 const guide = require('../../core/guide');
+
+// 聊天素材（supportedMaterials）的 MimeType → 内部格式
+const MIME_FMT = { 'application/step': 'step', 'application/dxf': 'dxf' };
+function fmtFromForward(fm) {
+  return detectFormat(fm.name || '') || MIME_FMT[String(fm.type || '').toLowerCase()] || '';
+}
 
 // 跟随系统/微信亮暗色（不提供手动切换）
 function getSystemTheme() {
@@ -78,17 +86,26 @@ Page({
     this.parsed = null;
     this.touchStart = null;
     this.measurePts = [];
-    this.raw = { edge: null, face: null, distance: null };
-    this.params = {
-      savedPath: options.savedPath ? decodeURIComponent(options.savedPath) : (options.path || ''),
-      name: options.name ? decodeURIComponent(options.name) : '模型',
-      format: options.format || '',
-      size: Number(options.size) || 0,
-      source: options.source || '',
-    };
-    if (!this.params.savedPath && options.path) {
-      this.params.format = require('../../core/file-intake').detectFormat(options.path) || this.params.format;
-      this.params.source = 'chat';
+    this.raw = { edge: null, face: null, distance: null, line: null };
+    // 聊天素材打开（scene=1173）：文件信息在启动参数 forwardMaterials 中
+    const fm = this.app && this.app.consumeForwardMaterial ? this.app.consumeForwardMaterial() : null;
+    this.forward = null;
+    if (fm && fm.path) {
+      const name = fm.name || '模型';
+      this.forward = { tempPath: fm.path, name, size: fm.size || 0, format: fmtFromForward(fm) };
+      this.params = { savedPath: '', name, format: this.forward.format, size: this.forward.size, source: 'chat' };
+    } else {
+      this.params = {
+        savedPath: options.savedPath ? decodeURIComponent(options.savedPath) : (options.path || ''),
+        name: options.name ? decodeURIComponent(options.name) : '模型',
+        format: options.format || '',
+        size: Number(options.size) || 0,
+        source: options.source || '',
+      };
+      if (!this.params.savedPath && options.path) {
+        this.params.format = detectFormat(options.path) || this.params.format;
+        this.params.source = 'chat';
+      }
     }
     const SOURCE_ZH = { chat: '聊天文件', local: '本地选择', history: '历史记录', sample: '示例模型' };
     const fmt = this.params.format;
@@ -147,9 +164,55 @@ Page({
     }
   },
 
+  // 聊天转发文件 → USER_DATA_PATH（URL 先下载）
+  async prepareForward() {
+    const fm = this.forward;
+    let srcPath = fm.tempPath;
+    if (/^https?:/i.test(srcPath)) {
+      const res = await new Promise((resolve, reject) => {
+        wx.downloadFile({ url: srcPath, success: resolve, fail: (e) => reject(new Error('下载转发文件失败：' + (e && e.errMsg))) });
+      });
+      srcPath = res.tempFilePath;
+    }
+    const saved = await saveToUserData(srcPath, fm.name, fm.format);
+    history.add({ name: fm.name, format: fm.format, size: fm.size, ts: Date.now(), savedPath: saved.savedPath });
+    return saved.savedPath;
+  },
+
+  // 小程序已在运行中再次从聊天打开文件 → 保存后重开页面
+  onShow() {
+    const app = this.app || getApp();
+    const fm = app && app.consumeForwardMaterial ? app.consumeForwardMaterial() : null;
+    if (!fm || !fm.path || this._forwardRedirecting) return;
+    this._forwardRedirecting = true;
+    const name = fm.name || '模型';
+    const format = fmtFromForward(fm);
+    const save = /^https?:/i.test(fm.path)
+      ? new Promise((resolve, reject) => wx.downloadFile({ url: fm.path, success: (r) => resolve(r.tempFilePath), fail: reject }))
+      : Promise.resolve(fm.path);
+    save.then((tempPath) => saveToUserData(tempPath, name, format))
+      .then((saved) => {
+        history.add({ name, format, size: fm.size || 0, ts: Date.now(), savedPath: saved.savedPath });
+        wx.redirectTo({
+          url: `/pages/viewer/index?savedPath=${encodeURIComponent(saved.savedPath)}&name=${encodeURIComponent(name)}&format=${format}&size=${fm.size || 0}&source=chat`,
+        });
+      })
+      .catch((e) => { this._forwardRedirecting = false; this.fail('打开聊天文件失败：' + ((e && e.errMsg) || (e && e.message) || e)); });
+  },
+
   async startLoad() {
     const p = this.params;
+    const KNOWN = ['step', 'brep', 'stl', 'dxf', 'gltf', 'glb'];
+    if (!p.format || KNOWN.indexOf(p.format) < 0) {
+      this.fail(unsupportedFormat(p.name));
+      return;
+    }
     try {
+      // 聊天转发进来的文件：先落盘到 USER_DATA_PATH（持久化 + 离线 + 统一 .json 后缀）
+      if (this.forward && !p.savedPath) {
+        this.setProgress('保存聊天文件…', 3);
+        p.savedPath = await this.prepareForward();
+      }
       this.bridge = createBridge();
       this.bridge.onProgress((m) => this.onWorkerProgress(m));
       this.setProgress('初始化 3D 内核…', 5);
@@ -472,6 +535,9 @@ Page({
       hasCanvas: !!this.canvas, hasViewer: !!this.viewer, rect: this.rect, params: this.params,
       error: this.data.error, progressText: this.data.progressText, ready: this.data.ready,
       rawError: this.data.rawError || null, hasBridge: !!this.bridge, bridgeReady: !!(this.bridge && this.bridge.isReady()),
+      scene: (() => { try { return wx.getEnterOptionsSync().scene; } catch (e) { return null; } })(),
+      forward: this.forward ? { name: this.forward.name, format: this.forward.format, size: this.forward.size } : null,
+      source: this.params && this.params.source,
     };
   },
   __measures() {

@@ -4,6 +4,7 @@
 .sub { margin-top: 10rpx; color: var(--fg-dim); font-size: 26rpx; }
 .pick { margin-top: 32rpx; }
 .hint { margin-top: 16rpx; color: var(--fg-mute); font-size: 24rpx; text-align: center; }
+.hint.warn { color: var(--danger); }
 .section { margin-top: 40rpx; }
 .sec-title { color: var(--fg-dim); font-size: 26rpx; margin-bottom: 18rpx; padding-left: 8rpx; }
 .list { display: flex; flex-direction: column; gap: 18rpx; }
@@ -14,3 +15,4 @@
 .empty { padding: 40rpx 8rpx; text-align: center; }
 .samples { display: flex; gap: 18rpx; flex-wrap: wrap; }
 .sample { flex: 1 1 40%; text-align: center; color: var(--fg); font-size: 26rpx; }
+.sample.dev { margin-top: 18rpx; flex: 1 1 100%; color: var(--accent-2); }

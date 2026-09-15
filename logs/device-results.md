@@ -38,3 +38,49 @@
 - 修复真实渲染 bug：`computeVertexNormals` 早于 `setIndex` → 索引几何（未导出 NORMAL 的 glTF）渲染成纯黑；
   由渲染探针的中心像素 `[0,0,0]` 发现，修复后为 `[188,212,237]`
 
+---
+
+## R2 — 聊天素材打开（supportedMaterials）机制修正
+
+官方文档：<https://developers.weixin.qq.com/miniprogram/dev/framework/material/support_material.html>
+
+### 硬性平台约束（决定了"为什么看不到本小程序"）
+
+| 约束 | 内容 |
+|---|---|
+| 平台 | **仅 Android**（iOS 不支持该能力，入口永不出现） |
+| 客户端 | 文件打开小程序需**微信 8.0.0+** |
+| 生效版本 | **开发版/预览版不生效**；必须**上传为体验版或发布上线**后才出现入口 |
+| 用户前提 | 用户需**曾经使用过该小程序**（体验版入口独立展示） |
+| 声明方式 | app.json `supportedMaterials`，`materialType` 必须是微信支持的 MimeType |
+| 审核 | 提审时会审核 supportedMaterials 是否合规；功能与素材无关/过于简单会被拒 |
+
+### 微信官方支持的 MimeType（与本产品相关）
+
+| materialType | 后缀 | 本产品 |
+|---|---|---|
+| `application/step` | .stp | ✅ 已声明 |
+| `application/dxf` | .dxf | ✅ 已声明 |
+| `application/acad` | .dwg | ✗ 产品不支持 DWG |
+| `application/*` | 通用文件 | ⚠️ 未声明（会覆盖 STL/BREP/glTF，但也会对所有 application/* 文件出现入口，审核有风险） |
+
+### 启动参数（原先实现有误）
+
+打开时**不是** `options.path`，而是场景值 **1173**，启动参数中与 `query` 同级有
+`forwardMaterials: [{type, name, path, size}]`。
+
+已修复：`app.js` 捕获 `forwardMaterials` → viewer 消费 → 落盘 USER_DATA_PATH + 写入历史 + 标注来源「聊天文件」。
+
+### 验证
+
+- 自动化 `node tools/product-automator.cjs` → **8/8 全项 ALL PASS**，其中 `FORWARD PASS`
+  （注入 forwardMaterial → 落盘 → 加载成功 12 三角面，source=聊天文件）
+- 首页保留 dev 入口「模拟聊天转发（dev）」可随时复验该链路
+
+### 真机验证步骤（需体验版）
+
+1. 开发者工具「上传」代码 → 微信公众平台把该版本设为**体验版**（或发布上线）
+2. Android 手机（微信 8.0.0+）先打开一次该小程序（满足"曾使用过"）
+3. 聊天中长按 `.stp` / `.dxf` 文件 → 用其他应用打开 → 列表中应出现「数模快读」
+
+

@@ -223,6 +223,41 @@ const GOLDEN = {
     out.samples.push(rec);
   }
 
+  // ── 聊天转发链路（scene=1173 / forwardMaterials 机制）──
+  if (!ONLY) {
+    console.log('=== forwardMaterial ===');
+    const frec = { test: 'forwardMaterial', ok: false };
+    try {
+      await mini.reLaunch('/pages/welcome/index');
+      await sleep(2500);
+      let p = await mini.currentPage();
+      for (let a = 0; a < 8; a++) {
+        try { await p.callMethod('onForwardTest'); break; }
+        catch (e) {
+          if (String((e && e.message) || e).indexOf('not exists') < 0) { frec.error = String(e && e.message); break; }
+          await sleep(4000); p = await mini.currentPage();
+        }
+      }
+      let data = null;
+      for (let i = 0; i < 40; i++) {
+        await sleep(1500);
+        try { p = await mini.currentPage(); } catch (e) { continue; }
+        if (!p || (p.path || '').indexOf('viewer') < 0) continue;
+        data = await p.data();
+        if (data.ready || data.error) break;
+      }
+      if (data) {
+        const diag = await p.callMethod('__diag');
+        frec.diag = diag;
+        frec.ready = data.ready; frec.error = data.error;
+        frec.sourceText = data.sourceText; frec.triangleCount = data.triangleCount;
+        frec.ok = !!(data.ready && data.triangleCount === 12 && data.sourceText === '聊天文件' && diag && diag.forward);
+        console.log(`  forward: ready=${data.ready} tri=${data.triangleCount} source=${data.sourceText} forward=${JSON.stringify(diag && diag.forward)} => ${frec.ok ? 'FORWARD PASS' : 'FORWARD FAIL'}`);
+      } else { frec.error = 'no viewer data'; console.log('  FORWARD FAIL: no data'); }
+    } catch (e) { frec.error = e.message; console.log('  FORWARD FAIL:', e.message); }
+    out.samples.push(frec);
+  }
+
   const pass = out.samples.filter((s) => s.ok).length;
   out.summary = { total: out.samples.length, pass };
   console.log('\n--- captured logs (last 40) ---');
