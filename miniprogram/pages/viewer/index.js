@@ -2,8 +2,9 @@
 const { createViewer } = require('../../render/viewer-render');
 const { createBridge } = require('../../core/worker-bridge');
 const { loadModel } = require('../../core/model');
-const { translate, unsupportedFormat } = require('../../core/errors');
+const { classify, unsupportedFormat } = require('../../core/errors');
 const { detectFormat, saveToUserData } = require('../../core/file-intake');
+const { createDiag, markRunStart, markRunEnd, readUnfinishedRun } = require('../../core/diag');
 const history = require('../../core/history');
 const guide = require('../../core/guide');
 
@@ -62,7 +63,7 @@ Page({
   data: {
     fileName: '', fileFormat: '', fileSizeText: '', sourceText: '',
     loading: true, progressText: '准备中…', percent: 0,
-    ready: false, error: '', errorDetail: '',
+    ready: false, error: '', errorDetail: '', rawError: '', errorCategory: '',
     triangleCount: 0, edgeCount: 0, positionCount: 0, faceCount: 0,
     mode: 'shaded',
     showModes: false, showViews: false, showMeasureMenu: false,
@@ -88,6 +89,12 @@ Page({
     this.touchStart = null;
     this.measurePts = [];
     this.raw = { edge: null, face: null, distance: null, line: null };
+    // 加载代次 + 销毁标记：卸载/重载后旧异步任务必须失效，不能再 setData 或建资源
+    this.loadGen = 0;
+    this.destroyed = false;
+    this.diag = null;
+    this.lastWorkerDiag = null;
+    this.unfinished = readUnfinishedRun(); // 上次任务是否异常中断（仅说明中断，不等于系统 OOM）
     // 聊天素材打开（scene=1173）：文件信息在启动参数 forwardMaterials 中
     const fm = this.app && this.app.consumeForwardMaterial ? this.app.consumeForwardMaterial() : null;
     this.forward = null;
@@ -224,39 +231,54 @@ Page({
 
   async startLoad() {
     const p = this.params;
+    const gen = ++this.loadGen;
+    // 每次异步恢复后检查代次：卸载/重载后旧任务必须彻底失效
+    const alive = () => !this.destroyed && gen === this.loadGen;
     const KNOWN = ['step', 'brep', 'stl', 'dxf', 'gltf', 'glb'];
     if (!p.format || KNOWN.indexOf(p.format) < 0) {
       this.fail(unsupportedFormat(p.name));
       return;
     }
+    this.diag = createDiag({ scope: 'main' });
+    markRunStart({ gen, name: p.name, format: p.format, size: p.size });
+    const stg = this.diag.beginStage('load');
     try {
       // 聊天转发进来的文件：先落盘到 USER_DATA_PATH（持久化 + 离线 + 统一 .json 后缀）
       if (this.forward && !p.savedPath) {
         this.setProgress('保存聊天文件…', 3);
         p.savedPath = await this.prepareForward();
+        if (!alive()) { stg.end('cancelled'); return; }
       }
       this.bridge = createBridge();
-      this.bridge.onProgress((m) => this.onWorkerProgress(m));
+      this.bridge.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
+      this.bridge.onDiag((d) => { this.lastWorkerDiag = d; });
       this.setProgress('初始化 3D 内核…', 5);
       if (p.format === 'step' || p.format === 'brep') {
         try {
           await this.bridge.ensureReady();
         } catch (e1) {
+          if (!alive()) { stg.end('cancelled'); return; }
           // 分包可能未下载：导航预热后重试一次（POC 实测通常无需此步）
           this.lastStage = 'init-retry';
           this.setProgress('下载解析组件…', 8);
           try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
+          if (!alive()) { stg.end('cancelled'); return; }
           try { this.bridge.dispose(); } catch (_) {}
           this.bridge = createBridge();
-          this.bridge.onProgress((m) => this.onWorkerProgress(m));
+          this.bridge.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
+          this.bridge.onDiag((d) => { this.lastWorkerDiag = d; });
           await this.bridge.ensureReady();
         }
+        if (!alive()) { stg.end('cancelled'); return; }
       }
       this.setProgress('读取文件…', 20);
       this.parsed = await loadModel({
         savedPath: p.savedPath, name: p.name, format: p.format, size: p.size,
         bridge: this.bridge,
       });
+      if (!alive()) { stg.end('cancelled'); return; }
+      // 解析结果已全部拷出 → Worker 使命结束，立即关闭以结束其 Wasm 实例生命周期
+      this._closeBridge();
       this.setProgress('构建 3D 模型…', 99);
       if (this.data.modelKind === 'dxf') {
         this.viewer.setDXF(this.parsed);
@@ -274,19 +296,42 @@ Page({
         positionCount: ms.positionCount || 0,
         faceCount: this.parsed.faces ? this.parsed.faces.length : 0,
       });
+      stg.end('ok');
+      markRunEnd();
     } catch (e) {
-      const t = e && e.translated ? e : translate(e);
+      // 卸载/重载导致的失败或用户取消：不弹错误
+      const raw = (e && e.raw) || (e && e.message);
+      const category = (e && e.category) || classify(raw).category;
+      if (!alive() || category === 'cancelled') {
+        stg.end('cancelled');
+        markRunEnd();
+        return;
+      }
+      const zh = e && e.translated ? e.message : ((e && e.zh) || classify(raw).zh);
       const detail = [
         'stage=' + (this.lastStage || '?'),
+        'category=' + category,
         'format=' + p.format,
         'wire=' + (this.bridge ? this.bridge.getWire() : 'n/a'),
         'bridgeReady=' + (this.bridge ? this.bridge.isReady() : false),
         'fatal=' + (this.bridge ? this.bridge.getFatal() : 'n/a'),
-        'raw=' + (t.raw || (e && e.message)),
+        'raw=' + raw,
       ].join('\n');
-      this.setData({ rawError: t.raw || (e && e.message), errorDetail: detail });
-      this.fail(t.zh || (e && e.message) || '加载失败');
+      if (this.diag) { this.diag.fail(category, raw, this.lastStage || '?'); this.diag.event('error-detail', { detail }); }
+      this.setData({ rawError: raw, errorDetail: detail, errorCategory: category });
+      this.fail(zh || raw || '加载失败');
+      stg.end('error', { category });
+      this._closeBridge();
+      markRunEnd();
     }
+  },
+
+  // 关闭并丢弃当前桥接层；解析结束后无需 Worker，释放其 Wasm 实例
+  _closeBridge() {
+    const b = this.bridge;
+    if (!b) return;
+    this.bridge = null;
+    try { Promise.resolve(b.close ? b.close() : b.dispose()).catch(() => {}); } catch (e) {}
   },
 
   buildModelInfo(ms, bbox) {
@@ -322,9 +367,15 @@ Page({
   fail(msg) { this.setData({ loading: false, ready: false, error: msg }); },
 
   cleanup() {
+    // 先失效所有在途异步任务，再释放资源；重复调用安全
+    this.destroyed = true;
+    this.loadGen++;
     try { if (this.viewer) { this.viewer.dispose(); this.viewer = null; } } catch (e) {}
-    try { if (this.bridge) { this.bridge.dispose(); this.bridge = null; } } catch (e) {}
+    this._closeBridge();
     this.parsed = null;
+    this.raw = { edge: null, face: null, distance: null, line: null };
+    this.measurePts = [];
+    markRunEnd();
   },
 
   // ── 触摸 ──
@@ -561,6 +612,21 @@ Page({
       forward: this.forward ? { name: this.forward.name, format: this.forward.format, size: this.forward.size } : null,
       source: this.params && this.params.source,
       navInsets: { navTop: this.data.navTop, navRight: this.data.navRight, statusBarHeight: this.data.statusBarHeight, panelTop: this.data.panelTop },
+    };
+  },
+  // 可导出的诊断 JSON（阶段/对象计数/wasm 内存/数据副本/故障/渲染），供真机回传存档
+  __diagExport() {
+    return {
+      at: new Date().toISOString(),
+      unfinished: this.unfinished || null,
+      run: this.diag ? this.diag.toJSON() : null,
+      worker: this.lastWorkerDiag || null,
+      stage: this.lastStage || null,
+      errorCategory: this.data.errorCategory || null,
+      bridgeState: this.bridge ? this.bridge.getState() : 'closed',
+      diag: this.__diag(),
+      measures: this.__measures(),
+      render: this.__probeRender(),
     };
   },
   __measures() {

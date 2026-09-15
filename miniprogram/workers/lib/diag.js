@@ -1,0 +1,203 @@
+// diag.js — 轻量运行诊断（Worker 版，Worker 内无 wx API）。
+// 注意：本文件与 core/diag.js 是【有意重复】的实现：
+//   Worker 只能 require worker 目录内文件（AGENTS 平台约束），无法共享 core/。
+//   两边改动需同步。
+// 目的：为大模型内存问题提供「阶段 / 对象 / wasm 内存 / 数据副本 / 故障」的可导出证据。
+// 约束：默认轻量、长度有界；不记录模型全文、完整网格或逐点日志；原生/GPU 内存无法测量时标为 unknown。
+
+const MAX_STAGES = 64;
+const MAX_EVENTS = 256;
+const MAX_MARK = 512 * 1024; // 退出前标记：仅阶段与计数，不存大对象
+
+function now() { return Date.now(); }
+
+function randId() {
+  return 'r' + now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36);
+}
+
+// 原生/GPU 内存不可精确测量 → 统一返回 null，由展示层写「未知」
+function toBytes(v) {
+  if (typeof v === 'number' && isFinite(v) && v >= 0) return Math.floor(v);
+  if (v && typeof v.byteLength === 'number') return v.byteLength;
+  return null;
+}
+
+function createDiag(opts) {
+  opts = opts || {};
+  const scope = opts.scope || 'main';       // 'main' | 'worker'
+  const runId = opts.runId || randId();
+  const startedAt = now();
+  const stages = [];
+  const events = [];
+  const counts = new Map();  // kind → 当前存活数
+  const peaks = new Map();   // kind → 峰值
+  const created = new Map(); // kind → 累计创建
+  let geometry = null;
+  let memory = null;         // { label, bytes, at }
+  let failure = null;        // { category, stage, raw, at }
+  let lastStage = null;
+  let closed = false;
+
+  function bump(kind, delta) {
+    const cur = (counts.get(kind) || 0) + delta;
+    counts.set(kind, cur);
+    if (delta > 0) created.set(kind, (created.get(kind) || 0) + delta);
+    if (cur > (peaks.get(kind) || 0)) peaks.set(kind, cur);
+    if (cur < 0) counts.set(kind, 0); // 双删/多删防御：不产生负计数
+    return cur;
+  }
+
+  function event(name, detail) {
+    if (events.length >= MAX_EVENTS) events.shift();
+    events.push({ at: now(), name, detail: detail === undefined ? null : detail });
+  }
+
+  function beginStage(name) {
+    const rec = { name, start: now(), end: null, ms: null, status: 'running', detail: null };
+    if (stages.length >= MAX_STAGES) stages.shift();
+    stages.push(rec);
+    lastStage = name;
+    return {
+      end(status, detail) {
+        rec.end = now();
+        rec.ms = rec.end - rec.start;
+        rec.status = status || 'ok';
+        rec.detail = detail === undefined ? null : detail;
+        return rec;
+      },
+    };
+  }
+
+  // 包装同步阶段：自动记录 ok/error，异常继续抛出（不吞掉业务错误）
+  function stage(name, fn) {
+    const s = beginStage(name);
+    try { const r = fn(); s.end('ok'); return r; }
+    catch (e) { s.end('error', { message: String((e && e.message) || e) }); throw e; }
+  }
+
+  function setGeometry(g) {
+    if (!g) return;
+    geometry = Object.assign({}, geometry || {}, g);
+  }
+
+  function setMemory(label, v) {
+    const bytes = toBytes(v);
+    if (bytes == null) { memory = { label: label || 'unknown', bytes: null, at: now() }; return; }
+    // 只保留最大值，避免被中间读数掩盖峰值
+    if (!memory || memory.bytes == null || bytes > memory.bytes) memory = { label: label || 'wasm', bytes, at: now() };
+  }
+
+  // 统计多份 TypedArray 去重后的真实副本量（同一 ArrayBuffer 只算一次）
+  function uniqueBuffers(entries) {
+    const seen = new Set();
+    let count = 0, bytes = 0;
+    for (const e of entries) {
+      if (!e || !e.arr || !e.arr.buffer) continue;
+      const buf = e.arr.buffer;
+      if (seen.has(buf)) continue;
+      seen.add(buf);
+      count++;
+      bytes += buf.byteLength;
+    }
+    return { uniqueBuffers: count, bytes };
+  }
+
+  function fail(category, raw, stg) {
+    failure = { category: category || 'unknown', stage: stg || lastStage, raw: raw == null ? null : String(raw), at: now() };
+    event('fail', failure);
+  }
+
+  function clearFailure() { failure = null; }
+
+  function toJSON() {
+    const objCounts = {};
+    for (const [k, v] of counts) objCounts[k] = v;
+    const objPeaks = {};
+    for (const [k, v] of peaks) objPeaks[k] = v;
+    const objCreated = {};
+    for (const [k, v] of created) objCreated[k] = v;
+    return {
+      runId,
+      scope,
+      startedAt,
+      endedAt: closed ? now() : null,
+      durationMs: now() - startedAt,
+      lastStage,
+      stages: stages.map((s) => ({ name: s.name, ms: s.ms, status: s.status, detail: s.detail })),
+      events,
+      objects: { live: objCounts, peak: objPeaks, created: objCreated },
+      geometry,
+      memory,
+      failure,
+      device: scope === 'main' ? safeDevice() : null,
+    };
+  }
+
+  function close(status) {
+    closed = true;
+    return toJSON();
+  }
+
+  return {
+    runId, scope,
+    beginStage, stage, event,
+    track: (kind, n) => bump(kind, n == null ? 1 : n),
+    untrack: (kind, n) => bump(kind, -(n == null ? 1 : n)),
+    alive: (kind) => counts.get(kind) || 0,
+    peak: (kind) => peaks.get(kind) || 0,
+    setGeometry, setMemory, uniqueBuffers,
+    fail, clearFailure,
+    lastStage: () => lastStage,
+    toJSON, close,
+  };
+}
+
+function safeDevice() {
+  if (typeof wx === 'undefined') return null;
+  try {
+    const w = (typeof wx.getWindowInfo === 'function') ? wx.getWindowInfo() : wx.getSystemInfoSync();
+    return {
+      platform: w.platform || null,
+      system: w.system || null,
+      model: w.model || null,
+      wechat: w.version || null,
+      sdk: w.SDKVersion || null,
+      pixelRatio: w.pixelRatio || null,
+      memoryWarnings: (() => {
+        try {
+          const app = getApp();
+          return app && app.globalData && app.globalData.memoryWarnings ? app.globalData.memoryWarnings.slice(-8) : [];
+        } catch (e) { return []; }
+      })(),
+    };
+  } catch (e) { return null; }
+}
+
+// 退出前标记：任务异常中断（进程被杀）时，下次启动可识别「上次未正常结束」。
+// 只说明中断，不能单独证明系统因内存杀进程。
+const MARK_KEY = 'diag.unfinishedRun';
+
+function markRunStart(info) {
+  if (typeof wx === 'undefined' || !wx.setStorageSync) return;
+  try {
+    wx.setStorageSync(MARK_KEY, Object.assign({ at: now(), pid: randId() }, info || {}));
+  } catch (e) {}
+}
+
+function markRunEnd() {
+  if (typeof wx === 'undefined' || !wx.removeStorageSync) return;
+  try { wx.removeStorageSync(MARK_KEY); } catch (e) {}
+}
+
+function readUnfinishedRun() {
+  if (typeof wx === 'undefined' || !wx.getStorageSync) return null;
+  try {
+    const v = wx.getStorageSync(MARK_KEY);
+    return v || null;
+  } catch (e) { return null; }
+}
+
+module.exports = {
+  createDiag, markRunStart, markRunEnd, readUnfinishedRun,
+  MARK_MAX_BYTES: MAX_MARK,
+};
