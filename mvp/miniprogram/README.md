@@ -99,6 +99,25 @@ pkg-step/split-secondary.wasm 导入并共享 → B 写内存/自增全局 → A
 - 若显示 90s 超时 → worker 路径与 app.json 形态不匹配（换另一个按钮）
 - 详细说明与判读规则：`mvp/Gate0-CrossWASM验证报告.md`
 
+## P0.5 拆分模式（wasm-split：BREP 核心 + STEP 闭包）
+
+**当前工程默认部署的是 P0.5 拆分形态**（旧的 BREP-only 单包产物已移至 `mvp/variants/`）：
+
+| 分包 | 内容 | 大小 |
+|---|---|---|
+| `pkg-cad` | `occt-primary.wasm.br`（BREP 核心 + 运行时） | 1,801 KB |
+| `pkg-step` | `occt-secondary.wasm.br`（STEP 读链闭包） | 896 KB |
+| 主包 `workers/lib/` | `glue.js`（-g 可执行版，285 KB） | — |
+
+- **入口**：首页「**P0.5 拆分模式测试（Worker）**」按钮 → `workers/split-run.js`
+- **加载顺序**（关键）：JS 创建 shared globals → 实例化 primary →
+  **（glue 启动前）实例化 secondary 填充共享 table** → 放行 glue
+- **说明**：`placeholder.deferred.<idx>` 由 Proxy 转发到 `table.get(idx)`；模拟器实测
+  `placeholderCalls = 0`（elem 段预填 table，运行时零 JS 跳板）
+- **⚠️ 注意**：此形态下 **G2 测试页 / G3 组合测试会失败**（它们的依赖 `pkg-cad/occt.wasm.br`
+  已移出以腾出分包体积）。若需回到 BREP-only 形态做 G2/G3，把 `mvp/variants/occt-brep-only.wasm.br`
+  复制回 `pkg-cad/occt.wasm.br` 即可。
+
 ## G3 组合切换（组合 B 测试前）
 
 组合 B（workers 分包）需要改 app.json 并重新编译：
