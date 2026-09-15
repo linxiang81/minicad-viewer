@@ -30,7 +30,7 @@ Page({
       const f = await pickFile();
       const { savedPath } = await saveToUserData(f.tempFilePath, f.name, f.format);
       history.add({ name: f.name, format: f.format, size: f.size, ts: Date.now(), savedPath });
-      wx.navigateTo({ url: this.viewerUrl(savedPath, f.name, f.format, f.size) });
+      wx.navigateTo({ url: this.viewerUrl(savedPath, f.name, f.format, f.size, 'local') });
     } catch (e) {
       if (e instanceof UnsupportedError) this.toast(e.message, 3500);
       else if (/取消/.test(e.message)) this.toast('');
@@ -52,7 +52,7 @@ Page({
       const buf = strToBuf(text);
       const { savedPath } = await writeBufferToUserData(buf, name, format);
       history.add({ name, format, size: buf.byteLength, ts: Date.now(), savedPath });
-      wx.navigateTo({ url: this.viewerUrl(savedPath, name, format, buf.byteLength) });
+      wx.navigateTo({ url: this.viewerUrl(savedPath, name, format, buf.byteLength, 'sample') });
     } catch (err) {
       this.toast(err.message || '加载示例失败');
     } finally {
@@ -64,7 +64,7 @@ Page({
   onTapItem(e) {
     const item = e.currentTarget.dataset.item;
     if (!item || !item.savedPath) return;
-    wx.navigateTo({ url: this.viewerUrl(item.savedPath, item.name, item.format, item.size) });
+    wx.navigateTo({ url: this.viewerUrl(item.savedPath, item.name, item.format, item.size, 'history') });
   },
 
   onLongPressItem(e) {
@@ -80,8 +80,8 @@ Page({
     });
   },
 
-  viewerUrl(savedPath, name, format, size) {
-    return `/pages/viewer/index?savedPath=${encodeURIComponent(savedPath)}&name=${encodeURIComponent(name || '')}&format=${format || ''}&size=${size || 0}`;
+  viewerUrl(savedPath, name, format, size, source) {
+    return `/pages/viewer/index?savedPath=${encodeURIComponent(savedPath)}&name=${encodeURIComponent(name || '')}&format=${format || ''}&size=${size || 0}&source=${source || 'local'}`;
   },
 
   toast(msg, dur) { if (msg) wx.showToast({ title: msg, icon: 'none', duration: dur || 2200 }); },

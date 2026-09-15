@@ -9,6 +9,7 @@
     <view class="tmeta">
       <text class="tag">{{fileFormat}}</text>
       <text class="muted">{{fileSizeText}}</text>
+      <text wx:if="{{sourceText}}" class="muted">· {{sourceText}}</text>
       <text wx:if="{{ready}}" class="muted">· {{triangleCount}} 面 / {{edgeCount}} 边</text>
     </view>
   </view>

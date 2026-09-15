@@ -48,7 +48,7 @@ function fmtSize(b) {
 
 Page({
   data: {
-    fileName: '', fileFormat: '', fileSizeText: '',
+    fileName: '', fileFormat: '', fileSizeText: '', sourceText: '',
     loading: true, progressText: '准备中…', percent: 0,
     ready: false, error: '',
     triangleCount: 0, edgeCount: 0, positionCount: 0, faceCount: 0,
@@ -79,14 +79,18 @@ Page({
       name: options.name ? decodeURIComponent(options.name) : '模型',
       format: options.format || '',
       size: Number(options.size) || 0,
+      source: options.source || '',
     };
     if (!this.params.savedPath && options.path) {
       this.params.format = require('../../core/file-intake').detectFormat(options.path) || this.params.format;
+      this.params.source = 'chat';
     }
+    const SOURCE_ZH = { chat: '聊天文件', local: '本地选择', history: '历史记录', sample: '示例模型' };
     this.setData({
       fileName: this.params.name,
       fileFormat: (this.params.format || '').toUpperCase(),
       fileSizeText: fmtSize(this.params.size),
+      sourceText: SOURCE_ZH[this.params.source] || '',
       theme: theme.getTheme(),
       showGuide: !guide.hasSeen(),
     });

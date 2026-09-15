@@ -183,10 +183,14 @@ const GOLDEN = {
           await p.callMethod('toggleTheme'); // 切回暗色
           console.log(`  theme corners: ${JSON.stringify(rec.themeProbe)} => ${rec.themePass ? 'THEME PASS' : 'THEME FAIL'}`);
         } catch (e) { rec.themeErr = e.message; }
+        // F1.5 文件元信息（来源）
+        rec.sourceText = data.sourceText;
+        rec.sourcePass = data.sourceText === '示例模型';
+        console.log(`  source: ${data.sourceText} => ${rec.sourcePass ? 'SOURCE PASS' : 'SOURCE FAIL'}`);
         // 汇总所有子项
         const fails = [];
         if (!rec.geometryOk) fails.push('geometry');
-        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass']
+        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass', 'sourcePass']
           .forEach((k) => { if (rec[k] === false) fails.push(k); });
         rec.failedChecks = fails;
         rec.ok = fails.length === 0;
