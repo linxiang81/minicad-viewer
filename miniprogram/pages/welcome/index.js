@@ -1,7 +1,6 @@
 // welcome — 首页：文件历史 + 选文件入口（F1.3 / F2）
 const history = require('../../core/history');
 const { pickFile, saveToUserData, writeBufferToUserData, detectFormat, UnsupportedError } = require('../../core/file-intake');
-const theme = require('../../core/theme');
 const samples = require('../../assets/samples');
 
 function strToBuf(s) {
@@ -11,12 +10,10 @@ function strToBuf(s) {
 }
 
 Page({
-  data: { history: [], hasHistory: false, loading: false, tip: '', theme: theme.getTheme() },
+  data: { history: [], hasHistory: false, loading: false, tip: '' },
 
-  onLoad() { this.setData({ theme: theme.getTheme() }); this.refresh(); },
-  onShow() { this.setData({ theme: theme.getTheme() }); this.refresh(); },
-
-  toggleTheme() { this.setData({ theme: theme.toggle() }); },
+  onLoad() { this.refresh(); },
+  onShow() { this.refresh(); },
 
   refresh() {
     const list = history.pruneMissing();

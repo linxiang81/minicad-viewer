@@ -1,25 +1,6 @@
-/* 全局基础样式 —— 暗色为默认，亮色由 .theme-light 覆盖 */
+/* 全局基础样式 —— 跟随微信/系统亮暗色（darkmode + prefers-color-scheme），不提供手动切换 */
 page {
-  --bg: #0b1220;
-  --bg-elev: #111a2e;
-  --bg-elev2: #18243f;
-  --fg: #e5edff;
-  --fg-dim: #9aa7c7;
-  --fg-mute: #6b7;
-  --accent: #3b82f6;
-  --accent-2: #60a5fa;
-  --danger: #ef4444;
-  --ok: #22c55e;
-  --border: #1f2c47;
-  background: var(--bg);
-  color: var(--fg);
-  font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
-  font-size: 30rpx;
-  line-height: 1.5;
-}
-
-/* 亮色主题：同一变量名覆盖，组件无需改动 */
-.theme-light {
+  /* 亮色（默认） */
   --bg: #f2f5fb;
   --bg-elev: #ffffff;
   --bg-elev2: #e8eefb;
@@ -33,6 +14,26 @@ page {
   --border: #d9e2f0;
   background: var(--bg);
   color: var(--fg);
+  font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 30rpx;
+  line-height: 1.5;
+}
+
+/* 暗色：跟随系统 */
+@media (prefers-color-scheme: dark) {
+  page {
+    --bg: #0b1220;
+    --bg-elev: #111a2e;
+    --bg-elev2: #18243f;
+    --fg: #e5edff;
+    --fg-dim: #9aa7c7;
+    --fg-mute: #6b7;
+    --accent: #3b82f6;
+    --accent-2: #60a5fa;
+    --danger: #ef4444;
+    --ok: #22c55e;
+    --border: #1f2c47;
+  }
 }
 
 .page-root { min-height: 100vh; background: var(--bg); color: var(--fg); }

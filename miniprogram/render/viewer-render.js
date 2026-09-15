@@ -667,7 +667,8 @@ function createViewer(canvas, opts) {
     const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
     const info = { w, h, samples: 64 };
     let nonBg = 0;
-    const bgv = [11, 18, 32]; // clearColor 0x0b1220
+    const bgHex = THEMES[theme].bg; // 背景参考色随主题变化
+    const bgv = [(bgHex >> 16) & 255, (bgHex >> 8) & 255, bgHex & 255];
     try {
       renderer.render(scene, activeCamera());
       const px = new Uint8Array(4);

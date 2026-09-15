@@ -185,18 +185,16 @@ const GOLDEN = {
             console.log(`  modeView: ${JSON.stringify(mv)} => ${rec.modeViewPass ? 'MODEVIEW PASS' : 'MODEVIEW FAIL'}`);
           } else { rec.modeViewPass = false; }
         } catch (e) { rec.modeViewErr = e.message; }
-        // 主题切换：亮色下清屏色应变亮，且仍可渲染
+        // 主题：跟随系统（无手动切换）——3D 清屏色应与系统主题一致
         try {
           await p.callMethod('dismissGuide');
-          const darkPr = await p.callMethod('__probeRender');
-          await p.callMethod('toggleTheme');
-          const lightPr = await p.callMethod('__probeRender');
-          rec.themeProbe = { darkCorner: darkPr && darkPr.corner, lightCorner: lightPr && lightPr.corner };
-          const darkOk = darkPr && darkPr.corner && darkPr.corner[0] < 60;
-          const lightOk = lightPr && lightPr.corner && lightPr.corner[0] > 200;
-          rec.themePass = !!(darkOk && lightOk && lightPr.nonBg > 0);
-          await p.callMethod('toggleTheme'); // 切回暗色
-          console.log(`  theme corners: ${JSON.stringify(rec.themeProbe)} => ${rec.themePass ? 'THEME PASS' : 'THEME FAIL'}`);
+          const tt = await p.callMethod('__themeTest');
+          rec.themeTest = tt;
+          const corner = tt && tt.corner;
+          const sys = tt && tt.systemTheme;
+          const ok = !!(corner && (sys === 'dark' ? corner[0] < 60 : corner[0] > 200));
+          rec.themePass = ok;
+          console.log(`  theme(system=${sys}): corner=${JSON.stringify(corner)} => ${ok ? 'THEME PASS' : 'THEME FAIL'}`);
         } catch (e) { rec.themeErr = e.message; }
         // F1.5 文件元信息（来源）
         rec.sourceText = data.sourceText;

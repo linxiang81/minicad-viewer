@@ -1,6 +1,4 @@
-.page { min-height: 100vh; padding: 12rpx 28rpx 60rpx; }
-.topbar-row { display: flex; justify-content: space-between; align-items: center; padding: 8rpx 4rpx; }
-.themer { color: var(--accent-2); font-size: 26rpx; border: 2rpx solid var(--border); border-radius: 999rpx; padding: 8rpx 20rpx; }
+.page { min-height: 100vh; padding: 24rpx 28rpx 60rpx; }
 .hero { padding: 24rpx 8rpx 16rpx; }
 .title { font-size: 52rpx; font-weight: 700; color: var(--fg); }
 .sub { margin-top: 10rpx; color: var(--fg-dim); font-size: 26rpx; }

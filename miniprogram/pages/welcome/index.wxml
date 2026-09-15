@@ -1,8 +1,4 @@
-<view class="page-root page {{theme==='light'?'theme-light':''}}">
-  <view class="topbar-row">
-    <view></view>
-    <view class="themer" bindtap="toggleTheme">{{theme==='light'?'☾ 暗色':'☀ 亮色'}}</view>
-  </view>
+<view class="page-root page">
   <view class="hero">
     <view class="title">数模快读</view>
     <view class="sub">STEP / STP / STL / BREP · 纯本地 3D 查看与测量</view>

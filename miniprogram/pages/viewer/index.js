@@ -3,8 +3,12 @@ const { createViewer } = require('../../render/viewer-render');
 const { createBridge } = require('../../core/worker-bridge');
 const { loadModel } = require('../../core/model');
 const { translate } = require('../../core/errors');
-const theme = require('../../core/theme');
 const guide = require('../../core/guide');
+
+// 跟随系统/微信亮暗色（不提供手动切换）
+function getSystemTheme() {
+  try { return wx.getSystemInfoSync().theme === 'dark' ? 'dark' : 'light'; } catch (e) { return 'light'; }
+}
 
 const EDGE_TYPE_ZH = {
   line: '直线', circle: '圆', ellipse: '椭圆', arc: '圆弧',
@@ -57,7 +61,7 @@ Page({
     measureMode: false, measureKind: 'edge',
     gridOn: true,
     unit: 'mm',
-    theme: theme.getTheme(),
+    theme: 'light',
     showGuide: false,
     edgeInfo: null, faceInfo: null, distanceInfo: null, lineInfo: null,
     hasPanel: false,
@@ -89,21 +93,33 @@ Page({
     const SOURCE_ZH = { chat: '聊天文件', local: '本地选择', history: '历史记录', sample: '示例模型' };
     const fmt = this.params.format;
     const modelKind = fmt === 'dxf' ? 'dxf' : ((fmt === 'stl' || fmt === 'gltf' || fmt === 'glb') ? 'mesh' : 'occt');
+    this.sysTheme = getSystemTheme();
     this.setData({
       fileName: this.params.name,
       fileFormat: (fmt || '').toUpperCase(),
       fileSizeText: fmtSize(this.params.size),
       sourceText: SOURCE_ZH[this.params.source] || '',
-      theme: theme.getTheme(),
+      theme: this.sysTheme,
       showGuide: !guide.hasSeen(),
       modelKind,
       measureKind: modelKind === 'mesh' ? 'distance' : 'edge',
     });
+    // 跟随系统亮暗色切换（3D 场景需要同步清屏色/材质/网格）
+    this._onThemeChange = (res) => {
+      const t = res && res.theme === 'dark' ? 'dark' : 'light';
+      this.sysTheme = t;
+      this.setData({ theme: t });
+      if (this.viewer) this.viewer.setTheme(t);
+    };
+    try { wx.onThemeChange(this._onThemeChange); } catch (e) {}
     try { wx.showShareMenu({ menus: ['shareAppMessage'] }); } catch (e) {}
   },
 
   onReady() { this.initCanvas(); },
-  onUnload() { this.cleanup(); },
+  onUnload() {
+    try { if (this._onThemeChange) wx.offThemeChange(this._onThemeChange); } catch (e) {}
+    this.cleanup();
+  },
   onShareAppMessage() {
     let title = '数模快读 · ' + (this.data.fileName || '3D 模型');
     if (this.data.edgeInfo) title += ' | 边长 ' + this.data.edgeInfo.lengthText;
@@ -121,7 +137,7 @@ Page({
         this.rect = { left: r.left, top: r.top, width: r.width, height: r.height };
         this.canvas = r.node;
         this.viewer = createViewer(r.node, { width: r.width, height: r.height });
-        this.viewer.setTheme(this.data.theme);
+        this.viewer.setTheme(this.sysTheme || getSystemTheme());
         this.setData({ canvasW: r.width, canvasH: r.height });
         this.startLoad();
       });
@@ -363,12 +379,6 @@ Page({
 
   toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },
 
-  toggleTheme() {
-    const t = theme.toggle();
-    this.setData({ theme: t });
-    this.viewer && this.viewer.setTheme(t);
-  },
-
   dismissGuide() { guide.markSeen(); this.setData({ showGuide: false }); },
 
   copyError() {
@@ -475,6 +485,12 @@ Page({
     };
   },
   __probeRender() { return this.viewer ? this.viewer.probeRender() : { err: 'no viewer' }; },
+  // 主题一致性：3D 清屏色应跟随系统主题
+  __themeTest() {
+    const sys = getSystemTheme();
+    const pr = this.viewer ? this.viewer.probeRender() : {};
+    return { systemTheme: sys, corner: pr.corner, mode2d: pr.mode2d };
+  },
   __pickTest(edgeIndex) {
     if (!this.viewer) return { err: 'no viewer' };
     const pos = this.viewer.edgeMidScreen(edgeIndex);

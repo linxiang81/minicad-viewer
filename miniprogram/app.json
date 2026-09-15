@@ -28,12 +28,14 @@
     }
   },
   "workers": "workers",
+  "darkmode": true,
+  "themeLocation": "theme.json",
   "window": {
-    "backgroundTextStyle": "dark",
-    "navigationBarBackgroundColor": "#0f172a",
+    "backgroundTextStyle": "@bgTextStyle",
+    "navigationBarBackgroundColor": "@navBg",
     "navigationBarTitleText": "数模快读",
-    "navigationBarTextStyle": "white",
-    "backgroundColor": "#0b1220"
+    "navigationBarTextStyle": "@navFg",
+    "backgroundColor": "@winBg"
   },
   "style": "v2",
   "sitemapLocation": "sitemap.json",
