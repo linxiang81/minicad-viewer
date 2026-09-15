@@ -3,6 +3,8 @@
 //   { metadata, mesh:{positions,normals,indices}, edges, edgePoints, edgeGroups, bbox, measures }
 const { readFileBuffer, readFileText } = require('./file-intake');
 const { parseSTL } = require('./stl-parser');
+const { parseDXF } = require('./dxf-parser');
+const { parseGLTF } = require('./gltf-parser');
 const { translate } = require('./errors');
 
 function emptyEdges() { return []; }
@@ -56,6 +58,34 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
         surfaceArea: null,
       },
     };
+  }
+
+  // DXF 2D：主线程解析（纯 JS）
+  if (format === 'dxf') {
+    try {
+      const buf = await readFileBuffer(savedPath);
+      const d = parseDXF(buf);
+      d.metadata = { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: 'DXF', layers: d.layers };
+      return d;
+    } catch (e) {
+      const t = translate(e);
+      const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
+      throw err;
+    }
+  }
+
+  // glTF/GLB：主线程解析（仅几何）
+  if (format === 'gltf' || format === 'glb') {
+    try {
+      const buf = await readFileBuffer(savedPath);
+      const gl = parseGLTF(buf, name);
+      gl.metadata = { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: format === 'glb' ? 'GLB' : 'glTF' };
+      return gl;
+    } catch (e) {
+      const t = translate(e);
+      const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
+      throw err;
+    }
   }
 
   // STEP/BREP：读成字符串直接传给 Worker（与 POC 一致，不依赖跨线程 ArrayBuffer transfer）

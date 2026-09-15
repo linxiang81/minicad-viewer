@@ -23,6 +23,10 @@ function decodeRaw(e) {
 // 把内部异常归约为 {zh, raw} 供 UI 展示 zh、日志记 raw
 function translate(e) {
   const raw = decodeRaw(e);
+  // 解析器错误码精确匹配
+  for (const code in CODES) {
+    if (raw.indexOf(code) >= 0) return { zh: CODES[code], raw };
+  }
   for (const p of PHRASES) {
     if (p.re.test(raw)) return { zh: p.zh, raw };
   }
@@ -34,13 +38,25 @@ function translate(e) {
 // 文件类型不支持的友好引导（F1.6）
 function unsupportedFormat(name) {
   const lower = (name || '').toLowerCase();
-  const m = lower.match(/\.(dwg|dxf|iges|igs|obj|f3d|sldprt|ipt|x_t|x_b|step|stp|stl|brep)$/);
+  const m = lower.match(/\.(dwg|dxf|iges|igs|obj|f3d|sldprt|ipt|x_t|x_b|step|stp|stl|brep|gltf|glb)$/);
   const ext = m ? m[1] : '';
   if (ext === 'dwg') return 'DWG 为 AutoCAD 二进制格式，暂不支持。建议导出为 DXF/STEP 后查看。';
   if (ext === 'iges' || ext === 'igs') return 'IGES 暂不支持，建议导出为 STEP。';
-  if (ext === 'obj') return 'OBJ 暂不支持，建议导出为 STL/STEP。';
-  if (ext === 'dxf') return 'DXF 2D 查看器将在后续版本支持。';
-  return '该格式暂不支持，建议导出为 STEP/STL/BREP 后查看。';
+  if (ext === 'obj') return 'OBJ 暂不支持，建议导出为 STL/glTF/STEP。';
+  if (ext === 'dxf') return 'DXF 解析失败：暂不支持二进制 DXF，请另存为 ASCII DXF（R12 及以上）。';
+  if (ext === 'gltf' || ext === 'glb') return 'glTF 解析失败：仅支持自包含文件（.glb 或内嵌数据的 .gltf），不支持引用外部 .bin/贴图。';
+  return '该格式暂不支持，建议导出为 STEP/STL/BREP/DXF/glTF 后查看。';
 }
+
+// 解析器内部错误码 → 中文
+const CODES = {
+  DXF_BINARY_UNSUPPORTED: '暂不支持二进制 DXF，请另存为 ASCII DXF 后重试',
+  DXF_NO_GEOMETRY: 'DXF 中没有可显示的几何实体（LINE/CIRCLE/ARC/POLYLINE 等）',
+  GLTF_BAD_MAGIC: '不是有效的 GLB 文件',
+  GLTF_BAD_JSON: 'glTF 文件损坏或不是有效的 glTF 2.0',
+  GLTF_NO_JSON: 'GLB 中缺少 JSON 段',
+  GLTF_NO_GEOMETRY: 'glTF 中没有可显示的网格几何',
+  GLTF_EXTERNAL_UNSUPPORTED: '该 glTF 引用了外部 .bin/贴图文件，请改用自包含的 .glb 或内嵌数据的 .gltf',
+};
 
 module.exports = { translate, decodeRaw, unsupportedFormat };

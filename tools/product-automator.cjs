@@ -14,17 +14,22 @@ const PROJECT = path.resolve(ROOT, 'miniprogram');
 const LOGS = path.resolve(ROOT, 'logs');
 const AUTO_PORT = Number(process.env.AUTO_PORT || 9421);
 const WS = `ws://127.0.0.1:${AUTO_PORT}`;
-const SAMPLES = ['box.step', 'box.brep', 'compound.step', 'box.stl'];
+const ONLY = (() => { const i = process.argv.indexOf('--sample'); return i >= 0 ? process.argv[i + 1] : null; })();
+const SAMPLES = (ONLY ? [ONLY] : ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf', 'box.gltf', 'box.glb']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// golden 期望（mvp/miniprogram/assets/golden.json）
+// golden 期望（mvp/miniprogram/assets/golden.json + 阶段5 新增格式）
 const GOLDEN = {
   'box.step': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 480, bbox: [0, 0, 0, 10, 20, 30] },
   'box.brep': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 480, bbox: [0, 0, 0, 10, 20, 30] },
   'compound.step': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 960, bbox: [0, 0, 0, 30, 20, 30] },
   'compound.brep': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 960, bbox: [0, 0, 0, 30, 20, 30] },
-  // STL 不走 OCCT：无边/无体积，仅验证网格与渲染
+  // STL / glTF：仅网格，无边/无体积
   'box.stl': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
+  'box.gltf': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
+  'box.glb': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
+  // DXF 2D：4 个图元（LINE/CIRCLE/ARC/LWPOLYLINE）
+  'plan.dxf': { triangleCount: 0, edgeCount: 4, volume: null, area: null, length: null, bbox: [-40, -40, 0, 100, 80, 0] },
 };
 
 (async () => {
@@ -93,23 +98,24 @@ const GOLDEN = {
             rec.measures = { volume: ms.measures.volume, area: ms.measures.area, length: ms.measures.length, triangleCount: ms.measures.triangleCount, positionCount: ms.measures.positionCount };
             rec.bbox = ms.bbox;
             rec.metadata = ms.metadata;
+            const relErr = (a, b) => Math.abs(a - b) / Math.max(Math.abs(a), Math.abs(b), 1e-12);
+            const bboxErr = Math.max(
+              relErr(ms.bbox.min[0], g.bbox[0]), relErr(ms.bbox.min[1], g.bbox[1]), relErr(ms.bbox.min[2], g.bbox[2]),
+              relErr(ms.bbox.max[0], g.bbox[3]), relErr(ms.bbox.max[1], g.bbox[4]), relErr(ms.bbox.max[2], g.bbox[5]));
+            let maxErr = bboxErr;
             if (g.volume != null) {
-              const relErr = (a, b) => Math.abs(a - b) / Math.max(Math.abs(a), Math.abs(b), 1e-12);
               const errs = {
                 volumeErr: relErr(ms.measures.volume, g.volume),
                 areaErr: relErr(ms.measures.area, g.area),
                 lengthErr: relErr(ms.measures.length, g.length),
               };
-              const bboxErr = Math.max(
-                relErr(ms.bbox.min[0], g.bbox[0]), relErr(ms.bbox.min[1], g.bbox[1]), relErr(ms.bbox.min[2], g.bbox[2]),
-                relErr(ms.bbox.max[0], g.bbox[3]), relErr(ms.bbox.max[1], g.bbox[4]), relErr(ms.bbox.max[2], g.bbox[5]));
               rec.numericErrs = Object.assign({}, errs, { bboxErr });
-              const maxErr = Math.max(errs.volumeErr, errs.areaErr, errs.lengthErr, bboxErr);
+              maxErr = Math.max(bboxErr, errs.volumeErr, errs.areaErr, errs.lengthErr);
               rec.exactPass = maxErr < 1e-9;
-              console.log(`  volume=${ms.measures.volume} area=${ms.measures.area} length=${ms.measures.length} maxErr=${maxErr.toExponential(2)} => ${rec.exactPass ? 'EXACT PASS' : 'EXACT FAIL'}`);
+              console.log(`  volume=${ms.measures.volume} area=${ms.measures.area} length=${ms.measures.length} bboxErr=${bboxErr.toExponential(1)} maxErr=${maxErr.toExponential(2)} => ${rec.exactPass ? 'EXACT PASS' : 'EXACT FAIL'}`);
             } else {
-              rec.exactPass = true;
-              console.log(`  STL 路径（无边/无体积）：tri=${ms.measures.triangleCount} bboxMin=[${ms.bbox.min}]`);
+              rec.exactPass = maxErr < 1e-9;
+              console.log(`  非实体路径：tri=${ms.measures.triangleCount} edge=${ms.measures.edgeCount} bboxErr=${bboxErr.toExponential(1)} => ${rec.exactPass ? 'BBOX PASS' : 'BBOX FAIL'}`);
             }
           }
         } catch (e) { rec.measuresErr = e.message; }
@@ -142,12 +148,12 @@ const GOLDEN = {
           rec.facePickPass = expectFace ? !!(facePick && facePick.faceIndex >= 0 && facePick.area > 0) : !!(facePick && (facePick.miss || facePick.faceIndex < 0));
           console.log(`  facePick: ${JSON.stringify(facePick)} => ${rec.facePickPass ? 'FACE PASS' : 'FACE FAIL'}`);
         } catch (e) { rec.facePickErr = e.message; }
-        // 两点测距（走真实 tapDistance 路径）
+        // 两点测距（走真实 tapDistance 路径）：有三角面的模型（含 STL/glTF）应可测距
         try {
           const dtest = await p.callMethod('__distanceTapTest');
           rec.distance = dtest && dtest.raw ? { d: dtest.raw.d, a: dtest.raw.a, b: dtest.raw.b } : dtest;
-          const expect = g.volume != null;
-          const ok = expect ? !!(dtest && dtest.raw && dtest.raw.d > 0 && isFinite(dtest.raw.d)) : true;
+          const canRaycast = g.triangleCount > 0;
+          const ok = canRaycast ? !!(dtest && dtest.raw && dtest.raw.d > 0 && isFinite(dtest.raw.d)) : true;
           rec.distancePass = ok;
           console.log(`  distance: ${JSON.stringify(rec.distance)} => ${ok ? 'DIST PASS' : 'DIST FAIL'}`);
         } catch (e) { rec.distanceErr = e.message; }

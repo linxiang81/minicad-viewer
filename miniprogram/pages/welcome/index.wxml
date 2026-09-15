@@ -35,6 +35,9 @@
       <view class="sample card" data-key="box.brep" bindtap="onLoadSample">方盒 BREP</view>
       <view class="sample card" data-key="compound.step" bindtap="onLoadSample">复合体 STEP</view>
       <view class="sample card" data-key="box.stl" bindtap="onLoadSample">方盒 STL</view>
+      <view class="sample card" data-key="plan.dxf" bindtap="onLoadSample">图纸 DXF</view>
+      <view class="sample card" data-key="box.gltf" bindtap="onLoadSample">方盒 glTF</view>
+      <view class="sample card" data-key="box.glb" bindtap="onLoadSample">方盒 GLB</view>
     </view>
   </view>
 </view>

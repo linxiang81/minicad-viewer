@@ -59,9 +59,10 @@ Page({
     unit: 'mm',
     theme: theme.getTheme(),
     showGuide: false,
-    edgeInfo: null, faceInfo: null, distanceInfo: null,
+    edgeInfo: null, faceInfo: null, distanceInfo: null, lineInfo: null,
     hasPanel: false,
     showInfo: false, modelInfo: null,
+    modelKind: 'occt',
     canvasW: 0, canvasH: 0,
   },
 
@@ -86,13 +87,17 @@ Page({
       this.params.source = 'chat';
     }
     const SOURCE_ZH = { chat: '聊天文件', local: '本地选择', history: '历史记录', sample: '示例模型' };
+    const fmt = this.params.format;
+    const modelKind = fmt === 'dxf' ? 'dxf' : ((fmt === 'stl' || fmt === 'gltf' || fmt === 'glb') ? 'mesh' : 'occt');
     this.setData({
       fileName: this.params.name,
-      fileFormat: (this.params.format || '').toUpperCase(),
+      fileFormat: (fmt || '').toUpperCase(),
       fileSizeText: fmtSize(this.params.size),
       sourceText: SOURCE_ZH[this.params.source] || '',
       theme: theme.getTheme(),
       showGuide: !guide.hasSeen(),
+      modelKind,
+      measureKind: modelKind === 'mesh' ? 'distance' : 'edge',
     });
     try { wx.showShareMenu({ menus: ['shareAppMessage'] }); } catch (e) {}
   },
@@ -152,7 +157,8 @@ Page({
         bridge: this.bridge,
       });
       this.setProgress('构建 3D 模型…', 99);
-      this.viewer.setModel(this.parsed);
+      if (this.data.modelKind === 'dxf') this.viewer.setDXF(this.parsed);
+      else this.viewer.setModel(this.parsed);
       const ms = this.parsed.measures || {};
       this.buildModelInfo(ms, this.parsed.bbox);
       this.setData({
@@ -181,18 +187,7 @@ Page({
     const u = this.data.unit;
     const size = bbox ? [bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]] : null;
     this.raw.model = { ms, bbox };
-    this.setData({
-      modelInfo: {
-        volumeText: fmtVol(ms.volume, u),
-        areaText: fmtArea(ms.area, u),
-        edgeLenText: fmtLen(ms.length, u),
-        bboxSizeText: size ? `${fmtLen(size[0], u)} × ${fmtLen(size[1], u)} × ${fmtLen(size[2], u)}` : '—',
-        shapeType: ms.shapeType || '—',
-        tri: ms.triangleCount || 0,
-        edges: ms.edgeCount || 0,
-        faces: this.parsed.faces ? this.parsed.faces.length : 0,
-      },
-    });
+    this.setData({ modelInfo: this.buildModelInfoTexts(ms, bbox, u) });
   },
 
   stageText(s) {
@@ -254,11 +249,31 @@ Page({
   },
 
   handleTap(x, y) {
-    if (!this.viewer || !this.data.ready || !this.data.measureMode) return;
+    if (!this.viewer || !this.data.ready) return;
+    if (this.data.modelKind === 'dxf') return this.tapLine(x, y);
+    if (!this.data.measureMode) return;
     const kind = this.data.measureKind;
-    if (kind === 'edge') return this.tapEdge(x, y);
-    if (kind === 'face') return this.tapFace(x, y);
+    if (kind === 'edge' && this.data.modelKind === 'occt') return this.tapEdge(x, y);
+    if (kind === 'face' && this.data.modelKind === 'occt') return this.tapFace(x, y);
     if (kind === 'distance') return this.tapDistance(x, y);
+  },
+
+  // DXF：点击图元显示类型/图层/长度
+  tapLine(x, y) {
+    const idx = this.viewer.pickEdge(x, y);
+    if (idx < 0) { this.clearPanel(); return; }
+    const ent = this.parsed.entities[idx];
+    if (!ent) { this.clearPanel(); return; }
+    this.raw.line = ent;
+    this.setData({
+      lineInfo: {
+        type: ent.type,
+        layer: ent.layer || '0',
+        lengthText: fmtLen(ent.length, this.data.unit),
+        closedText: ent.closed ? '是' : '否',
+      },
+      hasPanel: true,
+    });
   },
 
   tapEdge(x, y) {
@@ -313,7 +328,7 @@ Page({
   },
 
   clearPanel() {
-    this.setData({ edgeInfo: null, faceInfo: null, distanceInfo: null, hasPanel: false });
+    this.setData({ edgeInfo: null, faceInfo: null, distanceInfo: null, lineInfo: null, hasPanel: false });
   },
 
   // ── 工具栏 ──
@@ -388,6 +403,14 @@ Page({
         bText: fmtVec3(this.raw.distance.b, u),
       };
     }
+    if (this.raw.line) {
+      d.lineInfo = {
+        type: this.data.lineInfo.type,
+        layer: this.data.lineInfo.layer,
+        lengthText: fmtLen(this.raw.line.length, u),
+        closedText: this.data.lineInfo.closedText,
+      };
+    }
     if (this.raw.model && this.data.modelInfo) {
       const mi = this.buildModelInfoTexts(this.raw.model.ms, this.raw.model.bbox, u);
       d.modelInfo = mi;
@@ -401,10 +424,13 @@ Page({
       areaText: fmtArea(ms.area, u),
       edgeLenText: fmtLen(ms.length, u),
       bboxSizeText: size ? `${fmtLen(size[0], u)} × ${fmtLen(size[1], u)} × ${fmtLen(size[2], u)}` : '—',
-      shapeType: ms.shapeType || '—',
+      shapeType: ms.shapeType || (this.data.modelKind === 'dxf' ? 'DXF 2D 图纸' : (this.data.modelKind === 'mesh' ? '网格模型' : '—')),
       tri: ms.triangleCount || 0,
       edges: ms.edgeCount || 0,
       faces: this.parsed && this.parsed.faces ? this.parsed.faces.length : 0,
+      isSolid: ms.volume != null || ms.area != null,
+      entities: (this.parsed && this.parsed.entities) ? this.parsed.entities.length : 0,
+      layers: (this.parsed && this.parsed.layers) ? this.parsed.layers.length : 0,
     };
   },
 
@@ -415,11 +441,12 @@ Page({
   },
 
   copyResult() {
-    const d = this.raw.distance, e = this.raw.edge, f = this.raw.face;
+    const d = this.raw.distance, e = this.raw.edge, f = this.raw.face, l = this.raw.line;
     let text = '';
     if (e) text = `边类型: ${this.data.edgeInfo.type}\n长度: ${this.data.edgeInfo.lengthText}\n端点1: ${this.data.edgeInfo.v0Text}\n端点2: ${this.data.edgeInfo.v1Text}`;
     else if (f) text = `面类型: ${this.data.faceInfo.typeText}\n面积: ${this.data.faceInfo.areaText}`;
     else if (d) text = `两点距离: ${this.data.distanceInfo.distText}\n点1: ${this.data.distanceInfo.aText}\n点2: ${this.data.distanceInfo.bText}`;
+    else if (l) text = `图元: ${this.data.lineInfo.type}\n图层: ${this.data.lineInfo.layer}\n长度: ${this.data.lineInfo.lengthText}`;
     if (!text) return;
     wx.setClipboardData({ data: text });
   },

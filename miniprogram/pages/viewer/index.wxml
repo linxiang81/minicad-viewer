@@ -38,19 +38,26 @@
       <view class="mclose" data-which="showInfo" bindtap="toggleSide">×</view>
     </view>
     <view class="mrow"><text class="mlab">类型</text><text class="mval">{{modelInfo.shapeType}}</text></view>
-    <view class="mrow"><text class="mlab">体积</text><text class="mval mono">{{modelInfo.volumeText}}</text></view>
-    <view class="mrow"><text class="mlab">表面积</text><text class="mval mono">{{modelInfo.areaText}}</text></view>
+    <view wx:if="{{modelInfo.isSolid}}" class="mrow"><text class="mlab">体积</text><text class="mval mono">{{modelInfo.volumeText}}</text></view>
+    <view wx:if="{{modelInfo.isSolid}}" class="mrow"><text class="mlab">表面积</text><text class="mval mono">{{modelInfo.areaText}}</text></view>
     <view class="mrow"><text class="mlab">总边长</text><text class="mval mono">{{modelInfo.edgeLenText}}</text></view>
     <view class="mrow"><text class="mlab">外形尺寸</text><text class="mval mono">{{modelInfo.bboxSizeText}}</text></view>
-    <view class="mrow"><text class="mlab">三角面/边/面</text><text class="mval mono">{{modelInfo.tri}} / {{modelInfo.edges}} / {{modelInfo.faces}}</text></view>
+    <view wx:if="{{modelKind==='dxf'}}" class="mrow"><text class="mlab">图元/图层</text><text class="mval mono">{{modelInfo.entities}} / {{modelInfo.layers}}</text></view>
+    <view wx:else class="mrow"><text class="mlab">三角面/边/面</text><text class="mval mono">{{modelInfo.tri}} / {{modelInfo.edges}} / {{modelInfo.faces}}</text></view>
   </view>
 
   <!-- 测量面板 -->
   <view wx:if="{{hasPanel}}" class="mpanel">
     <view class="row-between mph">
-      <text class="mtitle">{{edgeInfo ? '边测量' : (faceInfo ? '面测量' : '两点距离')}}</text>
+      <text class="mtitle">{{edgeInfo ? '边测量' : (faceInfo ? '面测量' : (lineInfo ? '图元信息' : '两点距离'))}}</text>
       <view class="mclose" bindtap="clearSelection">×</view>
     </view>
+    <block wx:if="{{lineInfo}}">
+      <view class="mrow"><text class="mlab">类型</text><text class="mval">{{lineInfo.type}}</text></view>
+      <view class="mrow"><text class="mlab">图层</text><text class="mval">{{lineInfo.layer}}</text></view>
+      <view class="mrow"><text class="mlab">长度</text><text class="mval mono">{{lineInfo.lengthText}}</text></view>
+      <view class="mrow"><text class="mlab">闭合</text><text class="mval">{{lineInfo.closedText}}</text></view>
+    </block>
     <block wx:if="{{edgeInfo}}">
       <view class="mrow"><text class="mlab">类型</text><text class="mval">{{edgeInfo.type}}</text></view>
       <view class="mrow"><text class="mlab">长度</text><text class="mval mono">{{edgeInfo.lengthText}}</text></view>
@@ -92,16 +99,17 @@
       <view class="tbtn" data-view="fit" bindtap="setView">适配</view>
     </block>
     <block wx:elif="{{showMeasureMenu}}">
-      <view class="tbtn {{measureMode && measureKind==='edge'?'on':''}}" data-kind="edge" bindtap="chooseMeasureKind">选边</view>
-      <view class="tbtn {{measureMode && measureKind==='face'?'on':''}}" data-kind="face" bindtap="chooseMeasureKind">选面</view>
+      <view wx:if="{{modelKind==='occt'}}" class="tbtn {{measureMode && measureKind==='edge'?'on':''}}" data-kind="edge" bindtap="chooseMeasureKind">选边</view>
+      <view wx:if="{{modelKind==='occt'}}" class="tbtn {{measureMode && measureKind==='face'?'on':''}}" data-kind="face" bindtap="chooseMeasureKind">选面</view>
       <view class="tbtn {{measureMode && measureKind==='distance'?'on':''}}" data-kind="distance" bindtap="chooseMeasureKind">测距</view>
       <view class="tbtn {{!measureMode?'on':''}}" data-kind="off" bindtap="chooseMeasureKind">关闭</view>
     </block>
     <block wx:else>
-      <view class="tbtn {{showModes?'on':''}}" data-which="showModes" bindtap="toggleSide">模式</view>
-      <view class="tbtn {{showViews?'on':''}}" data-which="showViews" bindtap="toggleSide">视图</view>
-      <view class="tbtn {{measureMode?'on':''}}" data-which="showMeasureMenu" bindtap="toggleSide">测量</view>
-      <view class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{showModes?'on':''}}" data-which="showModes" bindtap="toggleSide">模式</view>
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{showViews?'on':''}}" data-which="showViews" bindtap="toggleSide">视图</view>
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{measureMode?'on':''}}" data-which="showMeasureMenu" bindtap="toggleSide">测量</view>
+      <view class="tbtn" data-view="fit" bindtap="setView">适配</view>
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
       <view class="tbtn" bindtap="cycleUnit">{{unit}}</view>
       <view class="tbtn {{showInfo?'on':''}}" data-which="showInfo" bindtap="toggleSide">信息</view>
       <view class="tbtn" bindtap="toggleTheme">{{theme==='light'?'☾':'☀'}}</view>

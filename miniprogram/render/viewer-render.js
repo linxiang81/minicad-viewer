@@ -25,6 +25,33 @@ function createViewer(canvas, opts) {
   const ROT_SPEED = 0.006;
   const PAN_SPEED = 0.0026;
 
+  // 2D（DXF）视图：正交相机 + 平移/缩放
+  const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -1e6, 1e6);
+  let is2D = false;
+  const view2d = { cx: 0, cy: 0, halfH: 100 };
+  function activeCamera() { return is2D ? ortho : camera; }
+  function updateOrtho() {
+    const aspect = cssW / cssH;
+    const h = Math.max(1e-6, view2d.halfH);
+    ortho.left = -h * aspect; ortho.right = h * aspect;
+    ortho.top = h; ortho.bottom = -h;
+    ortho.position.set(view2d.cx, view2d.cy, 1e5);
+    ortho.up.set(0, 1, 0);
+    ortho.lookAt(view2d.cx, view2d.cy, 0);
+    ortho.updateProjectionMatrix();
+    dirty = true;
+  }
+  function fit2D() {
+    const bbox = lastModel && lastModel.bbox;
+    if (!bbox) return;
+    const dx = (bbox.max[0] - bbox.min[0]) || 1, dy = (bbox.max[1] - bbox.min[1]) || 1;
+    const aspect = cssW / cssH;
+    view2d.cx = (bbox.min[0] + bbox.max[0]) / 2;
+    view2d.cy = (bbox.min[1] + bbox.max[1]) / 2;
+    view2d.halfH = Math.max((dy / 2) * 1.15, ((dx / 2) * 1.15) / Math.max(0.0001, aspect)) || 1;
+    updateOrtho();
+  }
+
   const lights = [];
   const amb = new THREE.AmbientLight(0xffffff, 0.62); scene.add(amb); lights.push(amb);
   const dir1 = new THREE.DirectionalLight(0xffffff, 0.8); dir1.position.set(1, 1.2, 0.8); scene.add(dir1); lights.push(dir1);
@@ -38,6 +65,7 @@ function createViewer(canvas, opts) {
 
   // 边几何（用于屏幕空间拾取）
   let segP0 = null, segP1 = null, segEdgeId = null;
+  let entRange = null; // 每实体 [startSeg, segCount]（3D=边，2D=DXF 实体）
   let edgeMeta = [];
   let edgePointsArr = null;
   let edgeGroupsArr = null;
@@ -65,6 +93,16 @@ function createViewer(canvas, opts) {
     dirty = true;
   }
 
+  // 法线是否可用（全零视为缺失 → 需重算）
+  function normalsUsable(n) {
+    if (!n || !n.length) return false;
+    const step = Math.max(3, Math.floor(n.length / 300));
+    for (let i = 0; i < n.length; i += step) {
+      if (n[i] !== 0) return true;
+    }
+    return false;
+  }
+
   function buildSolid(mesh) {
     lastMeshStats = {
       posType: Object.prototype.toString.call(mesh.positions),
@@ -77,12 +115,17 @@ function createViewer(canvas, opts) {
     };
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
-    if (mesh.normals && mesh.normals.length === mesh.positions.length) {
+    // 必须先设索引，computeVertexNormals 才能基于正确拓扑计算
+    if (mesh.indices && mesh.indices.length) g.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
+    const useNormals = mesh.normals && mesh.normals.length === mesh.positions.length && normalsUsable(mesh.normals);
+    if (useNormals) {
       g.setAttribute('normal', new THREE.BufferAttribute(mesh.normals, 3));
     } else {
+      // 缺失/全零法线（如未导出 NORMAL 的 glTF）→ 依据几何重算，避免渲染成纯黑
       g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(mesh.positions.length), 3));
       g.computeVertexNormals();
     }
+    lastMeshStats.normalsUsed = useNormals ? 'provided' : 'computed';
     if (mesh.indices && mesh.indices.length) g.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
     const m = new THREE.MeshPhongMaterial({ color: 0x9fb3c8, shininess: 36, side: THREE.DoubleSide, specular: 0x223344 });
     const obj = new THREE.Mesh(g, m);
@@ -108,10 +151,12 @@ function createViewer(canvas, opts) {
     segP1 = new Float32Array(totalSeg * 3);
     segEdgeId = new Int32Array(totalSeg);
     let si = 0;
+    entRange = new Int32Array(Math.max(1, segCount) * 2);
     for (let e = 0; e < segCount; e++) {
       const start = edgeGroups[e * 3];
       const count = edgeGroups[e * 3 + 1];
       const id = meta[e] ? meta[e].index : e;
+      const eStart = si;
       for (let j = 0; j < count - 1; j++) {
         const a = (start + j) * 3;
         const b = (start + j + 1) * 3;
@@ -123,6 +168,8 @@ function createViewer(canvas, opts) {
         segEdgeId[si] = id;
         si++;
       }
+      entRange[e * 2] = eStart;
+      entRange[e * 2 + 1] = si - eStart;
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -147,18 +194,14 @@ function createViewer(canvas, opts) {
   function setHighlightEdge(edgeIndex) {
     selectedEdge = edgeIndex;
     if (!highlightLines) return;
-    if (edgeIndex < 0 || !edgePointsArr || !edgeGroupsArr) { highlightLines.visible = false; dirty = true; return; }
-    const start = edgeGroupsArr[edgeIndex * 3];
-    const count = edgeGroupsArr[edgeIndex * 3 + 1];
-    const npts = count;
-    const pos = new Float32Array(Math.max(0, npts - 1) * 6);
-    let si = 0;
-    for (let j = 0; j < count - 1; j++) {
-      const a = (start + j) * 3;
-      const b = (start + j + 1) * 3;
-      pos[si * 6 + 0] = edgePointsArr[a]; pos[si * 6 + 1] = edgePointsArr[a + 1]; pos[si * 6 + 2] = edgePointsArr[a + 2];
-      pos[si * 6 + 3] = edgePointsArr[b]; pos[si * 6 + 4] = edgePointsArr[b + 1]; pos[si * 6 + 5] = edgePointsArr[b + 2];
-      si++;
+    if (edgeIndex < 0 || !entRange || !segP0 || edgeIndex * 2 + 1 >= entRange.length) { highlightLines.visible = false; dirty = true; return; }
+    const start = entRange[edgeIndex * 2];
+    const count = entRange[edgeIndex * 2 + 1];
+    const pos = new Float32Array(Math.max(0, count) * 6);
+    for (let j = 0; j < count; j++) {
+      const s = start + j;
+      pos[j * 6 + 0] = segP0[s * 3]; pos[j * 6 + 1] = segP0[s * 3 + 1]; pos[j * 6 + 2] = segP0[s * 3 + 2];
+      pos[j * 6 + 3] = segP1[s * 3]; pos[j * 6 + 4] = segP1[s * 3 + 1]; pos[j * 6 + 5] = segP1[s * 3 + 2];
     }
     highlightLines.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     highlightLines.geometry.computeBoundingSphere();
@@ -168,6 +211,7 @@ function createViewer(canvas, opts) {
 
   function setModel(parsed) {
     lastModel = parsed;
+    is2D = false;
     faces = parsed.faces || [];
     // 清旧
     if (solidMesh) { meshGroup.remove(solidMesh); solidMesh.geometry.dispose(); solidMesh.material.dispose(); solidMesh = null; }
@@ -187,7 +231,63 @@ function createViewer(canvas, opts) {
     dirty = true;
   }
 
+  // 2D（DXF）：线段集合 + 正交视图
+  function clear3D() {
+    if (solidMesh) { meshGroup.remove(solidMesh); solidMesh.geometry.dispose(); solidMesh.material.dispose(); solidMesh = null; }
+    if (edgeLines) { meshGroup.remove(edgeLines); edgeLines.geometry.dispose(); edgeLines.material.dispose(); edgeLines = null; }
+    if (faceOverlay) { meshGroup.remove(faceOverlay); faceOverlay.geometry.dispose(); faceOverlay.material.dispose(); faceOverlay = null; }
+  }
+
+  function setDXF(parsed) {
+    lastModel = parsed;
+    is2D = true;
+    faces = [];
+    clear3D();
+    if (!highlightLines) highlightLines = buildHighlight();
+    selectedEdge = -1; selectedFace = -1;
+    clearMeasure();
+    setHighlightEdge(-1);
+
+    const segs = parsed.segments || new Float32Array(0);
+    const segCount = Math.floor(segs.length / 6);
+    segP0 = new Float32Array(segCount * 3);
+    segP1 = new Float32Array(segCount * 3);
+    segEdgeId = new Int32Array(segCount);
+    const pos = new Float32Array(segCount * 6);
+    const eid = new Float32Array(segCount * 2);
+    for (let i = 0; i < segCount; i++) {
+      const a = i * 6;
+      pos[a] = segs[a]; pos[a + 1] = segs[a + 1]; pos[a + 2] = segs[a + 2];
+      pos[a + 3] = segs[a + 3]; pos[a + 4] = segs[a + 4]; pos[a + 5] = segs[a + 5];
+      segP0[i * 3] = segs[a]; segP0[i * 3 + 1] = segs[a + 1]; segP0[i * 3 + 2] = segs[a + 2];
+      segP1[i * 3] = segs[a + 3]; segP1[i * 3 + 1] = segs[a + 4]; segP1[i * 3 + 2] = segs[a + 5];
+      const id = parsed.segEntity ? parsed.segEntity[i] : 0;
+      segEdgeId[i] = id; eid[i * 2] = id; eid[i * 2 + 1] = id;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('edgeId', new THREE.BufferAttribute(eid, 1));
+    const mat = new THREE.LineBasicMaterial({ color: THEMES[theme].edge, transparent: true, opacity: 0.95 });
+    edgeLines = new THREE.LineSegments(g, mat);
+    meshGroup.add(edgeLines);
+
+    // 每实体段范围（解析器按实体顺序输出段，故为连续区间）
+    const entCount = (parsed.entities && parsed.entities.length) || 0;
+    entRange = new Int32Array(Math.max(1, entCount) * 2);
+    let si = 0;
+    for (let e = 0; e < entCount; e++) {
+      const start = si;
+      while (si < segCount && segEdgeId[si] === e) si++;
+      entRange[e * 2] = start;
+      entRange[e * 2 + 1] = si - start;
+    }
+    edgeMeta = parsed.entities || [];
+    fit2D();
+    dirty = true;
+  }
+
   function fitView(animate) {
+    if (is2D) { fit2D(); return; }
     const bbox = lastModel && lastModel.bbox;
     if (!bbox) { orbit.radius = 100; orbit.target.set(0, 0, 0); applyCamera(); return; }
     const min = bbox.min || [0, 0, 0], max = bbox.max || [0, 0, 0];
@@ -237,6 +337,7 @@ function createViewer(canvas, opts) {
     return { az, el };
   }
   function setView(name) {
+    if (is2D) { fit2D(); return; }
     let s;
     switch (name) {
       case 'top': s = dirToSpherical(0, 1, 0); break;
@@ -251,6 +352,7 @@ function createViewer(canvas, opts) {
   }
 
   function setGrid(on) {
+    if (is2D) return; // 2D 视图不使用 3D 网格
     gridOn = !!on;
     if (on) {
       if (grid) { grid.visible = true; dirty = true; return; }
@@ -273,7 +375,7 @@ function createViewer(canvas, opts) {
   // ── 屏幕空间选边 ──
   const _v = new THREE.Vector3();
   function projectToScreen(x, y, z) {
-    _v.set(x, y, z).project(camera);
+    _v.set(x, y, z).project(activeCamera());
     return [(_v.x * 0.5 + 0.5) * cssW, (0.5 - _v.y * 0.5) * cssH];
   }
   function pointSegDist2(px, py, ax, ay, bx, by) {
@@ -368,8 +470,17 @@ function createViewer(canvas, opts) {
     try { hits = _ray.intersectObject(solidMesh, false); } catch (e) { hits = []; }
     if (!hits.length) return null;
     const hit = hits[0];
-    const f = faceOfTriangle(hit.faceIndex);
-    if (!f) return null;
+    let f = faceOfTriangle(hit.faceIndex);
+    // STL/glTF 无 OCCT 面：合成一个伪面，仅用于两点测距（无面积/面高亮）
+    if (!f) {
+      setHighlightFace(-1);
+      return {
+        faceIndex: -1,
+        point: [hit.point.x, hit.point.y, hit.point.z],
+        distance: hit.distance,
+        face: { index: -1, area: null, surfaceType: 'triangle', triStart: hit.faceIndex * 3, triCount: 3 },
+      };
+    }
     setHighlightFace(f.index);
     return {
       faceIndex: f.index,
@@ -440,12 +551,15 @@ function createViewer(canvas, opts) {
 
   // 边折线中点投影到屏幕（供自动化选边验证 / 未来标注重定位）
   function edgeMidScreen(edgeIndex) {
-    if (!edgePointsArr || !edgeGroupsArr) return null;
-    const start = edgeGroupsArr[edgeIndex * 3];
-    const count = edgeGroupsArr[edgeIndex * 3 + 1];
-    if (!count || count < 2) return null;
-    const mid = start + Math.floor(count / 2);
-    return projectToScreen(edgePointsArr[mid * 3], edgePointsArr[mid * 3 + 1], edgePointsArr[mid * 3 + 2]);
+    if (!entRange || !segP0 || edgeIndex * 2 + 1 >= entRange.length) return null;
+    const start = entRange[edgeIndex * 2];
+    const count = entRange[edgeIndex * 2 + 1];
+    if (!count) return null;
+    const s = start + Math.floor(count / 2);
+    return projectToScreen(
+      (segP0[s * 3] + segP1[s * 3]) / 2,
+      (segP0[s * 3 + 1] + segP1[s * 3 + 1]) / 2,
+      (segP0[s * 3 + 2] + segP1[s * 3 + 2]) / 2);
   }
 
   // ── 触摸控制器 ──
@@ -455,6 +569,24 @@ function createViewer(canvas, opts) {
   }
   function touchMove(touches) {
     if (!lastTouches || !touches.length) return;
+    if (is2D) {
+      const worldPerPx = 2 * view2d.halfH / cssH;
+      if (touches.length === 1 && lastTouches.length === 1) {
+        view2d.cx -= (touches[0].x - lastTouches[0].x) * worldPerPx;
+        view2d.cy += (touches[0].y - lastTouches[0].y) * worldPerPx;
+      } else if (touches.length === 2 && lastTouches.length === 2) {
+        const dold = Math.hypot(lastTouches[0].x - lastTouches[1].x, lastTouches[0].y - lastTouches[1].y);
+        const dnew = Math.hypot(touches[0].x - touches[1].x, touches[0].y - touches[1].y);
+        if (dnew > 0) view2d.halfH = Math.max(1e-4, view2d.halfH * (dold / dnew));
+        const ox = (lastTouches[0].x + lastTouches[1].x) / 2, oy = (lastTouches[0].y + lastTouches[1].y) / 2;
+        const nx = (touches[0].x + touches[1].x) / 2, ny = (touches[0].y + touches[1].y) / 2;
+        view2d.cx -= (nx - ox) * worldPerPx;
+        view2d.cy += (ny - oy) * worldPerPx;
+      }
+      updateOrtho();
+      lastTouches = touches.map((t) => ({ x: t.x, y: t.y }));
+      return;
+    }
     if (touches.length === 1 && lastTouches.length === 1) {
       const dx = touches[0].x - lastTouches[0].x;
       const dy = touches[0].y - lastTouches[0].y;
@@ -500,7 +632,7 @@ function createViewer(canvas, opts) {
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    applyCamera();
+    if (is2D) updateOrtho(); else applyCamera();
   }
 
   function getInfo() {
@@ -517,7 +649,7 @@ function createViewer(canvas, opts) {
   function frame() {
     if (disposed) return;
     if (dirty) {
-      try { renderer.render(scene, camera); }
+      try { renderer.render(scene, activeCamera()); }
       catch (e) { renderErr = renderErr || String((e && e.message) || e); }
       dirty = false;
     }
@@ -537,7 +669,7 @@ function createViewer(canvas, opts) {
     let nonBg = 0;
     const bgv = [11, 18, 32]; // clearColor 0x0b1220
     try {
-      renderer.render(scene, camera);
+      renderer.render(scene, activeCamera());
       const px = new Uint8Array(4);
       for (let i = 0; i < 64; i++) {
         const x = Math.floor(((i % 8) + 0.5) / 8 * w);
@@ -546,10 +678,13 @@ function createViewer(canvas, opts) {
         if (Math.abs(px[0] - bgv[0]) + Math.abs(px[1] - bgv[1]) + Math.abs(px[2] - bgv[2]) > 24) nonBg++;
       }
       info.nonBg = nonBg;
-      // 角落像素（WebGL 缓冲区内的清屏色，未被 DOM 遮罩影响）
+      // 角落与中心像素（诊断用）
       const corner = new Uint8Array(4);
       gl.readPixels(3, h - 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, corner);
-      info.corner = [corner[0], corner[1], corner[2]];
+      info.corner = [corner[0], corner[1], corner[2], corner[3]];
+      const ctr = new Uint8Array(4);
+      gl.readPixels(Math.floor(w / 2), Math.floor(h / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, ctr);
+      info.center = [ctr[0], ctr[1], ctr[2], ctr[3]];
     } catch (e) {
       info.err = String((e && e.message) || e);
     }
@@ -599,15 +734,18 @@ function createViewer(canvas, opts) {
     solidMesh = edgeLines = highlightLines = faceOverlay = grid = measureLine = measureMarkers = null;
     segP0 = segP1 = segEdgeId = null;
     edgePointsArr = edgeGroupsArr = null;
+    entRange = null;
+    is2D = false;
     faces = [];
   }
 
   return {
-    setModel, setMode, setView, fitView, setGrid, setTheme,
+    setModel, setDXF, setMode, setView, fitView, setGrid, setTheme,
     pickEdge, clearPick, pickFace, clearPickFace, edgeMidScreen, setHighlightFace,
     setMeasurePoints, clearMeasure,
     touchStart, touchMove, touchEnd,
     resize, getInfo, dispose, probeRender,
+    is2D: () => is2D,
     get selectedEdge() { return selectedEdge; },
     get selectedFace() { return selectedFace; },
     THREE,

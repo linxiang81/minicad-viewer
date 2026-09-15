@@ -91,5 +91,37 @@ const { createStore } = require(path.join(ROOT, 'core/store.js'));
   ok('store 函数式更新', s.get().a === 3);
 }
 
+// ── DXF / glTF ──
+const samples = require(path.join(ROOT, 'assets/samples.js'));
+const { parseDXF } = require(path.join(ROOT, 'core/dxf-parser.js'));
+const { parseGLTF } = require(path.join(ROOT, 'core/gltf-parser.js'));
+
+{
+  const enc = new TextEncoder().encode(samples['plan.dxf'].text);
+  const r = parseDXF(enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength));
+  ok('DXF 实体数=4', r.entities.length === 4, 'got ' + r.entities.length);
+  ok('DXF 含 LINE/CIRCLE/ARC/LWPOLYLINE',
+    ['LINE', 'CIRCLE', 'ARC', 'LWPOLYLINE'].every((t) => r.entities.some((e) => e.type === t)),
+    JSON.stringify(r.entities.map((e) => e.type)));
+  ok('DXF 段数>0', r.segments.length > 0, 'segs=' + r.segments.length / 6);
+  ok('DXF bbox 合理', r.bbox.min[0] <= -40 && r.bbox.max[0] >= 100 && r.bbox.min[1] <= -40 && r.bbox.max[1] >= 80,
+    JSON.stringify(r.bbox));
+  ok('DXF 图层', r.layers.indexOf('OUTLINE') >= 0, JSON.stringify(r.layers));
+}
+
+function gltfCheck(tag, buffer) {
+  const r = parseGLTF(buffer, tag);
+  ok(tag + ' 三角面=12', r.measures.triangleCount === 12, 'got ' + r.measures.triangleCount);
+  ok(tag + ' 顶点=8', r.measures.positionCount === 8, 'got ' + r.measures.positionCount);
+  ok(tag + ' bbox', approx(r.bbox.min[0], 0) && approx(r.bbox.max[0], 10) && approx(r.bbox.max[1], 20) && approx(r.bbox.max[2], 30),
+    JSON.stringify(r.bbox));
+}
+{
+  const enc = new TextEncoder().encode(samples['box.gltf'].text);
+  gltfCheck('gltf', enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength));
+  const glb = Buffer.from(samples['box.glb'].b64, 'base64');
+  gltfCheck('glb', glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength));
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

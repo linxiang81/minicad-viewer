@@ -43,13 +43,16 @@ Page({
 
   async onLoadSample(e) {
     const key = e.currentTarget.dataset.key;
-    const text = samples[key];
-    if (!text) return this.toast('示例不可用');
+    const s = samples[key];
+    if (!s) return this.toast('示例不可用');
     this.setData({ loading: true });
     try {
       const format = detectFormat('.' + key.split('.').pop());
       const name = key.replace(/\./g, '_') + '.' + format;
-      const buf = strToBuf(text);
+      let buf;
+      if (s.text != null) buf = strToBuf(s.text);
+      else if (s.b64) buf = wx.base64ToArrayBuffer(s.b64);
+      else throw new Error('示例数据缺失');
       const { savedPath } = await writeBufferToUserData(buf, name, format);
       history.add({ name, format, size: buf.byteLength, ts: Date.now(), savedPath });
       wx.navigateTo({ url: this.viewerUrl(savedPath, name, format, buf.byteLength, 'sample') });
