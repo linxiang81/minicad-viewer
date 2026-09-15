@@ -12,5 +12,8 @@ mvp/tools/node_modules/
 # Kilo 会话/工具状态
 .kilo/
 
+# 编辑器个人设置
+.vscode/
+
 # 临时
 *.log.tmp

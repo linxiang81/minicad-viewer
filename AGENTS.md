@@ -1,0 +1,171 @@
+# AGENTS.md — 数模快读 开发规则
+
+> 本文件面向 AI 编码助手，只包含**编码规则与工程约定**：
+> 硬性规则 / 平台约束 / 架构不变量 / 代码放置与风格 / 常用命令 / 验证要求 / 常见坑。
+
+---
+
+## 1. 硬性规则（违反即视为错误）
+
+| # | 规则 | 原因 |
+|---|---|---|
+| R1 | **不要向 `mvp/` 写入任何文件**（可读取、可复制、可作为参考） | `mvp/` 是 POC 归档，保持不可变以便追溯 |
+| R2 | 产品代码只放在根目录的 `miniprogram/`（及后续 `src/` 等），不放进 `mvp/` | 归档与产品分离 |
+| R3 | 不引入会显著膨胀体积的依赖（TDesign / Vant / lodash 全量等） | 主包 ≤2MB，分包各 ≤2MB |
+| R4 | 不改动 `mvp/` 下已交付的 wasm 产物；若需重新构建，用 `mvp/occt-trim/scripts/` 的脚本重建后复制到产品目录 | 产物需可复现 |
+| R5 | 任何跨 wasm 模块的改动都必须保持 §3 的加载序列与 ABI 不变，改动后必须跑 §6 的验证 | 该 ABI 是 iOS 可用的唯一解 |
+| R6 | 不要提交 `node_modules/`、构建产物、真实 AppID | 仓库卫生 |
+
+---
+
+## 2. 平台约束（改动代码前必读）
+
+> 以下 10 条全部经真机实测。**违反任一条都会导致真机崩溃或功能不可用。**
+
+| # | 约束 | 必须这样做 |
+|---|---|---|
+| 1 | `eval` / `new Function` 在小程序被禁用 | wasm 构建必须带 `-sDYNAMIC_EXECUTION=0`（否则 embind 初始化崩溃） |
+| 2 | `-Oz` 构建下 `TEXTDECODER` 默认假定 TextDecoder 存在 | 显式 `-sTEXTDECODER=1`（否则真机 `TextDecoder is not defined`） |
+| 3 | FileSystemManager **不能读分包内文件** | 数据件放主包；或改为 `require()` 内嵌 JS |
+| 4 | FileSystemManager **只支持 `.json` / `.wasm`** 后缀 | 其他后缀一律 `permission denied`，需改后缀 |
+| 5 | 真机 `readFile` 可能既不回调 success 也不 fail | 所有 readFile 都要加超时兜底 |
+| 6 | Worker 内无 `self.location` | glue 必须保留守卫 `typeof self !== 'undefined' && self.location` |
+| 7 | iOS 上 `return_call` **导致微信进程崩溃**（不可 catch） | 构建禁用 `-mtail-call`；不要引入任何 tail-call 代码 |
+| 8 | iOS **不暴露** wasm 导出的可变全局 | 不要依赖 `instance.exports.someGlobal`；走 JS 创建 shared globals |
+| 9 | 同一 `preloadRule` 的所有分包**总和 ≤ 2MB**（错误码 80058） | 只预下载一个分包，另一个按需导航触发下载 |
+| 10 | iOS **不接受 `Proxy`** 作为 imports 对象 | placeholder 命名空间用预填充普通对象，不要用 Proxy |
+
+---
+
+## 3. 架构不变量（不要破坏）
+
+### 3.1 wasm-split 双分包
+
+| 分包 | 内容 | 体积（brotli） |
+|---|---|---|
+| `pkg-cad` | `occt-primary.wasm.br` — BREP 核心 + Emscripten 运行时 | 1,801 KB |
+| `pkg-step` | `occt-secondary.wasm.br` — STEP 读链闭包 | 896 KB |
+| 主包 `workers/lib/` | `glue.js` — Emscripten glue（已打 worker 守卫） | ~285 KB（未压缩） |
+
+### 3.2 加载序列（严格顺序，不可调整）
+
+```js
+// 1) JS 创建 shared globals（初值硬编码自 OCCT 全局定义）
+const shared = {
+  '%yn': new WXWebAssembly.Global({ value: 'i32', mutable: true }, 10934640), // 堆栈指针
+  '%zn': new WXWebAssembly.Global({ value: 'i32', mutable: true }, 0),
+};
+
+// 2) placeholder 命名空间：预填充普通对象（1..21095），不能用 Proxy
+const phNS = {};
+for (let i = 0; i <= 21095; i++) phNS[String(i)] = makeForwarder(i); // → primaryTable.get(i)
+
+// 3) 实例化 primary（通过 glue 的 instantiateWasm 钩子注入 shared + placeholder）
+// 4) 【必须在 glue 运行 __wasm_call_ctors 之前】实例化 secondary：
+//      WXWebAssembly.instantiate('pkg-step/occt-secondary.wasm.br',
+//        { primary: primaryInstance.exports, shared })
+//    secondary 的 elem 段会填充共享 table（否则 primary 启动期的 placeholder 调用会递归）
+// 5) 放行 glue → embind 注册 → new Module.OcctKernel()
+```
+
+参考实现（只读）：`mvp/miniprogram/workers/split-run.js`
+
+### 3.3 其它不变量
+
+- **OCCT 只在 Worker 线程**运行；主线程只接收网格 + 元数据（避免阻塞 UI）
+- Worker 内 **无 wx API**：文件字节由主线程读取后 `postMessage` 传入
+- 释放：切换/关闭文件必须 `releaseAll()` + `terminate()` Worker，再新建
+
+---
+
+## 4. 代码放置与风格
+
+```
+miniprogram/                 # 产品工程（唯一可写处）
+├── pages/                   # 页面（welcome 首页 / viewer 查看器）
+├── components/              # 自写组件（不引第三方 UI 库）
+├── core/                    # 业务逻辑（文件接收/状态/选边/Worker 桥）
+├── render/                  # 渲染层（three-platformize）
+├── workers/                 # Worker（parse-worker.js + lib/glue.js）
+├── pkg-cad/                 # 分包（primary wasm + canvas 页）
+└── pkg-step/                # 分包（secondary wasm + 加载占位页）
+```
+
+- **语言**：TypeScript（POC 参考代码是 JS，可改写）
+- **状态管理**：自写极简 store（<50 行），不引入 Pinia/Redux
+- **UI**：原生 WXML + WXSS，不引 TDesign / Vant（体积）
+- **错误处理**：OCCT 内部英文异常必须翻译为中文用户可读信息，不直接暴露
+- **注释**：只写解释「为什么」的注释，不复述代码
+
+---
+
+## 5. 常用命令
+
+```powershell
+# 体积守卫（pkg-cad ≤2MB / wasm.br ≤1.9MB）
+node mvp\tools\size-guard.mjs
+
+# 拆分产物 Node 联调（两阶段实例化 + Golden 校验；改动 glue/加载逻辑后必跑）
+node mvp\tools\p05-node-test.mjs --ext mvp\occt-trim\dist-split-ext
+
+# DevTools 自动化验证（需 DevTools 开启「服务端口」；suite: all|probes|g2|g3|gate0|gate05|split）
+node mvp\tools\automator-full.cjs --suite split
+
+# Golden 生成（改动测试件或 wasm 后）
+node mvp\tools\gen-tests.mjs
+node mvp\tools\golden.mjs --dist <裁剪版 dist 目录> --baseline <基线 dist 目录>
+
+# 单模块体积分析
+node mvp\tools\wasm-sections.mjs <file.wasm>
+node mvp\tools\wasm-globals.mjs  <file.wasm>
+```
+
+**WSL 侧重构建**（仅在需要重建 wasm 时）：
+
+```bash
+wsl -d Ubuntu -- bash -l mvp/occt-trim/scripts/wsl-setup.sh        # 环境
+wsl -d Ubuntu -- python3 /mnt/e/<repo>/mvp/occt-trim/scripts/apply-trim.py   # 裁剪补丁
+wsl -d Ubuntu -- bash -l mvp/occt-trim/scripts/p05-build-g.sh      # 带 name 段构建
+```
+
+---
+
+## 6. 验证要求（改动后必须自证）
+
+| 改动类型 | 必须执行的验证 |
+|---|---|
+| 加载逻辑 / glue / 分包结构 | `p05-node-test.mjs` + DevTools `--suite split` + **双端真机** |
+| wasm 重建（裁剪/拆分） | 体积守卫（`size-guard.mjs`）+ Golden（`golden.mjs` 误差须为 0）+ 双端真机 |
+| 解析 / 测量业务逻辑 | Golden 比对（相对误差 <1e-6；解析精确值 <1e-9） |
+| 渲染 / UI | DevTools 模拟器 + 至少一台真机 |
+
+**真机验证不可省略**：模拟器有完整浏览器全局（TextDecoder / WebAssembly 等），真机没有——
+多次出现「模拟器通过、真机失败」。真机结果需回传 JSON 存档。
+
+---
+
+## 7. 常见坑（症状 → 根因 → 处置）
+
+| 症状 | 根因 | 处置 |
+|---|---|---|
+| `Function.prototype.apply was called on [object Object]` | 小程序禁用 `new Function`，embind 初始化失败 | 重新构建加 `-sDYNAMIC_EXECUTION=0` |
+| 真机 `TextDecoder is not defined`（模拟器正常） | `-Oz` 默认 `TEXTDECODER=2` | 加 `-sTEXTDECODER=1` |
+| `missing import global` | 依赖了 wasm 导出的可变全局 | 改走 JS 创建 shared globals（§3.2） |
+| `missing import function`（仅 iOS） | 用了 Proxy 作 imports 对象 | 改预填充普通对象 |
+| 页面永久卡在「解析中」 | `readFile` 未回调 | 加超时 + 内嵌兜底 |
+| `readFile: permission denied` | 读了分包内文件 / 后缀非白名单 | 数据件放主包 + `.json` 后缀 |
+| 预览上传 `80058 ... exceed max limit 2MB` | `preloadRule` 多分包合计超 2MB | 只预下载一个包 |
+| iOS 微信闪退 | wasm 含 `return_call` | 禁用 `-mtail-call` |
+| 主模块启动期死循环（placeholder 递归） | secondary 实例化晚于 glue ctors | 严格按 §3.2 顺序 |
+
+---
+
+## 8. 参考资料（只读）
+
+| 内容 | 路径 |
+|---|---|
+| Worker 两阶段加载参考实现 | `mvp/miniprogram/workers/split-run.js` |
+| POC 小程序工程（页面/探针/测试页） | `mvp/miniprogram/` |
+| 平台约束详述 | `mvp/可行性验证技术报告.md` §7 |
+| 拆分工具链 | `mvp/occt-trim/scripts/p05-*.sh` |
+| 体积 / Golden 工具 | `mvp/tools/` |
