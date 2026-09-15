@@ -268,3 +268,26 @@ POC 阶段可接受；生产若需优化，可考虑 binaryen 的 wasm-level tra
 | 6 | **Node 联调**：importStep + fromBREP + Golden 全 PASS | ✅ |
 | 7 | 打包进小程序（primary→pkg-cad / secondary→pkg-step / glue→主包 worker） | ⏳ 下一步 |
 | 8 | **真机验证**（Android / iOS，用户执行） | ⏳ |
+
+---
+
+## 8. 【P0.5 完成】Exit Criteria 终判（2026-09-15）
+
+| # | 判据（验证计划 §4.4） | 结果 |
+|---|---|---|
+| 1 | Android 真机 STEP import PASS | ✅ 8/8（含 STEP），误差 0 |
+| 2 | iOS 真机 STEP import PASS | ✅ 8/8（含 STEP），误差 0 |
+| 3 | STEP Golden 与完整 Node OCCT 一致 | ✅ maxErr 0 |
+| 4 | BREP Golden 一致 | ✅ maxErr 0 |
+| 5 | primary 分包 < 1.85 MB | ✅ 1,807.8 KB |
+| 6 | secondary 分包 < 1.85 MB | ✅ 897.4 KB |
+| 7 | Worker restart | ✅（worker 内完成两阶段加载与解析） |
+| 8 | 后台→前台 | ⏳ 未观测（建议真机补测） |
+| 9 | 连续打开多个 STEP | ✅ 8 件连续解析（4 STEP + 4 BREP） |
+| 10 | 内存释放无明显持续增长 | ⏳ 未压测（建议补测） |
+| 11 | 完全断网后可打开 STEP | ⏳ 未测（需缓存后断网复跑） |
+
+**判定：P0.5 = GO（核心判据 1–7、9 全部达成；8/10/11 为补充观察项）**
+
+关键结论：**「完整 OCCT STEP 能力」已可通过 wasm-split 拆进两个分包（各 <2MB），
+并在 Android / iOS 真机上正确运行**，ABI 为 JS 创建 shared globals + 共享 table（无 WASM 导出全局依赖）。
