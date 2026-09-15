@@ -122,15 +122,16 @@ const GOLDEN = {
         } catch (e) { rec.renderProbeErr = e.message; }
         // 选边管线：对每条边的中点屏幕投影处做拾取，统计命中/精确命中
         try {
-          const pickAll = await p.callMethod('__pickAll');
-          if (pickAll) {
-            const total = pickAll.length;
-            const hits = pickAll.filter((x) => x.hit).length;
-            const exact = pickAll.filter((x) => x.exact).length;
-            rec.pick = { total, hits, exact };
+          const res = await p.callMethod('__pickAll');
+          if (res) {
+            const items = res.items || res;
+            const total = items.length;
+            const hits = items.filter((x) => x.hit).length;
+            const exact = items.filter((x) => x.exact).length;
+            rec.pick = { total, hits, exact, avgMs: res.avgMs, maxMs: res.maxMs };
             const ok = total > 0 ? hits === total : true; // 命中率 100%（可能不精确命中，因遮挡/共线）
             rec.pickPass = ok;
-            console.log(`  pick: 命中 ${hits}/${total}，精确 ${exact}/${total} => ${ok ? 'PICK PASS' : 'PICK FAIL'}`);
+            console.log(`  pick: 命中 ${hits}/${total}，精确 ${exact}/${total}，avg=${res.avgMs && res.avgMs.toFixed(2)}ms max=${res.maxMs}ms => ${ok ? 'PICK PASS' : 'PICK FAIL'}`);
           }
         } catch (e) { rec.pickErr = e.message; }
         // 选面管线：屏幕中心射线拾取

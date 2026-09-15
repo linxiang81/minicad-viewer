@@ -162,6 +162,9 @@ function edgeSampleCount(type, len) {
   return n;
 }
 
+// 边折线总点数预算：超出则等比缩减每条边的采样数（大模型下控制内存与选边耗时）
+const EDGE_POINT_BUDGET = 150000;
+
 async function runParse(task) {
   const t0 = Date.now();
   const { id, fileName, method, data, linearDeflection, angularDeflection } = task;
@@ -193,39 +196,46 @@ async function runParse(task) {
     const edgeMeta = [];
     const edgePts = []; // 扁平 [x,y,z,...]
     const edgeGroups = []; // [pointStart, pointCount, edgeId] per edge
+
+    // 预扫：读取类型/长度/参数，计算期望采样数，并按预算等比缩放
+    const edgesInfo = [];
+    let desiredTotal = 0;
     for (let i = 0; i < edgeCount; i++) {
       const eid = edgeVec.get(i);
-      let type = 'other';
-      let len = 0;
-      let closed = false;
-      try { type = kernel.curveType(eid) || 'other'; } catch (_) {}
-      try { len = kernel.curveLength(eid); } catch (_) {}
-      try { closed = kernel.curveIsClosed(eid); } catch (_) {}
-
+      const type = safe(() => kernel.curveType(eid) || 'other', 'other');
+      const len = safe(() => kernel.curveLength(eid), 0);
+      const closed = safe(() => kernel.curveIsClosed(eid), false);
       let first = 0, last = 1;
       try { const pr = kernel.curveParameters(eid); first = pr.get(0); last = pr.get(1); } catch (_) {}
-
-      const start = edgePts.length / 3;
       const segs = edgeSampleCount(type, len);
+      desiredTotal += segs + 1 + (closed ? 1 : 0);
+      edgesInfo.push({ eid, type, len, closed, first, last, segs });
+    }
+    const scale = desiredTotal > EDGE_POINT_BUDGET ? (EDGE_POINT_BUDGET / desiredTotal) : 1;
+
+    for (let i = 0; i < edgesInfo.length; i++) {
+      const e = edgesInfo[i];
+      const segs = Math.max(2, Math.floor(e.segs * scale));
+      const start = edgePts.length / 3;
       for (let s = 0; s <= segs; s++) {
-        const t = first + (last - first) * s / segs;
-        const p = kernel.curvePointAtParam(eid, t);
+        const t = e.first + (e.last - e.first) * s / segs;
+        const p = kernel.curvePointAtParam(e.eid, t);
         edgePts.push(p.get(0), p.get(1), p.get(2));
       }
       // 闭合曲线：补回首点
-      if (closed) {
-        const p0 = kernel.curvePointAtParam(eid, first);
+      if (e.closed) {
+        const p0 = kernel.curvePointAtParam(e.eid, e.first);
         edgePts.push(p0.get(0), p0.get(1), p0.get(2));
       }
       const count = edgePts.length / 3 - start;
 
       // 端点
       let v0 = null, v1 = null;
-      try { const p0 = kernel.curvePointAtParam(eid, first); v0 = [p0.get(0), p0.get(1), p0.get(2)]; } catch (_) {}
-      try { const p1 = kernel.curvePointAtParam(eid, last); v1 = [p1.get(0), p1.get(1), p1.get(2)]; } catch (_) {}
+      try { const p0 = kernel.curvePointAtParam(e.eid, e.first); v0 = [p0.get(0), p0.get(1), p0.get(2)]; } catch (_) {}
+      try { const p1 = kernel.curvePointAtParam(e.eid, e.last); v1 = [p1.get(0), p1.get(1), p1.get(2)]; } catch (_) {}
 
-      edgeMeta.push({ index: i, id: eid, type, length: len, closed, vertices: [v0, v1], range: [start, count] });
-      edgeGroups.push(start, count, eid);
+      edgeMeta.push({ index: i, id: e.eid, type: e.type, length: e.len, closed: e.closed, vertices: [v0, v1], range: [start, count] });
+      edgeGroups.push(start, count, e.eid);
     }
     lastEdges = edgeMeta;
 
@@ -250,13 +260,22 @@ async function runParse(task) {
       if (f.hash >= 0) hashToFace.set(f.hash, f);
     }
 
-    // ── 网格化（自动 LOD：大模型改相对挠度，避免三角面爆炸）──
+    // ── 网格化（自动 LOD：大模型改相对挠度；三角面超限则加粗重网格化）──
     progress('tessellate', 65);
     const diag = Math.hypot(bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]) || 1;
-    const useRelative = diag > 500;
-    const mesh = useRelative
-      ? kernel.tessellateRelative(shapeId, 0.003, 0.5)
+    const MAX_TRIS = 400000;
+    let useRelative = diag > 500;
+    let deflect = 0.003;
+    let mesh = useRelative
+      ? kernel.tessellateRelative(shapeId, deflect, 0.5)
       : kernel.tessellate(shapeId, linearDeflection, angularDeflection);
+    let remesh = 0;
+    while (mesh.indexCount / 3 > MAX_TRIS && remesh < 2) {
+      remesh++;
+      deflect = Math.min(0.02, deflect * 3);
+      useRelative = true;
+      mesh = kernel.tessellateRelative(shapeId, deflect, 0.6);
+    }
     const posPtr = mesh.getPositionsPtr();
     const norPtr = mesh.getNormalsPtr();
     const idxPtr = mesh.getIndicesPtr();
@@ -309,8 +328,10 @@ async function runParse(task) {
       parseDuration: parseMs,
       hasNormals: normals.length === positions.length,
       faceCount: faces.length,
-      lod: useRelative ? 'relative/0.003' : 'absolute/' + linearDeflection,
+      lod: useRelative ? ('relative/' + deflect) : ('absolute/' + linearDeflection),
+      remesh,
       diag,
+      edgePointBudget: scale < 1 ? ('scaled/' + scale.toFixed(3)) : 'full',
     };
 
     progress('done', 100);

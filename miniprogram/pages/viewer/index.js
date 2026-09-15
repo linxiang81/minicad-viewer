@@ -454,12 +454,17 @@ Page({
   __pickAll() {
     if (!this.viewer || !this.parsed) return null;
     const out = [];
+    let totalMs = 0, maxMs = 0;
     for (let i = 0; i < this.parsed.edges.length; i++) {
       const pos = this.viewer.edgeMidScreen(i);
-      const picked = pos ? this.viewer.pickEdge(pos[0], pos[1]) : -1;
+      if (!pos) { out.push({ i, picked: -1, hit: false, exact: false }); continue; }
+      const t0 = Date.now();
+      const picked = this.viewer.pickEdge(pos[0], pos[1]);
+      const dt = Date.now() - t0;
+      totalMs += dt; if (dt > maxMs) maxMs = dt;
       out.push({ i, picked, hit: picked >= 0, exact: picked === i });
     }
-    return out;
+    return { items: out, totalMs, maxMs, avgMs: out.length ? totalMs / out.length : 0, edgeCount: out.length };
   },
   __pickFaceTest() {
     if (!this.viewer) return { err: 'no viewer' };
