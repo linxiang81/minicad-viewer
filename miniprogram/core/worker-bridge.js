@@ -11,6 +11,7 @@ function createBridge() {
   let readyPromise = null;
   let nextId = 1;
   let wireMode = 'typed'; // 主↔worker 二进制线格式（ready 时探测）
+  let lastFatal = null;   // 最近一次 worker 致命错误原文（便于真机诊断）
   const pending = new Map(); // id → {resolve, reject}
   const progressCbs = new Set();
 
@@ -64,14 +65,16 @@ function createBridge() {
       }
       case 'error': {
         const p = obj.id != null && pending.get(obj.id);
-        console.warn('[bridge] worker error:', obj.message, obj.raw || '');
-        if (p) { pending.delete(obj.id); p.reject(new Error(obj.message || 'parse error')); }
+        const msg = obj.message || obj.error || 'parse error';
+        console.warn('[bridge] worker error:', msg);
+        if (p) { pending.delete(obj.id); p.reject(new Error(msg)); }
         break;
       }
       case 'fatal': {
-        // 全局致命错误：拒绝 ready 与所有 pending
-        const msg = obj.message || '内核致命错误';
-        console.warn('[bridge] worker fatal:', msg, obj.raw || '');
+        // 全局致命错误：拒绝 ready 与所有 pending（worker 用 error 字段，这里兼容 message）
+        const msg = obj.message || obj.error || '内核致命错误';
+        console.warn('[bridge] worker fatal:', msg);
+        lastFatal = msg;
         if (worker && worker._rejectReady) {
           const fn = worker._rejectReady;
           worker._resolveReady = null; worker._rejectReady = null;
@@ -188,6 +191,7 @@ function createBridge() {
     ensureReady, parse, getEdgeInfo, dispose,
     isReady: () => ready,
     getWire: () => wireMode,
+    getFatal: () => lastFatal,
     onProgress: (cb) => { progressCbs.add(cb); return () => progressCbs.delete(cb); },
   };
 }

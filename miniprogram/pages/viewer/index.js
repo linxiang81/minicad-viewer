@@ -169,6 +169,7 @@ Page({
         'format=' + p.format,
         'wire=' + (this.bridge ? this.bridge.getWire() : 'n/a'),
         'bridgeReady=' + (this.bridge ? this.bridge.isReady() : false),
+        'fatal=' + (this.bridge ? this.bridge.getFatal() : 'n/a'),
         'raw=' + (t.raw || (e && e.message)),
       ].join('\n');
       this.setData({ rawError: t.raw || (e && e.message), errorDetail: detail });
