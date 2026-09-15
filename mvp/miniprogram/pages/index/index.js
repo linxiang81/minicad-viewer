@@ -25,6 +25,7 @@ Page({
     comboResult: '',
     gate0Result: '',
     gate05Result: '',
+    splitResult: '',
   },
   onLoad() {
     const env = envInfo();
@@ -133,6 +134,39 @@ Page({
     const saved = restoreGate05();
     if (saved) copyResult(saved);
     else wx.showToast({ title: '暂无结果', icon: 'none' });
+  },
+  // P0.5 拆分模式（primary=BREP核心 / secondary=STEP闭包 + JS 创建 shared globals）
+  async runSplit() {
+    if (this.data.running) return;
+    const { runSplit } = require('../../core/worker-tests.js');
+    this.setData({ running: true, splitResult: 'P0.5 拆分模式运行中…（最长 120s；含两阶段实例化 + 8 件解析）' });
+    const env = await runSplit({
+      timeoutMs: 120000,
+      onStage: (m) => {
+        this.setData({ splitResult: 'P0.5 阶段: ' + m.stage + ' ' + JSON.stringify(m).slice(0, 160) });
+      },
+      onProgress: (name, ok) => {
+        this.setData({ splitResult: 'P0.5 进行中: ' + name + ' ' + (ok ? 'PASS' : 'FAIL') });
+      },
+    });
+    const s = env.summary || {};
+    const lines = [
+      'P0.5 拆分模式: ' + (env.results && env.results.length && s.total === s.pass ? 'PASS' : (env.timeout ? '超时' : 'FAIL')) +
+        '（' + (s.pass != null ? s.pass + '/' + s.total : '?') + ' 件）',
+      '两阶段实例化: ' + (env.instantiateMs != null ? env.instantiateMs + 'ms' : 'n/a'),
+      'placeholder 转发次数: ' + (env.placeholderCalls != null ? env.placeholderCalls : 'n/a'),
+      '解析总耗时: ' + (s.totalParseMs != null ? s.totalParseMs + 'ms' : 'n/a') +
+        ' / 测量: ' + (s.totalMeasureMs != null ? s.totalMeasureMs + 'ms' : 'n/a'),
+    ];
+    if (env.error) lines.push('错误: ' + env.error);
+    if (env.stages) env.stages.forEach((st) => lines.push('  [' + st.stage + '] ' + JSON.stringify(st).slice(0, 120)));
+    this.setData({ running: false, splitResult: lines.join('\n') });
+    this.lastSplit = env;
+  },
+  copySplit() {
+    if (!this.lastSplit) return;
+    const { copyResult } = require('../../core/report.js');
+    copyResult(this.lastSplit);
   },
   async runCombo(which) {
     if (this.data.running) return;

@@ -38,6 +38,16 @@ primary 写 → secondary 读、secondary 写 → primary 读，期望最终 18�
   </view>
 
   <view class="card">
+    <view class="title">P0.5 · 拆分模式（primary=BREP核心 / secondary=STEP闭包）</view>
+    <view class="hint">pkg-cad/occt-primary.wasm.br（1,801KB）+ pkg-step/occt-secondary.wasm.br（896KB）
++ JS 创建 shared globals（Gate 0.5 ABI）+ placeholder 经共享 table 转发。
+Worker 内两阶段加载：primary →（glue 启动前）secondary 填充共享 table → 解析 8 件（STEP 走 secondary / BREP 走 primary）。</view>
+    <button class="btn btn-primary" bindtap="runSplit" disabled="{{running}}">P0.5 拆分模式测试（Worker）</button>
+    <view wx:if="{{splitResult}}" class="mono">{{splitResult}}</view>
+    <button wx:if="{{splitResult && !running}}" class="btn" bindtap="copySplit">复制结果 JSON</button>
+  </view>
+
+  <view class="card">
     <view class="title">G3 Worker 组合验证</view>
     <view class="hint">主线程读文件字节 → worker 内 WXWebAssembly 实例化+解析 → 回传比对</view>
     <button class="btn" bindtap="runComboA" disabled="{{running || workersMode !== 'a'}}">组合 A：主包 worker + 跨包 wasm{{workersMode !== 'a' ? '（当前不可用）' : ''}}</button>

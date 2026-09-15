@@ -247,4 +247,70 @@ function runGate05(combo, opts) {
   });
 }
 
-module.exports = { COMBOS, runCombo, detectWorkersForm, runGate0, runGate05, SPLIT_PATHS, GATE05_PATHS, restoreGate0, restoreGate05 };
+// ── P0.5 拆分模式：primary(pkg-cad) + secondary(pkg-step) + JS 创建 shared globals ──
+const SPLIT_DIST = {
+  primaryPath: 'pkg-cad/occt-primary.wasm.br',
+  secondaryPath: 'pkg-step/occt-secondary.wasm.br',
+  workerPath: 'workers/split-run.js',
+};
+
+function runSplit(opts) {
+  const timeoutMs = (opts && opts.timeoutMs) || 120000;
+  return new Promise(async (resolve) => {
+    const env = envelope('worker-p05-split');
+    env.mode = 'P0.5 split (primary=BREP core / secondary=STEP closure)';
+    env.paths = SPLIT_DIST;
+    let workerObj = null;
+    let done = false;
+    const finish = (patch) => {
+      if (done) return;
+      done = true;
+      Object.assign(env, patch);
+      try { workerObj && workerObj.terminate(); } catch (e) { /* ignore */ }
+      resolve(env);
+    };
+    const timer = setTimeout(() => {
+      env.timeout = true;
+      env.error = 'timeout after ' + timeoutMs + 'ms';
+      finish({});
+    }, timeoutMs);
+
+    try {
+      const reads = await Promise.all(TEST_FILES.map((f) => readAsset(f.file)));
+      const files = TEST_FILES.map((f, i) => ({ name: f.name, method: f.method, data: reads[i].data }));
+      const g = await readGolden();
+      const goldenMetrics = {};
+      Object.keys(g.golden.files).forEach((k) => { goldenMetrics[k] = g.golden.files[k].metrics; });
+
+      workerObj = wx.createWorker(SPLIT_DIST.workerPath);
+      workerObj.onMessage(function (msg) {
+        const m = msg && msg.data !== undefined ? msg.data : msg;
+        if (m.type === 'stage') {
+          env.stages = env.stages || [];
+          env.stages.push(m);
+          if (opts && opts.onStage) opts.onStage(m);
+        } else if (m.type === 'progress') {
+          if (opts && opts.onProgress) opts.onProgress(m.name, m.ok);
+        } else if (m.type === 'done') {
+          clearTimeout(timer);
+          finish({ results: m.results, summary: m.summary, instantiateMs: m.instantiateMs, placeholderCalls: m.placeholderCalls });
+        } else if (m.type === 'fatal') {
+          clearTimeout(timer);
+          finish({ error: m.error });
+        }
+      });
+      workerObj.postMessage({
+        type: 'psplit',
+        primaryPath: SPLIT_DIST.primaryPath,
+        secondaryPath: SPLIT_DIST.secondaryPath,
+        files: files,
+        goldenMetrics: goldenMetrics,
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      finish({ error: String((e && e.message) || e) });
+    }
+  });
+}
+
+module.exports = { COMBOS, runCombo, detectWorkersForm, runGate0, runGate05, runSplit, SPLIT_PATHS, GATE05_PATHS, SPLIT_DIST, restoreGate0, restoreGate05 };

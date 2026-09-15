@@ -1,0 +1,62 @@
+{
+  "at": "2026-09-15T06:28:46.134Z",
+  "suite": "split",
+  "env": {
+    "batteryLevel": 100,
+    "benchmarkLevel": -1,
+    "brand": "devtools",
+    "memorySize": 2048,
+    "model": "iPhone 12/13 (Pro)",
+    "system": "iOS 10.0.1",
+    "platform": "devtools",
+    "pixelRatio": 3,
+    "safeArea": {
+      "top": 47,
+      "left": 0,
+      "right": 390,
+      "bottom": 810,
+      "width": 390,
+      "height": 763
+    },
+    "screenWidth": 390,
+    "screenHeight": 844,
+    "screenTop": 91,
+    "windowWidth": 390,
+    "windowHeight": 753,
+    "statusBarHeight": 47,
+    "version": "8.0.5",
+    "language": "zh_CN",
+    "SDKVersion": "2.27.3",
+    "enableDebug": false,
+    "fontSizeScaleFactor": 0.49,
+    "fontSizeSetting": 16,
+    "mode": "default",
+    "host": {
+      "env": "WeChat"
+    },
+    "bluetoothEnabled": true,
+    "locationEnabled": true,
+    "wifiEnabled": true,
+    "locationReducedAccuracy": true,
+    "albumAuthorized": true,
+    "bluetoothAuthorized": true,
+    "cameraAuthorized": true,
+    "locationAuthorized": true,
+    "microphoneAuthorized": true,
+    "notificationAuthorized": true,
+    "notificationAlertAuthorized": true,
+    "notificationBadgeAuthorized": true,
+    "notificationSoundAuthorized": true,
+    "phoneCalendarAuthorized": true,
+    "deviceOrientation": "portrait",
+    "devicePixelRatio": 3
+  },
+  "probes": null,
+  "g2": null,
+  "g3": null,
+  "gate0": null,
+  "gate05": null,
+  "split": {
+    "result": "P0.5 拆分模式: PASS（8/8 件）\n两阶段实例化: 1424ms\nplaceholder 转发次数: 0\n解析总耗时: 477ms / 测量: 420ms\n  [capability] {\"type\":\"stage\",\"stage\":\"capability\",\"hasGlobalCtor\":true}\n  [shared-globals] {\"type\":\"stage\",\"stage\":\"shared-globals\",\"keys\":[\"%yn\",\"%zn\"]}\n  [primary-ready] {\"type\":\"stage\",\"stage\":\"primary-ready\",\"path\":\"pkg-cad/occt-primary.wasm.br\",\"exports\":796,\"hasTable\":true}\n  [secondary-ready] {\"type\":\"stage\",\"stage\":\"secondary-ready\",\"path\":\"pkg-step/occt-secondary.wasm.br\"}\n  [kernel-ready] {\"type\":\"stage\",\"stage\":\"kernel-ready\",\"instantiateMs\":1424,\"secondaryLoaded\":true,\"placeholderCalls\":0}"
+  }
+}

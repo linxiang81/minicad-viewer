@@ -167,6 +167,28 @@ async function callWithRetry(mini, p, name, attempts = 10) {
     }
   }
 
+  // ── P0.5 拆分模式（primary + secondary + shared globals）──
+  if (want('split')) {
+    console.log('=== P0.5 split mode ===');
+    try {
+      await mini.reLaunch('/pages/index/index');
+      await sleep(3000);
+      let p = await mini.currentPage();
+      p = await callWithRetry(mini, p, 'runSplit');
+      for (let i = 0; i < 50; i++) {
+        await sleep(3000);
+        const d = await p.data();
+        if (d.splitResult && !d.running) break;
+      }
+      const d = await p.data();
+      out.split = { result: d.splitResult };
+      console.log(d.splitResult);
+    } catch (e) {
+      out.split = { error: e.message };
+      console.error('split failed:', e.message);
+    }
+  }
+
   const outFile = SUITE === 'all' ? 'simulator-full.json' : ('simulator-' + SUITE + '.json');
   fs.writeFileSync(path.join(LOGS, outFile), JSON.stringify(out, null, 2), 'utf8');
   console.log('saved mvp/logs/' + outFile);
