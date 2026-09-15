@@ -444,6 +444,18 @@ Page({
 
   dismissGuide() { guide.markSeen(); this.setData({ showGuide: false }); },
 
+  // 快捷返回首页：从聊天素材进入时没有页面栈，navigateBack 会失败 → 统一用 reLaunch
+  goHome() {
+    wx.reLaunch({
+      url: '/pages/welcome/index',
+      fail: (e) => {
+        wx.navigateBack({ delta: 1, fail: () => this.toast('返回首页失败：' + ((e && e.errMsg) || '')) });
+      },
+    });
+  },
+
+  toast(msg) { if (msg) wx.showToast({ title: msg, icon: 'none' }); },
+
   copyError() {
     const text = this.data.error + '\n---\n' + (this.data.errorDetail || '');
     wx.setClipboardData({ data: text });
