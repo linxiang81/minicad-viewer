@@ -63,12 +63,15 @@ function createViewer(canvas, opts) {
   let highlightLines = null;
   let grid = null;
 
-  // 边几何（用于屏幕空间拾取）
-  let segP0 = null, segP1 = null, segEdgeId = null;
+  // 边几何（GPU 与屏幕空间拾取共用同一份线段坐标，避免 segP0/segP1 重复副本）
+  // segPos 布局 = [x0,y0,z0, x1,y1,z1] × 段数：既可直接作为 LineSegments 的 position
+  let segPos = null;
+  let segEdgeId = null;
+  let segCount = 0;
   let entRange = null; // 每实体 [startSeg, segCount]（3D=边，2D=DXF 实体）
   let edgeMeta = [];
-  let edgePointsArr = null;
-  let edgeGroupsArr = null;
+  // 延迟构建：默认着色模式不建边线，首次需要时才创建（AGENTS 允许调整创建时机）
+  let pendingEdgeData = null;
 
   let selectedEdge = -1;
   let selectedFace = -1;
@@ -133,26 +136,24 @@ function createViewer(canvas, opts) {
     return obj;
   }
 
-  function buildEdgeLines(edgePoints, edgeGroups, meta) {
-    // 把每条边的折线拆为连续线段，写入一个 LineSegments + 每段 edgeId
-    edgePointsArr = edgePoints;
-    edgeGroupsArr = edgeGroups;
+  // 由边折线构建线段坐标（GPU position 与拾取共享）；返回总段数
+  function buildEdgeSegments(edgePoints, edgeGroups, meta) {
     edgeMeta = meta || [];
-    const segCount = (edgeGroups ? edgeGroups.length / 3 : 0);
+    const groupCount = (edgeGroups ? edgeGroups.length / 3 : 0);
     let totalSeg = 0;
-    for (let e = 0; e < segCount; e++) {
-      const count = edgeGroups[e * 3 + 1];
-      totalSeg += Math.max(0, count - 1);
+    for (let e = 0; e < groupCount; e++) totalSeg += Math.max(0, edgeGroups[e * 3 + 1] - 1);
+    if (totalSeg <= 0) {
+      segPos = new Float32Array(0);
+      segEdgeId = new Int32Array(0);
+      segCount = 0;
+      entRange = new Int32Array(2);
+      return 0;
     }
-    if (totalSeg <= 0) return null;
-    const pos = new Float32Array(totalSeg * 6);
-    const eid = new Float32Array(totalSeg * 2);
-    segP0 = new Float32Array(totalSeg * 3);
-    segP1 = new Float32Array(totalSeg * 3);
+    segPos = new Float32Array(totalSeg * 6);
     segEdgeId = new Int32Array(totalSeg);
+    entRange = new Int32Array(Math.max(1, groupCount) * 2);
     let si = 0;
-    entRange = new Int32Array(Math.max(1, segCount) * 2);
-    for (let e = 0; e < segCount; e++) {
+    for (let e = 0; e < groupCount; e++) {
       const start = edgeGroups[e * 3];
       const count = edgeGroups[e * 3 + 1];
       const id = meta[e] ? meta[e].index : e;
@@ -160,52 +161,82 @@ function createViewer(canvas, opts) {
       for (let j = 0; j < count - 1; j++) {
         const a = (start + j) * 3;
         const b = (start + j + 1) * 3;
-        pos[si * 6 + 0] = edgePoints[a]; pos[si * 6 + 1] = edgePoints[a + 1]; pos[si * 6 + 2] = edgePoints[a + 2];
-        pos[si * 6 + 3] = edgePoints[b]; pos[si * 6 + 4] = edgePoints[b + 1]; pos[si * 6 + 5] = edgePoints[b + 2];
-        eid[si * 2] = id; eid[si * 2 + 1] = id;
-        segP0[si * 3] = edgePoints[a]; segP0[si * 3 + 1] = edgePoints[a + 1]; segP0[si * 3 + 2] = edgePoints[a + 2];
-        segP1[si * 3] = edgePoints[b]; segP1[si * 3 + 1] = edgePoints[b + 1]; segP1[si * 3 + 2] = edgePoints[b + 2];
+        segPos[si * 6 + 0] = edgePoints[a]; segPos[si * 6 + 1] = edgePoints[a + 1]; segPos[si * 6 + 2] = edgePoints[a + 2];
+        segPos[si * 6 + 3] = edgePoints[b]; segPos[si * 6 + 4] = edgePoints[b + 1]; segPos[si * 6 + 5] = edgePoints[b + 2];
         segEdgeId[si] = id;
         si++;
       }
       entRange[e * 2] = eStart;
       entRange[e * 2 + 1] = si - eStart;
     }
+    segCount = si;
+    return si;
+  }
+
+  // 延迟创建边线 GPU 资源：默认着色模式不需要边线，首次进入线框/混合/透明或选边时才建
+  function ensureEdgeLines() {
+    if (edgeLines) return edgeLines;
+    if (!pendingEdgeData) return null;
+    if (!segPos) buildEdgeSegments(pendingEdgeData.edgePoints, pendingEdgeData.edgeGroups, pendingEdgeData.edges);
+    if (!segCount) return null;
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('edgeId', new THREE.BufferAttribute(eid, 1));
-    const mat = new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.9 });
-    const lines = new THREE.LineSegments(g, mat);
-    meshGroup.add(lines);
-    return lines;
+    g.setAttribute('position', new THREE.BufferAttribute(segPos, 3));
+    const mat = new THREE.LineBasicMaterial({ color: THEMES[theme].edge, transparent: true, opacity: 0.9 });
+    edgeLines = new THREE.LineSegments(g, mat);
+    edgeLines.visible = false;
+    meshGroup.add(edgeLines);
+    return edgeLines;
   }
 
   function buildHighlight() {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
     const mat = new THREE.LineBasicMaterial({ color: 0xff3b3b, depthTest: false, transparent: true });
     const lines = new THREE.LineSegments(g, mat);
     lines.renderOrder = 999;
     lines.visible = false;
+    lines.frustumCulled = false;
     meshGroup.add(lines);
     return lines;
   }
 
+  // 边高亮：复用容量缓冲 + drawRange，清除时仅隐藏（避免每次分配/替换 BufferAttribute）
   function setHighlightEdge(edgeIndex) {
     selectedEdge = edgeIndex;
     if (!highlightLines) return;
-    if (edgeIndex < 0 || !entRange || !segP0 || edgeIndex * 2 + 1 >= entRange.length) { highlightLines.visible = false; dirty = true; return; }
+    if (edgeIndex < 0 || !entRange || !segPos || edgeIndex * 2 + 1 >= entRange.length) {
+      highlightLines.visible = false;
+      if (highlightLines.geometry.setDrawRange) highlightLines.geometry.setDrawRange(0, 0);
+      dirty = true;
+      return;
+    }
+    if (!edgeLines) ensureEdgeLines(); // 选边需要边数据
     const start = entRange[edgeIndex * 2];
     const count = entRange[edgeIndex * 2 + 1];
-    const pos = new Float32Array(Math.max(0, count) * 6);
-    for (let j = 0; j < count; j++) {
-      const s = start + j;
-      pos[j * 6 + 0] = segP0[s * 3]; pos[j * 6 + 1] = segP0[s * 3 + 1]; pos[j * 6 + 2] = segP0[s * 3 + 2];
-      pos[j * 6 + 3] = segP1[s * 3]; pos[j * 6 + 4] = segP1[s * 3 + 1]; pos[j * 6 + 5] = segP1[s * 3 + 2];
+    if (count <= 0) {
+      highlightLines.visible = false;
+      if (highlightLines.geometry.setDrawRange) highlightLines.geometry.setDrawRange(0, 0);
+      dirty = true;
+      return;
     }
-    highlightLines.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    highlightLines.geometry.computeBoundingSphere();
-    highlightLines.visible = pos.length > 0;
+    const need = count * 6;
+    let attr = highlightLines.geometry.getAttribute('position');
+    if (!attr || attr.array.length < need) {
+      const cap = Math.max(need, Math.ceil(need * 1.5 / 6) * 6);
+      attr = new THREE.BufferAttribute(new Float32Array(cap), 3);
+      attr.usage = THREE.DynamicDrawUsage;
+      highlightLines.geometry.setAttribute('position', attr);
+    }
+    const arr = attr.array;
+    for (let j = 0; j < count; j++) {
+      const s = (start + j) * 6;
+      arr[j * 6 + 0] = segPos[s]; arr[j * 6 + 1] = segPos[s + 1]; arr[j * 6 + 2] = segPos[s + 2];
+      arr[j * 6 + 3] = segPos[s + 3]; arr[j * 6 + 4] = segPos[s + 4]; arr[j * 6 + 5] = segPos[s + 5];
+    }
+    attr.needsUpdate = true;
+    if (highlightLines.geometry.setDrawRange) highlightLines.geometry.setDrawRange(0, count * 2);
+    else highlightLines.geometry.setAttribute('position', new THREE.BufferAttribute(arr.slice(0, need), 3));
+    highlightLines.visible = true;
     dirty = true;
   }
 
@@ -217,15 +248,18 @@ function createViewer(canvas, opts) {
     if (solidMesh) { meshGroup.remove(solidMesh); solidMesh.geometry.dispose(); solidMesh.material.dispose(); solidMesh = null; }
     if (edgeLines) { meshGroup.remove(edgeLines); edgeLines.geometry.dispose(); edgeLines.material.dispose(); edgeLines = null; }
     if (faceOverlay) { meshGroup.remove(faceOverlay); faceOverlay.geometry.dispose(); faceOverlay.material.dispose(); faceOverlay = null; }
+    segPos = null; segEdgeId = null; segCount = 0; entRange = null;
     if (!highlightLines) highlightLines = buildHighlight();
     selectedEdge = -1;
     selectedFace = -1;
     setHighlightEdge(-1);
 
     solidMesh = buildSolid(parsed.mesh);
-    if (parsed.edgePoints && parsed.edgeGroups && parsed.edges && parsed.edges.length) {
-      edgeLines = buildEdgeLines(parsed.edgePoints, parsed.edgeGroups, parsed.edges);
-    }
+    edgeMeta = parsed.edges || [];
+    // 延迟构建边线：默认着色模式先只上传实体网格，降低首次构建的 CPU 内存峰值
+    pendingEdgeData = (parsed.edgePoints && parsed.edgeGroups && parsed.edges && parsed.edges.length)
+      ? { edgePoints: parsed.edgePoints, edgeGroups: parsed.edgeGroups, edges: parsed.edges }
+      : null;
     fitView(false);
     setMode('shaded');
     dirty = true;
@@ -236,6 +270,8 @@ function createViewer(canvas, opts) {
     if (solidMesh) { meshGroup.remove(solidMesh); solidMesh.geometry.dispose(); solidMesh.material.dispose(); solidMesh = null; }
     if (edgeLines) { meshGroup.remove(edgeLines); edgeLines.geometry.dispose(); edgeLines.material.dispose(); edgeLines = null; }
     if (faceOverlay) { meshGroup.remove(faceOverlay); faceOverlay.geometry.dispose(); faceOverlay.material.dispose(); faceOverlay = null; }
+    pendingEdgeData = null;
+    segPos = null; segEdgeId = null; segCount = 0; entRange = null;
   }
 
   function setDXF(parsed) {
@@ -249,26 +285,19 @@ function createViewer(canvas, opts) {
     setHighlightEdge(-1);
 
     const segs = parsed.segments || new Float32Array(0);
-    const segCount = Math.floor(segs.length / 6);
-    segP0 = new Float32Array(segCount * 3);
-    segP1 = new Float32Array(segCount * 3);
-    segEdgeId = new Int32Array(segCount);
-    const pos = new Float32Array(segCount * 6);
-    const eid = new Float32Array(segCount * 2);
-    for (let i = 0; i < segCount; i++) {
-      const a = i * 6;
-      pos[a] = segs[a]; pos[a + 1] = segs[a + 1]; pos[a + 2] = segs[a + 2];
-      pos[a + 3] = segs[a + 3]; pos[a + 4] = segs[a + 4]; pos[a + 5] = segs[a + 5];
-      segP0[i * 3] = segs[a]; segP0[i * 3 + 1] = segs[a + 1]; segP0[i * 3 + 2] = segs[a + 2];
-      segP1[i * 3] = segs[a + 3]; segP1[i * 3 + 1] = segs[a + 4]; segP1[i * 3 + 2] = segs[a + 5];
-      const id = parsed.segEntity ? parsed.segEntity[i] : 0;
-      segEdgeId[i] = id; eid[i * 2] = id; eid[i * 2 + 1] = id;
+    const nSeg = Math.floor(segs.length / 6);
+    // 2D 只有线段几何：直接复用 parsed.segments 作为共享坐标（不再复制 segP0/segP1）
+    segPos = segs;
+    segEdgeId = new Int32Array(nSeg);
+    segCount = nSeg;
+    for (let i = 0; i < nSeg; i++) {
+      segEdgeId[i] = parsed.segEntity ? parsed.segEntity[i] : 0;
     }
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('edgeId', new THREE.BufferAttribute(eid, 1));
+    g.setAttribute('position', new THREE.BufferAttribute(segPos, 3));
     const mat = new THREE.LineBasicMaterial({ color: THEMES[theme].edge, transparent: true, opacity: 0.95 });
     edgeLines = new THREE.LineSegments(g, mat);
+    edgeLines.visible = true;
     meshGroup.add(edgeLines);
 
     // 每实体段范围（解析器按实体顺序输出段，故为连续区间）
@@ -277,7 +306,7 @@ function createViewer(canvas, opts) {
     let si = 0;
     for (let e = 0; e < entCount; e++) {
       const start = si;
-      while (si < segCount && segEdgeId[si] === e) si++;
+      while (si < nSeg && segEdgeId[si] === e) si++;
       entRange[e * 2] = start;
       entRange[e * 2 + 1] = si - start;
     }
@@ -304,6 +333,8 @@ function createViewer(canvas, opts) {
 
   function setMode(mode) {
     if (!solidMesh) return;
+    // 线框/混合/透明需要边线 → 首次使用时才创建
+    if (mode !== 'shaded') ensureEdgeLines();
     const mat = solidMesh.material;
     switch (mode) {
       case 'wireframe':
@@ -390,14 +421,14 @@ function createViewer(canvas, opts) {
     return (px - cx) * (px - cx) + (py - cy) * (py - cy);
   }
   function pickEdge(px, py) {
-    if (!segP0) return -1;
+    if (!segPos || !segCount) return -1;
     const thr = 14; // CSS px
     const thr2 = thr * thr;
     let best = -1, bestD2 = thr2;
-    const n = segP0.length / 3;
-    for (let i = 0; i < n; i++) {
-      const a = projectToScreen(segP0[i * 3], segP0[i * 3 + 1], segP0[i * 3 + 2]);
-      const b = projectToScreen(segP1[i * 3], segP1[i * 3 + 1], segP1[i * 3 + 2]);
+    for (let i = 0; i < segCount; i++) {
+      const s = i * 6;
+      const a = projectToScreen(segPos[s], segPos[s + 1], segPos[s + 2]);
+      const b = projectToScreen(segPos[s + 3], segPos[s + 4], segPos[s + 5]);
       const d = pointSegDist2(px, py, a[0], a[1], b[0], b[1]);
       if (d < bestD2) { bestD2 = d; best = segEdgeId[i]; }
     }
@@ -551,15 +582,16 @@ function createViewer(canvas, opts) {
 
   // 边折线中点投影到屏幕（供自动化选边验证 / 未来标注重定位）
   function edgeMidScreen(edgeIndex) {
-    if (!entRange || !segP0 || edgeIndex * 2 + 1 >= entRange.length) return null;
+    if (!segPos && pendingEdgeData) buildEdgeSegments(pendingEdgeData.edgePoints, pendingEdgeData.edgeGroups, pendingEdgeData.edges);
+    if (!entRange || !segPos || edgeIndex * 2 + 1 >= entRange.length) return null;
     const start = entRange[edgeIndex * 2];
     const count = entRange[edgeIndex * 2 + 1];
     if (!count) return null;
-    const s = start + Math.floor(count / 2);
+    const s = (start + Math.floor(count / 2)) * 6;
     return projectToScreen(
-      (segP0[s * 3] + segP1[s * 3]) / 2,
-      (segP0[s * 3 + 1] + segP1[s * 3 + 1]) / 2,
-      (segP0[s * 3 + 2] + segP1[s * 3 + 2]) / 2);
+      (segPos[s] + segPos[s + 3]) / 2,
+      (segPos[s + 1] + segPos[s + 4]) / 2,
+      (segPos[s + 2] + segPos[s + 5]) / 2);
   }
 
   // ── 触摸控制器 ──
@@ -643,9 +675,21 @@ function createViewer(canvas, opts) {
     };
   }
 
-  // 渲染循环（按需）
+  // 渲染循环（按需）：句柄可取消，避免页面销毁后仍在调度
   let disposed = false;
   let renderErr = null;
+  let rafId = null;
+  function requestFrame(cb) {
+    if (canvas && typeof canvas.requestAnimationFrame === 'function') return { kind: 'raf', id: canvas.requestAnimationFrame(cb) };
+    return { kind: 'timeout', id: setTimeout(cb, 16) };
+  }
+  function cancelFrame(h) {
+    if (!h) return;
+    try {
+      if (h.kind === 'raf' && canvas && typeof canvas.cancelAnimationFrame === 'function') canvas.cancelAnimationFrame(h.id);
+      else clearTimeout(h.id);
+    } catch (e) {}
+  }
   function frame() {
     if (disposed) return;
     if (dirty) {
@@ -653,11 +697,7 @@ function createViewer(canvas, opts) {
       catch (e) { renderErr = renderErr || String((e && e.message) || e); }
       dirty = false;
     }
-    if (canvas && typeof canvas.requestAnimationFrame === 'function') {
-      canvas.requestAnimationFrame(frame);
-    } else {
-      setTimeout(frame, 16);
-    }
+    rafId = requestFrame(frame);
   }
   frame();
 
@@ -725,19 +765,28 @@ function createViewer(canvas, opts) {
 
   function dispose() {
     disposed = true;
-    if (solidMesh) { solidMesh.geometry.dispose(); solidMesh.material.dispose(); }
-    if (edgeLines) { edgeLines.geometry.dispose(); edgeLines.material.dispose(); }
-    if (highlightLines) { highlightLines.geometry.dispose(); highlightLines.material.dispose(); }
-    if (faceOverlay) { faceOverlay.geometry.dispose(); faceOverlay.material.dispose(); }
-    if (measureLine) { measureLine.geometry.dispose(); measureLine.material.dispose(); }
-    if (measureMarkers) { measureMarkers.geometry.dispose(); measureMarkers.material.dispose(); }
-    if (grid) { grid.geometry.dispose(); grid.material.dispose(); }
+    cancelFrame(rafId); rafId = null;
+    // 先从场景移除，再释放独占几何/材质（避免渲染循环再引用已释放资源）
+    const release = (obj, parent) => {
+      if (!obj) return;
+      try { if (parent) parent.remove(obj); } catch (e) {}
+      try { if (obj.geometry) obj.geometry.dispose(); } catch (e) {}
+      try { if (obj.material) obj.material.dispose(); } catch (e) {}
+    };
+    release(solidMesh, meshGroup); solidMesh = null;
+    release(edgeLines, meshGroup); edgeLines = null;
+    release(highlightLines, meshGroup); highlightLines = null;
+    release(faceOverlay, meshGroup); faceOverlay = null;
+    release(measureLine, meshGroup); measureLine = null;
+    release(measureMarkers, meshGroup); measureMarkers = null;
+    release(grid, scene); grid = null;
     try { renderer.dispose(); } catch (e) {}
     try { platform.dispose(); } catch (e) {}
-    solidMesh = edgeLines = highlightLines = faceOverlay = grid = measureLine = measureMarkers = null;
-    segP0 = segP1 = segEdgeId = null;
-    edgePointsArr = edgeGroupsArr = null;
+    segPos = segEdgeId = null; segCount = 0;
+    pendingEdgeData = null;
     entRange = null;
+    edgeMeta = [];
+    lastModel = null;
     is2D = false;
     faces = [];
   }
