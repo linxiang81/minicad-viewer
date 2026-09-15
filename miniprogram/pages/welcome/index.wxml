@@ -5,7 +5,7 @@
     <button class="btn btn-block pick" bindtap="onPickFile" loading="{{loading}}" disabled="{{loading}}">选择文件打开</button>
     <view class="hint">从微信聊天中选择 CAD 文件</view>
     <view wx:if="{{isIOS}}" class="hint warn">iOS 暂不支持在聊天中直接打开（微信平台限制），请用上方按钮选择文件</view>
-    <view wx:else class="hint">也可在聊天中长按 .stp/.dxf 文件 → 用「数模快读」打开（需体验版/正式版）</view>
+    <view wx:else class="hint">也可在聊天中长按 .stp/.dxf 文件 → 用「数模快读」打开</view>
   </view>
 
   <view class="section">
