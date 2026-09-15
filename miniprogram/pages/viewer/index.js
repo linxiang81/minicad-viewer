@@ -55,7 +55,7 @@ Page({
     mode: 'shaded',
     showModes: false, showViews: false, showMeasureMenu: false,
     measureMode: false, measureKind: 'edge',
-    gridOn: false,
+    gridOn: true,
     unit: 'mm',
     theme: theme.getTheme(),
     showGuide: false,
@@ -157,8 +157,13 @@ Page({
         bridge: this.bridge,
       });
       this.setProgress('构建 3D 模型…', 99);
-      if (this.data.modelKind === 'dxf') this.viewer.setDXF(this.parsed);
-      else this.viewer.setModel(this.parsed);
+      if (this.data.modelKind === 'dxf') {
+        this.viewer.setDXF(this.parsed);
+      } else {
+        this.viewer.setModel(this.parsed);
+        // 默认显示网格地面（2D 图纸不适用）
+        this.viewer.setGrid(true);
+      }
       const ms = this.parsed.measures || {};
       this.buildModelInfo(ms, this.parsed.bbox);
       this.setData({

@@ -166,6 +166,14 @@ const GOLDEN = {
             console.log(`  modelVolume: ${vt} => ${rec.volumePass ? 'VOL PASS' : 'VOL FAIL'}`);
           }
         } catch (e) { rec.volumeErr = e.message; }
+        // 默认网格：3D 模型应默认显示网格；2D 图纸不适用
+        try {
+          const pr = await p.callMethod('__probeRender');
+          const is3D = !(pr && pr.mode2d);
+          rec.grid = pr && pr.grid;
+          rec.gridPass = is3D ? !!(pr && pr.grid && pr.grid.visible) : true;
+          console.log(`  grid(3d=${is3D}): ${JSON.stringify(rec.grid)} => ${rec.gridPass ? 'GRID PASS' : 'GRID FAIL'}`);
+        } catch (e) { rec.gridErr = e.message; }
         // 显示模式 + 标准视图
         try {
           const mv = await p.callMethod('__modeViewTest');
@@ -197,7 +205,7 @@ const GOLDEN = {
         // 汇总所有子项
         const fails = [];
         if (!rec.geometryOk) fails.push('geometry');
-        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass', 'sourcePass']
+        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass', 'sourcePass', 'gridPass']
           .forEach((k) => { if (rec[k] === false) fails.push(k); });
         rec.failedChecks = fails;
         rec.ok = fails.length === 0;

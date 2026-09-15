@@ -689,6 +689,8 @@ function createViewer(canvas, opts) {
       info.err = String((e && e.message) || e);
     }
     info.renderErr = renderErr || null;
+    info.grid = { present: !!grid, visible: !!(grid && grid.visible) };
+    info.mode2d = is2D;
     // 几何与相机诊断
     try {
       if (solidMesh) {
