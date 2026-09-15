@@ -72,12 +72,61 @@ ok('detectFormat .stp', detectFormat('a.STP') === 'step');
 ok('detectFormat .stl', detectFormat('a.stl') === 'stl');
 ok('detectFormat .brep', detectFormat('a.brep') === 'brep');
 ok('detectFormat 未知', detectFormat('a.dwg') === null);
-const { unsupportedFormat, translate } = require(path.join(ROOT, 'core/errors.js'));
+const { unsupportedFormat, translate, classify } = require(path.join(ROOT, 'core/errors.js'));
 ok('DWG 提示含 DXF/STEP', /DXF/.test(unsupportedFormat('x.dwg')) && /STEP/.test(unsupportedFormat('x.dwg')));
 ok('IGES 提示含 STEP', /STEP/.test(unsupportedFormat('x.igs')));
 ok('translate STEP 失败', translate('StepFile reader error: bad').zh.indexOf('STEP') >= 0);
 ok('translate OOM', /内存/.test(translate('out of memory').zh));
 ok('translate 未知兜底', translate('weird thing').zh.indexOf('出错') >= 0);
+
+// 错误分类：内存越界不得误报为 OOM（P0）
+ok('classify OOM', classify('out of memory').category === 'oom');
+ok('classify wasm 越界不是 OOM', classify('RuntimeError: memory access out of bounds').category === 'wasm_bounds');
+ok('wasm 越界中文不含内存不足', translate('memory access out of bounds').zh.indexOf('内存不足') < 0,
+  translate('memory access out of bounds').zh);
+ok('classify 超时', classify('读取文件超时：x').category === 'timeout');
+ok('classify 用户取消', classify('任务已取消').category === 'cancelled');
+ok('classify 缺失导入', classify('missing import function').category === 'missing_import');
+ok('classify 网格化失败', classify('tessellate: meshing failed').category === 'tessellate');
+
+// ── diag：阶段/对象计数/去重副本 ──
+// core/diag.js（主线程）与 workers/lib/diag.js（Worker）因 require 隔离而有意重复，
+// 用正文比对防止两边漂移。
+{
+  const fs = require('fs');
+  const coreSrc = fs.readFileSync(path.join(ROOT, 'core/diag.js'), 'utf8');
+  const workerSrc = fs.readFileSync(path.join(ROOT, 'workers/lib/diag.js'), 'utf8');
+  const bodyOf = (s) => s.slice(s.indexOf('const MAX_STAGES'));
+  ok('core/worker diag 实现保持同步', bodyOf(coreSrc) === bodyOf(workerSrc));
+}
+const { createDiag, markRunStart, readUnfinishedRun } = require(path.join(ROOT, 'core/diag.js'));
+{
+  const d = createDiag({ scope: 'worker', runId: 't1' });
+  const st = d.beginStage('parse');
+  d.track('embind'); d.track('embind');
+  d.untrack('embind');
+  st.end('ok');
+  d.setMemory('wasm', { byteLength: 1234 });
+  d.fail('oom', 'out of memory', 'parse');
+  const j = d.toJSON();
+  ok('diag 阶段记录', j.stages.length === 1 && j.stages[0].name === 'parse' && j.stages[0].status === 'ok');
+  ok('diag 对象存活计数', j.objects.live.embind === 1, j.objects);
+  ok('diag 对象峰值计数', j.objects.peak.embind === 2, j.objects);
+  ok('diag wasm 内存记录', j.memory && j.memory.bytes === 1234, j.memory);
+  ok('diag 故障分类记录', j.failure && j.failure.category === 'oom' && j.failure.stage === 'parse', j.failure);
+  ok('diag 不因 wx 缺失抛错', j.device === null);
+  d.untrack('embind');
+  ok('diag 释放后归零', d.toJSON().objects.live.embind === 0);
+
+  const a = new Float32Array(4);
+  const b = new Float32Array(a.buffer);
+  const c = new Float32Array(8);
+  const u = d.uniqueBuffers([{ arr: a }, { arr: b }, { arr: c }]);
+  ok('diag 共享 ArrayBuffer 去重', u.uniqueBuffers === 2 && u.bytes === (a.buffer.byteLength + c.buffer.byteLength), u);
+
+  markRunStart({ name: 'x' });
+  ok('无 wx 时退出标记安全', readUnfinishedRun() === null);
+}
 
 // ── store ──
 const { createStore } = require(path.join(ROOT, 'core/store.js'));
