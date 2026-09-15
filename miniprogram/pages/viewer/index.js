@@ -50,7 +50,7 @@ Page({
   data: {
     fileName: '', fileFormat: '', fileSizeText: '', sourceText: '',
     loading: true, progressText: '准备中…', percent: 0,
-    ready: false, error: '',
+    ready: false, error: '', errorDetail: '',
     triangleCount: 0, edgeCount: 0, positionCount: 0, faceCount: 0,
     mode: 'shaded',
     showModes: false, showViews: false, showMeasureMenu: false,
@@ -129,15 +129,22 @@ Page({
   async startLoad() {
     const p = this.params;
     try {
-      if (p.format === 'step' || p.format === 'brep') {
-        this.setProgress('下载 STEP 解析模块…', 2);
-        await this.app.ensurePkgStep();
-      }
       this.bridge = createBridge();
       this.bridge.onProgress((m) => this.onWorkerProgress(m));
       this.setProgress('初始化 3D 内核…', 5);
       if (p.format === 'step' || p.format === 'brep') {
-        await this.bridge.ensureReady();
+        try {
+          await this.bridge.ensureReady();
+        } catch (e1) {
+          // 分包可能未下载：导航预热后重试一次（POC 实测通常无需此步）
+          this.lastStage = 'init-retry';
+          this.setProgress('下载解析组件…', 8);
+          try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
+          try { this.bridge.dispose(); } catch (_) {}
+          this.bridge = createBridge();
+          this.bridge.onProgress((m) => this.onWorkerProgress(m));
+          await this.bridge.ensureReady();
+        }
       }
       this.setProgress('读取文件…', 20);
       this.parsed = await loadModel({
@@ -157,7 +164,14 @@ Page({
       });
     } catch (e) {
       const t = e && e.translated ? e : translate(e);
-      this.setData({ rawError: t.raw || (e && e.message) });
+      const detail = [
+        'stage=' + (this.lastStage || '?'),
+        'format=' + p.format,
+        'wire=' + (this.bridge ? this.bridge.getWire() : 'n/a'),
+        'bridgeReady=' + (this.bridge ? this.bridge.isReady() : false),
+        'raw=' + (t.raw || (e && e.message)),
+      ].join('\n');
+      this.setData({ rawError: t.raw || (e && e.message), errorDetail: detail });
       this.fail(t.zh || (e && e.message) || '加载失败');
     }
   },
@@ -188,7 +202,9 @@ Page({
   },
 
   onWorkerProgress(m) {
-    if (!m || !this.data.loading) return;
+    if (!m) return;
+    this.lastStage = m.stage;
+    if (!this.data.loading) return;
     const map = {
       capability: [6, '初始化 3D 内核…'], 'shared-globals': [7, '初始化 3D 内核…'],
       'placeholder-ns': [8, '初始化 3D 内核…'], 'primary-ready': [10, '初始化 3D 内核…'],
@@ -333,6 +349,11 @@ Page({
   },
 
   dismissGuide() { guide.markSeen(); this.setData({ showGuide: false }); },
+
+  copyError() {
+    const text = this.data.error + '\n---\n' + (this.data.errorDetail || '');
+    wx.setClipboardData({ data: text });
+  },
 
   cycleUnit() {
     const order = ['mm', 'cm', 'inch'];

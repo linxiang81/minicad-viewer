@@ -169,8 +169,8 @@ async function runParse(task) {
 
   try {
     progress('decode', 5);
-    const text = abToString(data);
-
+    // 优先用主线程直传的文本（POC 已验证）；兼容 ArrayBuffer 兜底
+    const text = (typeof task.text === 'string') ? task.text : abToString(data);
     progress('parse', 15);
     const shapeId = method === 'fromBREP' ? kernel.fromBREP(text) : kernel.importStep(text);
     const parseMs = Date.now() - t0;

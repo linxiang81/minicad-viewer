@@ -1,7 +1,7 @@
 // model.js — 统一模型加载入口：读文件 → 路由(STL 主线程 / STEP·BREP 走 Worker) → 产出 ParsedModel。
 // 产出形状（与 PRD §9 一致）：
 //   { metadata, mesh:{positions,normals,indices}, edges, edgePoints, edgeGroups, bbox, measures }
-const { readFileBuffer } = require('./file-intake');
+const { readFileBuffer, readFileText } = require('./file-intake');
 const { parseSTL } = require('./stl-parser');
 const { translate } = require('./errors');
 
@@ -36,14 +36,10 @@ function normalizeResult(res) {
 // 从 history/chooseMessageFile 落盘后的 savedPath 加载
 async function loadModel({ savedPath, name, format, size, bridge }) {
   const t0 = Date.now();
-  let buf;
-  try {
-    buf = await readFileBuffer(savedPath);
-  } catch (e) {
-    throw e;
-  }
 
+  // STL：主线程纯 JS 解析（二进制，读 ArrayBuffer）
   if (format === 'stl') {
+    const buf = await readFileBuffer(savedPath);
     const m = parseSTL(buf);
     return {
       metadata: { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: 'STL' },
@@ -62,13 +58,15 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
     };
   }
 
+  // STEP/BREP：读成字符串直接传给 Worker（与 POC 一致，不依赖跨线程 ArrayBuffer transfer）
+  const text = await readFileText(savedPath);
   const method = format === 'brep' ? 'fromBREP' : 'importStep';
   if (!bridge.isReady()) {
     await bridge.ensureReady();
   }
   let res;
   try {
-    res = await bridge.parse({ fileName: name, method, data: buf });
+    res = await bridge.parse({ fileName: name, method, text });
   } catch (e) {
     const t = translate(e);
     const err = new Error(t.zh); err.raw = t.raw; err.translated = true;

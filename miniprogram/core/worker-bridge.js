@@ -125,7 +125,18 @@ function createBridge() {
         linearDeflection: opts.linearDeflection || 0.1,
         angularDeflection: opts.angularDeflection || 0.5,
       };
-      // 转移 ArrayBuffer，避免拷贝大文件（主→worker 方向实测支持）
+      // 文本直传（与 POC 一致：微信 worker 对字符串最稳，不用 transfer list）
+      if (typeof opts.text === 'string') {
+        msg.text = opts.text;
+        try {
+          worker.postMessage(msg);
+        } catch (e) {
+          pending.delete(id); clearTimeout(timer);
+          reject(new Error('发送解析任务失败：' + (e && e.message)));
+        }
+        return;
+      }
+      // 兼容：ArrayBuffer（STL 不走 worker，此分支保留给未来二进制格式）
       const xfer = [];
       if (opts.data && opts.data.buffer instanceof ArrayBuffer) {
         msg.data = opts.data.buffer;
@@ -137,7 +148,8 @@ function createBridge() {
         msg.data = opts.data;
       }
       try {
-        worker.postMessage(msg, xfer);
+        if (xfer.length) worker.postMessage(msg, xfer);
+        else worker.postMessage(msg);
       } catch (e) {
         pending.delete(id);
         clearTimeout(timer);
@@ -172,7 +184,12 @@ function createBridge() {
     pending.clear();
   }
 
-  return { ensureReady, parse, getEdgeInfo, dispose, isReady: () => ready, onProgress: (cb) => { progressCbs.add(cb); return () => progressCbs.delete(cb); } };
+  return {
+    ensureReady, parse, getEdgeInfo, dispose,
+    isReady: () => ready,
+    getWire: () => wireMode,
+    onProgress: (cb) => { progressCbs.add(cb); return () => progressCbs.delete(cb); },
+  };
 }
 
 module.exports = { createBridge };

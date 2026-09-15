@@ -118,4 +118,35 @@ function writeBufferToUserData(buffer, name, format) {
   });
 }
 
-module.exports = { pickFile, saveToUserData, writeBufferToUserData, readFileBuffer, detectFormat, UnsupportedError };
+// 读取本地文件为 UTF-8 文本（STEP/BREP 为 ASCII），带超时兜底（约束 #5）。
+// 与 POC 一致：直接把字符串交给 worker，避免依赖 ArrayBuffer 跨线程 transfer。
+function readFileText(filePath, timeoutMs) {
+  timeoutMs = timeoutMs || 12000;
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      reject(new Error('读取文件超时：' + filePath));
+    }, timeoutMs);
+    try {
+      FSM().readFile({
+        filePath,
+        encoding: 'utf8',
+        success: (res) => {
+          if (done) return; done = true; clearTimeout(timer);
+          resolve(typeof res.data === 'string' ? res.data : '');
+        },
+        fail: (e) => {
+          if (done) return; done = true; clearTimeout(timer);
+          reject(new Error('读取文件失败：' + (e && e.errMsg)));
+        },
+      });
+    } catch (e) {
+      if (done) return; done = true; clearTimeout(timer);
+      reject(new Error('读取文件异常：' + (e && e.message)));
+    }
+  });
+}
+
+module.exports = { pickFile, saveToUserData, writeBufferToUserData, readFileBuffer, readFileText, detectFormat, UnsupportedError };

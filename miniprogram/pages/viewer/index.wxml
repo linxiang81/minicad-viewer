@@ -24,7 +24,11 @@
   <!-- 错误 -->
   <view wx:if="{{error}}" class="overlay">
     <view class="err">{{error}}</view>
-    <navigator class="btn" open-type="navigateBack" delta="1">返回</navigator>
+    <view wx:if="{{errorDetail}}" class="errdetail mono">{{errorDetail}}</view>
+    <view class="mact">
+      <view class="tbtn" bindtap="copyError">复制详情</view>
+      <navigator class="tbtn" open-type="navigateBack" delta="1">返回</navigator>
+    </view>
   </view>
 
   <!-- 模型信息面板 -->

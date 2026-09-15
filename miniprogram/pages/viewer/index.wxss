@@ -16,6 +16,7 @@
 .pbar { width: 60%; height: 8rpx; background: var(--border); border-radius: 999rpx; overflow: hidden; }
 .pfill { height: 100%; background: var(--accent); transition: width 0.2s; }
 .err { color: var(--danger); font-size: 30rpx; max-width: 80%; text-align: center; }
+.errdetail { margin-top: 12rpx; color: var(--fg-dim); font-size: 22rpx; max-width: 86%; word-break: break-all; text-align: left; white-space: pre-wrap; }
 @keyframes sp { to { transform: rotate(360deg); } }
 
 .toolbar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; gap: 12rpx; flex-wrap: wrap; padding: 16rpx 18rpx calc(16rpx + env(safe-area-inset-bottom)); background: linear-gradient(to top, rgba(11,18,32,0.95), rgba(11,18,32,0)); }
