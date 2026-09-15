@@ -17,3 +17,6 @@ mvp/tools/node_modules/
 
 # 临时
 *.log.tmp
+
+# 预览二维码（含临时会话码，不入库）
+logs/preview-qr.png
