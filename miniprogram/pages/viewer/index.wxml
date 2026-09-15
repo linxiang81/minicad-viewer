@@ -1,4 +1,4 @@
-<view class="viewer">
+<view class="viewer {{theme==='light'?'theme-light':''}}">
   <canvas type="webgl" id="gl" class="gl"
     bindtouchstart="onTouchStart" bindtouchmove="onTouchMove" bindtouchend="onTouchEnd"
     disable-scroll="true"></canvas>
@@ -99,6 +99,20 @@
       <view class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
       <view class="tbtn" bindtap="cycleUnit">{{unit}}</view>
       <view class="tbtn {{showInfo?'on':''}}" data-which="showInfo" bindtap="toggleSide">信息</view>
+      <view class="tbtn" bindtap="toggleTheme">{{theme==='light'?'☾':'☀'}}</view>
     </block>
+  </view>
+
+  <!-- 首次使用引导 -->
+  <view wx:if="{{showGuide}}" class="overlay guide">
+    <view class="gcard">
+      <view class="gtitle">快速上手</view>
+      <view class="grow">· 单指拖动旋转，双指捏合缩放 / 平移</view>
+      <view class="grow">· 底部「模式 / 视图」切换显示样式与视角</view>
+      <view class="grow">· 「测量」→ 选边看长度、选面看面积、测距量两点</view>
+      <view class="grow">· 「信息」查看体积 / 表面积 / 外形尺寸</view>
+      <view class="grow">· 「网格 / 单位 / 主题」按需切换</view>
+      <view class="tbtn gok" bindtap="dismissGuide">知道了</view>
+    </view>
   </view>
 </view>

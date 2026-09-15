@@ -3,6 +3,8 @@ const { createViewer } = require('../../render/viewer-render');
 const { createBridge } = require('../../core/worker-bridge');
 const { loadModel } = require('../../core/model');
 const { translate } = require('../../core/errors');
+const theme = require('../../core/theme');
+const guide = require('../../core/guide');
 
 const EDGE_TYPE_ZH = {
   line: '直线', circle: '圆', ellipse: '椭圆', arc: '圆弧',
@@ -55,6 +57,8 @@ Page({
     measureMode: false, measureKind: 'edge',
     gridOn: false,
     unit: 'mm',
+    theme: theme.getTheme(),
+    showGuide: false,
     edgeInfo: null, faceInfo: null, distanceInfo: null,
     hasPanel: false,
     showInfo: false, modelInfo: null,
@@ -83,6 +87,8 @@ Page({
       fileName: this.params.name,
       fileFormat: (this.params.format || '').toUpperCase(),
       fileSizeText: fmtSize(this.params.size),
+      theme: theme.getTheme(),
+      showGuide: !guide.hasSeen(),
     });
     try { wx.showShareMenu({ menus: ['shareAppMessage'] }); } catch (e) {}
   },
@@ -106,6 +112,7 @@ Page({
         this.rect = { left: r.left, top: r.top, width: r.width, height: r.height };
         this.canvas = r.node;
         this.viewer = createViewer(r.node, { width: r.width, height: r.height });
+        this.viewer.setTheme(this.data.theme);
         this.setData({ canvasW: r.width, canvasH: r.height });
         this.startLoad();
       });
@@ -314,6 +321,14 @@ Page({
   },
 
   toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },
+
+  toggleTheme() {
+    const t = theme.toggle();
+    this.setData({ theme: t });
+    this.viewer && this.viewer.setTheme(t);
+  },
+
+  dismissGuide() { guide.markSeen(); this.setData({ showGuide: false }); },
 
   cycleUnit() {
     const order = ['mm', 'cm', 'inch'];

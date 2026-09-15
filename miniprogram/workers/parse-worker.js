@@ -250,9 +250,13 @@ async function runParse(task) {
       if (f.hash >= 0) hashToFace.set(f.hash, f);
     }
 
-    // ── 网格化 ──
+    // ── 网格化（自动 LOD：大模型改相对挠度，避免三角面爆炸）──
     progress('tessellate', 65);
-    const mesh = kernel.tessellate(shapeId, linearDeflection, angularDeflection);
+    const diag = Math.hypot(bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]) || 1;
+    const useRelative = diag > 500;
+    const mesh = useRelative
+      ? kernel.tessellateRelative(shapeId, 0.003, 0.5)
+      : kernel.tessellate(shapeId, linearDeflection, angularDeflection);
     const posPtr = mesh.getPositionsPtr();
     const norPtr = mesh.getNormalsPtr();
     const idxPtr = mesh.getIndicesPtr();
@@ -305,6 +309,8 @@ async function runParse(task) {
       parseDuration: parseMs,
       hasNormals: normals.length === positions.length,
       faceCount: faces.length,
+      lod: useRelative ? 'relative/0.003' : 'absolute/' + linearDeflection,
+      diag,
     };
 
     progress('done', 100);

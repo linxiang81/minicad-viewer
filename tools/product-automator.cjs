@@ -92,6 +92,7 @@ const GOLDEN = {
           if (ms && ms.measures) {
             rec.measures = { volume: ms.measures.volume, area: ms.measures.area, length: ms.measures.length, triangleCount: ms.measures.triangleCount, positionCount: ms.measures.positionCount };
             rec.bbox = ms.bbox;
+            rec.metadata = ms.metadata;
             if (g.volume != null) {
               const relErr = (a, b) => Math.abs(a - b) / Math.max(Math.abs(a), Math.abs(b), 1e-12);
               const errs = {
@@ -169,10 +170,23 @@ const GOLDEN = {
             console.log(`  modeView: ${JSON.stringify(mv)} => ${rec.modeViewPass ? 'MODEVIEW PASS' : 'MODEVIEW FAIL'}`);
           } else { rec.modeViewPass = false; }
         } catch (e) { rec.modeViewErr = e.message; }
+        // 主题切换：亮色下清屏色应变亮，且仍可渲染
+        try {
+          await p.callMethod('dismissGuide');
+          const darkPr = await p.callMethod('__probeRender');
+          await p.callMethod('toggleTheme');
+          const lightPr = await p.callMethod('__probeRender');
+          rec.themeProbe = { darkCorner: darkPr && darkPr.corner, lightCorner: lightPr && lightPr.corner };
+          const darkOk = darkPr && darkPr.corner && darkPr.corner[0] < 60;
+          const lightOk = lightPr && lightPr.corner && lightPr.corner[0] > 200;
+          rec.themePass = !!(darkOk && lightOk && lightPr.nonBg > 0);
+          await p.callMethod('toggleTheme'); // 切回暗色
+          console.log(`  theme corners: ${JSON.stringify(rec.themeProbe)} => ${rec.themePass ? 'THEME PASS' : 'THEME FAIL'}`);
+        } catch (e) { rec.themeErr = e.message; }
         // 汇总所有子项
         const fails = [];
         if (!rec.geometryOk) fails.push('geometry');
-        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass']
+        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass']
           .forEach((k) => { if (rec[k] === false) fails.push(k); });
         rec.failedChecks = fails;
         rec.ok = fails.length === 0;

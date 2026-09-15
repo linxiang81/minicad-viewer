@@ -251,6 +251,7 @@ function createViewer(canvas, opts) {
   }
 
   function setGrid(on) {
+    gridOn = !!on;
     if (on) {
       if (grid) { grid.visible = true; dirty = true; return; }
       const bbox = lastModel && lastModel.bbox;
@@ -259,7 +260,8 @@ function createViewer(canvas, opts) {
         Math.abs(bbox.max[1] - bbox.min[1]),
         Math.abs(bbox.max[2] - bbox.min[2])) : 100;
       const size = Math.max(max * 2, 10);
-      grid = new THREE.GridHelper(size, 10, 0x2a3a5c, 0x16223a);
+      const c = THEMES[theme];
+      grid = new THREE.GridHelper(size, 10, c.gridMain, c.gridSub);
       if (bbox) grid.position.y = bbox.min[1];
       scene.add(grid);
     } else if (grid) {
@@ -380,6 +382,30 @@ function createViewer(canvas, opts) {
   // ── 两点测距可视化（连线 + 端点标记）──
   let measureLine = null;
   let measureMarkers = null;
+  let gridOn = false;
+  let theme = 'dark';
+  const THEMES = {
+    dark: { bg: 0x0b1220, mesh: 0x9fb3c8, edge: 0x7dd3fc, gridMain: 0x2a3a5c, gridSub: 0x16223a },
+    light: { bg: 0xf2f5fb, mesh: 0x8ea3bd, edge: 0x1d4ed8, gridMain: 0xb9c6da, gridSub: 0xd9e2f0 },
+  };
+
+  function setTheme(t) {
+    theme = t === 'light' ? 'light' : 'dark';
+    const c = THEMES[theme];
+    try { renderer.setClearColor(c.bg, 1); } catch (e) {}
+    scene.background = new THREE.Color(c.bg);
+    if (solidMesh) solidMesh.material.color.setHex(c.mesh);
+    if (edgeLines) edgeLines.material.color.setHex(c.edge);
+    // GridHelper 颜色烘焙在顶点色里 → 重建
+    if (grid) {
+      scene.remove(grid);
+      grid.geometry.dispose(); grid.material.dispose();
+      grid = null;
+      if (gridOn) { gridOn = false; setGrid(true); }
+    }
+    dirty = true;
+  }
+
   function setMeasurePoints(pts) {
     if (!measureLine) {
       const lg = new THREE.BufferGeometry();
@@ -520,6 +546,10 @@ function createViewer(canvas, opts) {
         if (Math.abs(px[0] - bgv[0]) + Math.abs(px[1] - bgv[1]) + Math.abs(px[2] - bgv[2]) > 24) nonBg++;
       }
       info.nonBg = nonBg;
+      // 角落像素（WebGL 缓冲区内的清屏色，未被 DOM 遮罩影响）
+      const corner = new Uint8Array(4);
+      gl.readPixels(3, h - 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, corner);
+      info.corner = [corner[0], corner[1], corner[2]];
     } catch (e) {
       info.err = String((e && e.message) || e);
     }
@@ -573,7 +603,7 @@ function createViewer(canvas, opts) {
   }
 
   return {
-    setModel, setMode, setView, fitView, setGrid,
+    setModel, setMode, setView, fitView, setGrid, setTheme,
     pickEdge, clearPick, pickFace, clearPickFace, edgeMidScreen, setHighlightFace,
     setMeasurePoints, clearMeasure,
     touchStart, touchMove, touchEnd,

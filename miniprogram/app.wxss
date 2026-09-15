@@ -1,4 +1,4 @@
-/* 全局基础样式 —— 暗色主题为主，亮色可后续扩展 */
+/* 全局基础样式 —— 暗色为默认，亮色由 .theme-light 覆盖 */
 page {
   --bg: #0b1220;
   --bg-elev: #111a2e;
@@ -17,6 +17,25 @@ page {
   font-size: 30rpx;
   line-height: 1.5;
 }
+
+/* 亮色主题：同一变量名覆盖，组件无需改动 */
+.theme-light {
+  --bg: #f2f5fb;
+  --bg-elev: #ffffff;
+  --bg-elev2: #e8eefb;
+  --fg: #0f172a;
+  --fg-dim: #5b6b86;
+  --fg-mute: #7a8aa3;
+  --accent: #2563eb;
+  --accent-2: #1d4ed8;
+  --danger: #dc2626;
+  --ok: #16a34a;
+  --border: #d9e2f0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.page-root { min-height: 100vh; background: var(--bg); color: var(--fg); }
 
 view, text, button { box-sizing: border-box; }
 
