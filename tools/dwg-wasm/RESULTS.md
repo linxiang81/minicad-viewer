@@ -115,7 +115,7 @@ WSL 侧实际用到/产生的目录（`build.sh` 已把上游钉在固定 commit
 | 目录 | 用途 | 来源 / 版本 |
 |---|---|---|
 | `~/libredwg-src` | **唯一第三方源码**（LibreDWG） | `git clone https://github.com/LibreDWG/libredwg.git`，钉在 `34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43`（2026-09-10）。**未被修改**：`git status` 干净，无本地补丁 |
-| `~/emsdk` | Emscripten 工具链 | emcc **5.0.3**（`285c424dfa9e83b03cf8490c65ceadb7c45f28eb`），此前 OCCT 构建已安装 |
+| `~/emsdk` | Emscripten 工具链 | 已安装 SDK **5.0.3**（`285c424dfa9e83b03cf8490c65ceadb7c45f28eb`）；emsdk 仓库本身在 `5eb0bde7`。此前 OCCT 构建已安装 |
 | `~/libredwg-build-wasm` | wasm 构建目录（out-of-source） | `emcmake cmake` + cmake 3.28.3；产出 `libredwg.a`（15.4 MB 静态库）与 `src/config.h` |
 | `~/libredwg-build-native` | 本机 gcc 构建，用于生成测试件与 golden | 同一份源码；产出 `dwg2dxf` / `dwgread` / `dxf2dwg` / `dwgwrite` |
 | `~/dwg-wasm-out` | 最终 wasm 产物（**仓库外**，GPL-3 边界） | `libredwg.js` 63,802 B、`libredwg.wasm` 5,307,980 B、`libredwg.wasm.br` 757,041 B |
@@ -156,4 +156,31 @@ fixture 的 DXF 也同样带上（`999 LibreDWG 31216a3` 注释）→ fixture �
 **验证**：清空构建目录重建后再连续构建一次，`libredwg.wasm` 与 `libredwg.wasm.br` **逐字节一致**
 （`cmp` 无差异），且 DXF 头部注释为 `999 LibreDWG 0.14.8597-0-g34f02f5`；golden 数值不变
 （plan 4 实体/125 段/总长 432.756757，solid 1 实体/总长 50）。
+
+### 复现需要什么（环境锁定）
+
+**不需要**把 `libredwg-src` 提交进本仓库：`build.sh` 会自行 clone 并按钉住的 commit checkout
+（第三方源码入库会带来体积与许可问题，见 `AGENTS.md` §R3/R6）。要复现，只需保证下面几项：
+
+| 项 | 已验证值 | 说明 |
+|---|---|---|
+| LibreDWG 源码 | `34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43`（tag `0.14.8597`） | 已钉在 `build.sh` 的 `REF`；脚本负责 clone + checkout，**无需入库** |
+| Emscripten | **5.0.3**（`285c424d…`） | 装在 `~/emsdk`（独立 git 仓库，repo `5eb0bde7`）；换 emcc 版本会改变 codegen → 脚本已加版本告警 |
+| cmake | 3.28.3 | 影响 `config.h` 的探测结果 |
+| gcc / Node | 13.3.0 / v20.20.2 | gcc 仅 native 侧（fixture、golden、blockstats）；Node 负责 brotli 打包与全部校验脚本 |
+| brotli | Node zlib、q11 | 参数写死在 `brotli.cjs` |
+
+两档「复现」要分开看：
+
+- **功能复现**（产出等价产物、能过测试）：钉住 LibreDWG commit + 任一相近 emcc 即可。
+  `tools/dwg-node-test.cjs` 校验的是**入库产物本身**，所以换环境也能给出结论。
+- **字节复现**（hash 与入库一致）：必须 LibreDWG 同 commit + **emcc 5.0.3** + 同一 cmake/gcc +
+  脚本内固定 flags 与 brotli q11。本机已实测同环境连续两次构建逐字节一致。
+
+脚本自带的三个防呆：
+
+1. cmake 必须在 `$SRC` 内运行（否则版本探测会抓到别的仓库 HEAD，见上文）；
+2. 构建后校验 `PACKAGE_VERSION` 必须指向钉住的 commit，否则告警；
+3. emcc 版本 ≠ 5.0.3 时告警（提示「功能等价但 hash 不可比」）。
+
 

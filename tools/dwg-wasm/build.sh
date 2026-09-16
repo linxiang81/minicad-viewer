@@ -19,9 +19,16 @@ OUT="${DWGWASM_OUT:-$HOME/dwg-wasm-out}"
 # 升级步骤：改这里的 REF → 重新构建 → 跑 tools/dwg-node-test.cjs 与语料扫描
 # （tools/dwg-wasm/corpus-scan.cjs）→ 把新的 wasm.br / glue 复制进产品目录并提交。
 REF="${LIBREDWG_REF:-34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43}"
+# 已验证的 Emscripten：换版本会改变 codegen/体积 → 产物字节可能不同（功能等价）
+VERIFIED_EMCC="${VERIFIED_EMCC:-5.0.3}"
 
 # shellcheck disable=SC1090
 source "$HOME/emsdk/emsdk_env.sh" >/dev/null 2>&1
+
+emcc_ver="$(emcc --version | head -1 | sed -n 's/.* \([0-9][0-9.]*\) (.*/\1/p')"
+if [ "$emcc_ver" != "$VERIFIED_EMCC" ]; then
+  echo "warn: emcc $emcc_ver != 已验证的 $VERIFIED_EMCC —— 产物功能应等价但字节可能不同（无法与已提交产物比对 hash）" >&2
+fi
 
 if [ ! -d "$SRC/.git" ]; then
   git clone --quiet https://github.com/LibreDWG/libredwg.git "$SRC"
