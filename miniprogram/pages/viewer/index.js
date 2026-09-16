@@ -239,12 +239,15 @@ Page({
       this.bridge.onProgress((m) => this.onWorkerProgress(m));
       this.setProgress('初始化 3D 内核…', 5);
       if (p.format === 'step' || p.format === 'brep') {
+        // 先直接初始化：分包已缓存时 preloadRule（pages/viewer/index → pkg-step）会静默挂载，
+        // 这里一次成功，不出现任何占位页。
         try {
           await this.bridge.ensureReady();
         } catch (e1) {
-          // 分包可能未下载：导航预热后重试一次（POC 实测通常无需此步）
+          // 分包缺失/下载中（首次或微信清过缓存）：导航到占位页触发下载，再重建 Worker 重试一次。
+          // 占位页已与加载态同色同形，不再有暗色页面闪烁。
           this.lastStage = 'init-retry';
-          this.setProgress('下载解析组件…', 8);
+          this.setProgress('准备解析组件…', 8);
           try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
           try { this.bridge.dispose(); } catch (_) {}
           this.bridge = createBridge();

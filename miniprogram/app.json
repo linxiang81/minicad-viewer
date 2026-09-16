@@ -25,6 +25,12 @@
       "packages": [
         "pkg-cad"
       ]
+    },
+    "pages/viewer/index": {
+      "network": "all",
+      "packages": [
+        "pkg-step"
+      ]
     }
   },
   "workers": "workers",
