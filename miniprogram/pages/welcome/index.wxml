@@ -25,19 +25,22 @@
     <view wx:else class="empty muted">打开过的模型会显示在这里，可离线查看</view>
   </view>
 
-  <view class="section">
-    <view class="sec-title">示例模型（模拟器自测）</view>
-    <view class="samples">
-      <view class="sample card" data-key="box.step" bindtap="onLoadSample">方盒 STEP</view>
-      <view class="sample card" data-key="box.brep" bindtap="onLoadSample">方盒 BREP</view>
-      <view class="sample card" data-key="compound.step" bindtap="onLoadSample">复合体 STEP</view>
-      <view class="sample card" data-key="box.stl" bindtap="onLoadSample">方盒 STL</view>
-      <view class="sample card" data-key="plan.dxf" bindtap="onLoadSample">图纸 DXF</view>
-      <view class="sample card" data-key="plan.dwg" bindtap="onLoadSample">图纸 DWG</view>
-      <view class="sample card" data-key="solid.dwg" bindtap="onLoadSample">3D 实体 DWG</view>
-      <view class="sample card" data-key="box.gltf" bindtap="onLoadSample">方盒 glTF</view>
-      <view class="sample card" data-key="box.glb" bindtap="onLoadSample">方盒 GLB</view>
+  <!-- 自测区（示例入口 + dev 链路）：仅开发态显示，客户使用（体验版/正式版）整体隐藏，见 core/debug.js -->
+  <block wx:if="{{showSelfTest}}">
+    <view class="section">
+      <view class="sec-title">示例模型（模拟器自测）</view>
+      <view class="samples">
+        <view class="sample card" data-key="box.step" bindtap="onLoadSample">方盒 STEP</view>
+        <view class="sample card" data-key="box.brep" bindtap="onLoadSample">方盒 BREP</view>
+        <view class="sample card" data-key="compound.step" bindtap="onLoadSample">复合体 STEP</view>
+        <view class="sample card" data-key="box.stl" bindtap="onLoadSample">方盒 STL</view>
+        <view class="sample card" data-key="plan.dxf" bindtap="onLoadSample">图纸 DXF</view>
+        <view class="sample card" data-key="plan.dwg" bindtap="onLoadSample">图纸 DWG</view>
+        <view class="sample card" data-key="solid.dwg" bindtap="onLoadSample">3D 实体 DWG</view>
+        <view class="sample card" data-key="box.gltf" bindtap="onLoadSample">方盒 glTF</view>
+        <view class="sample card" data-key="box.glb" bindtap="onLoadSample">方盒 GLB</view>
+      </view>
+      <view class="sample card dev" bindtap="onForwardTest">模拟聊天转发（dev）</view>
     </view>
-    <view class="sample card dev" bindtap="onForwardTest">模拟聊天转发（dev）</view>
-  </view>
+  </block>
 </view>

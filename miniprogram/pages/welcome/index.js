@@ -2,6 +2,7 @@
 const history = require('../../core/history');
 const { pickFile, saveToUserData, writeBufferToUserData, detectFormat, UnsupportedError } = require('../../core/file-intake');
 const samples = require('../../assets/samples');
+const debug = require('../../core/debug');
 const log = require('../../core/log');
 const feedback = require('../../core/feedback');
 
@@ -22,9 +23,11 @@ function fileReadEvent(phase, ext, e) {
 }
 
 Page({
-  data: { history: [], hasHistory: false, loading: false, tip: '' },
+  data: { history: [], hasHistory: false, loading: false, tip: '', showSelfTest: false },
 
   onLoad() {
+    // 开发态（develop）才显示底部自测区；体验版/正式版（客户使用）隐藏，见 core/debug.js
+    this.setData({ showSelfTest: debug.isDebug() });
     this.refresh();
   },
   onShow() { this.refresh(); },

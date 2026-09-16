@@ -329,5 +329,31 @@ function freshLog(wxMock) {
   ok('DWG：文件名脱敏（.dwg 进 <file>）', !/plan\.dwg/.test(info[1] || '') && /<file>/.test(info[1] || ''), info[1]);
 }
 
+// ── debug.js：开发态 / 客户使用态开关 ──
+const DEBUG_PATH = path.join(ROOT, 'core/debug.js');
+const { decide } = require(DEBUG_PATH);
+ok('自测开关 develop → 显示', decide('develop', null) === true);
+ok('自测开关 trial（体验版）→ 隐藏', decide('trial', null) === false);
+ok('自测开关 release → 隐藏', decide('release', null) === false);
+ok('自测开关 环境未知 → 隐藏（不泄漏）', decide('', null) === false);
+ok('自测开关 FORCE=true 可覆盖 release', decide('release', true) === true);
+ok('自测开关 FORCE=false 可覆盖 develop', decide('develop', false) === false);
+function freshDebug(wxMock) {
+  global.wx = wxMock;
+  delete require.cache[require.resolve(DEBUG_PATH)];
+  return require(DEBUG_PATH);
+}
+ok('isDebug() develop 环境为 true', freshDebug(mockWx('develop').wxMock).isDebug() === true);
+ok('isDebug() 体验版为 false', freshDebug(mockWx('trial').wxMock).isDebug() === false);
+ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug() === false);
+{
+  const saved = global.wx;
+  delete global.wx;
+  delete require.cache[require.resolve(DEBUG_PATH)];
+  const d = require(DEBUG_PATH);
+  ok('isDebug() 无 wx 时 false（自测内容不上线）', d.isDebug() === false);
+  global.wx = saved;
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

@@ -1,0 +1,38 @@
+// debug.js — 调试/自测开关（唯一来源）
+//
+// 影响范围：`isDebug()` 为 true 时，首页（pages/welcome）显示「示例模型（模拟器自测）」
+// 整块内容——9 个格式示例入口 + 「模拟聊天转发（dev）」；为 false 时该块整体不渲染。
+// 内容仍保留在 wxml 中，只隐藏不移除（便于随时恢复自测）。
+//
+// 判定优先级：FORCE（显式覆盖，null = 不覆盖）> 运行环境 envVersion：
+//   develop（开发者工具 / 预览 / 真机调试）→ 开发态（显示）
+//   trial（体验版）、release（正式版）→ 客户使用态（隐藏）
+// 即「开发」与「客户使用」的分界是 develop；体验版也算客户使用，不显示自测区。
+// 因此**发布无需改代码**；只有需要「develop 下也隐藏」或「客户环境强制显示」时才改 FORCE。
+const FORCE = null; // null = 按运行环境判定（develop 显示；体验版/正式版隐藏）
+
+let cached = null;
+
+function envVersion() {
+  try {
+    const ai = typeof wx !== 'undefined' && typeof wx.getAccountInfoSync === 'function'
+      ? wx.getAccountInfoSync()
+      : null;
+    return (ai && ai.miniProgram && ai.miniProgram.envVersion) || '';
+  } catch (e) {
+    return '';
+  }
+}
+
+// 纯函数（便于单测）：force 为布尔时优先；环境取不到时按客户态处理（宁可不显示自测内容）
+function decide(env, force) {
+  if (typeof force === 'boolean') return force;
+  return env === 'develop';
+}
+
+function isDebug() {
+  if (cached === null) cached = decide(envVersion(), FORCE);
+  return cached;
+}
+
+module.exports = { isDebug, envVersion, decide, FORCE };
