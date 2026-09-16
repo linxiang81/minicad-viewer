@@ -98,6 +98,8 @@ const ok = (name, cond, extra) => {
   const g3 = await run('G3Q');
   ok('G3 spin 探针完成', g3.pass === 1 && g3.runs[0].spin && g3.runs[0].spin.iterations > 0, g3.failed);
   ok('G2 churn 探针完成', g2.pass === 1 && g2.runs[0].churn && g2.runs[0].churn.iterations === 200000, g2.failed);
+  ok('G2 形状数稳定，最终归零', g2.runs[0].churn && g2.runs[0].churn.checkpoints.every((p) => p.shapeCount === 1)
+    && g2.runs[0].churn.afterReleaseAll.shapeCount === 0, g2.runs[0].churn);
   const t1 = await run('T1');
   const t1r = t1.runs[0];
   ok('T1 截断扫描完成', t1.pass === 1 && Array.isArray(t1r.sweep) && t1r.sweep.length >= 1, t1.failed);
@@ -123,8 +125,9 @@ const ok = (name, cond, extra) => {
         if (d.error && /诊断完成/.test(String(d.error))) { rep = await p2.callMethod('__diagExport'); break; }
       }
       const lr = rep && rep.lastDiagReport;
-      ok('diag=1 入口完成实验', !!(lr && lr.runs && lr.runs.length >= 6 && lr.device), { failed: lr && lr.failed, runs: lr && lr.runs && lr.runs.length, hasDevice: !!(lr && lr.device) });
-      ok('diag=1 六项实验全通过', !!(lr && lr.total >= 6 && lr.pass === lr.total), lr && { pass: lr.pass, total: lr.total, failed: lr.failed });
+      ok('diag=1 入口仅跑 B0/B1/G2，携带新构建号', !!(lr && lr.runs && lr.runs.map((r) => r.experiment).join(',') === 'B0,B1,G2'
+        && lr.device && lr.build === 'diag-20260916-churn-release-v1'), { failed: lr && lr.failed, runs: lr && lr.runs && lr.runs.length, hasDevice: !!(lr && lr.device) });
+      ok('diag=1 三项实验全通过', !!(lr && lr.total === 3 && lr.pass === lr.total), lr && { pass: lr.pass, total: lr.total, failed: lr.failed });
     } else {
       ok('diag=1 入口完成实验', false, 'no savedPath');
     }

@@ -96,6 +96,10 @@ function createBridge() {
         if (obj.stage && (String(obj.stage).indexOf('grow:') === 0 || String(obj.stage).indexOf('churn:') === 0 || String(obj.stage).indexOf('spin:') === 0)) {
           const rec = { kind: 'stage', taskId: obj.id == null ? null : obj.id, stage: obj.stage, phase: 'grow' };
           if (typeof obj.wasmBytes === 'number') rec.wasmBytes = obj.wasmBytes;
+          if (typeof obj.shapeCount === 'number') rec.shapeCount = obj.shapeCount;
+          if (typeof obj.iterations === 'number') rec.iterations = obj.iterations;
+          if (typeof obj.elapsedMs === 'number') rec.elapsedMs = obj.elapsedMs;
+          if (obj.mode === 'release' || obj.mode === 'retain') rec.mode = obj.mode;
           persistTrail(rec);
         }
         progressCbs.forEach((cb) => { try { cb(obj); } catch (_) {} });
@@ -184,6 +188,7 @@ function createBridge() {
     err.zh = c.zh;
     err.raw = msg;
     if (obj) err.stage = obj.stage || null;
+    if (obj && obj.stats) err.probeStats = obj.stats;
     return err;
   }
 
@@ -192,6 +197,9 @@ function createBridge() {
   function diagExtra(obj) {
     const d = obj && obj.diagnostics;
     const out = {};
+    if (typeof obj.wasmBytes === 'number') out.wasmBytes = obj.wasmBytes;
+    if (typeof obj.shapeCount === 'number') out.shapeCount = obj.shapeCount;
+    if (obj.mode === 'release' || obj.mode === 'retain') out.mode = obj.mode;
     if (d && d.memory && typeof d.memory.bytes === 'number') out.wasmBytes = d.memory.bytes;
     if (d && d.geometry && typeof d.geometry.placeholderCalls === 'number') out.placeholderCalls = d.geometry.placeholderCalls;
     return out;
@@ -295,7 +303,7 @@ function createBridge() {
   }
 
   // D3 实验：让 Worker 在小形状上循环分配/释放（探针后 Worker 应关闭）
-  function churnProbe(text, iterations) {
+  function churnProbe(text, iterations, mode) {
     if (state === 'closed') return Promise.reject(new Error('桥接层已关闭，不能复用'));
     if (state !== 'ready') return Promise.reject(new Error('3D 内核未就绪'));
     const id = nextId++;
@@ -303,7 +311,7 @@ function createBridge() {
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject, timer: null });
       try {
-        worker.postMessage({ type: 'churn-probe', id, text, iterations });
+        worker.postMessage({ type: 'churn-probe', id, text, iterations, mode: mode === 'retain' ? 'retain' : 'release' });
       } catch (e) {
         settlePending(id, false, new Error('发送 churn 探针失败：' + (e && e.message)));
       }

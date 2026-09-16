@@ -621,27 +621,52 @@ worker.onMessage(function (obj) {
     return;
   }
   if (task.type === 'churn-probe') {
-    // D3 实验：小形状上循环「wasm 内分配/释放」（getSubShapes + delete），
-    // 验证原生侧内存是否随分配次数累积（Node 可跑数百万次；设备若中途死亡即实锤）
+    // vector.delete() 不释放 getSubShapes 注册的 arena 句柄；保留模式仅用于对照旧探针。
+    const mode = task.mode === 'retain' ? 'retain' : 'release';
+    const stats = { mode, iterations: 0, sampleHash: hashText(task.text || ''), checkpoints: [],
+      nativeProcessBytes: null, allocatorLiveBytes: null, allocatorFreeBytes: null, allocatorLargestFreeBlock: null };
+    const t0 = Date.now();
+    const snapshot = () => ({ iterations: stats.iterations, ms: Date.now() - t0,
+      wasmBytes: wasmMemory ? wasmMemory.buffer.byteLength : null, shapeCount: kernel.getShapeCount() });
     try {
-      let shapeId = null;
-      try { shapeId = kernel.importStep(task.text); } catch (e) { shapeId = null; }
-      if (shapeId == null) {
-        post({ type: 'error', id: task.id, stage: 'churn-probe', message: 'churn 前置 import 失败' });
-        return;
-      }
+      const shapeId = kernel.importStep(task.text);
       const total = Math.max(1000, Math.min(2000000, task.iterations || 200000));
-      const t0 = Date.now();
+      const interval = Math.max(8192, Math.ceil(total / 32));
+      stats.before = snapshot();
+      const checkpoint = () => {
+        const point = snapshot();
+        stats.checkpoints.push(point);
+        post({ type: 'progress', id: task.id, stage: 'churn:' + stats.iterations,
+          mode, iterations: point.iterations, elapsedMs: point.ms,
+          shapeCount: point.shapeCount, wasmBytes: point.wasmBytes, total });
+        if (mode === 'release' && point.shapeCount !== stats.before.shapeCount) {
+          throw new Error('子形状未完全释放，终止诊断');
+        }
+      };
+      checkpoint();
       for (let i = 0; i < total; i++) {
         const v = kernel.getSubShapes(shapeId, 'edge');
-        v.size();
-        v.delete();
-        if ((i & 0x1fff) === 0) post({ type: 'progress', id: task.id, stage: 'churn:' + i, wasmBytes: wasmMemory ? wasmMemory.buffer.byteLength : null });
+        try {
+          const n = v.size();
+          if (mode === 'release') for (let j = 0; j < n; j++) kernel.release(v.get(j));
+        } finally { v.delete(); }
+        stats.iterations = i + 1;
+        if (stats.iterations % interval === 0 || stats.iterations === total) checkpoint();
       }
-      try { kernel.releaseAll(); } catch (_) {}
-      post({ type: 'stage-result', id: task.id, stage: 'churn-ok', stats: { iterations: total, ms: Date.now() - t0 } });
+      stats.beforeReleaseAll = snapshot();
+      kernel.releaseAll();
+      stats.afterReleaseAll = snapshot();
+      stats.ms = Date.now() - t0;
+      if (stats.afterReleaseAll.shapeCount !== 0) throw new Error('内核形状未清空，终止诊断');
+      post({ type: 'stage-result', id: task.id, stage: 'churn-ok', stats,
+        wasmBytes: stats.afterReleaseAll.wasmBytes, shapeCount: stats.afterReleaseAll.shapeCount, mode });
     } catch (e) {
-      post({ type: 'error', id: task.id, stage: 'churn-probe', message: decodeError(e) });
+      stats.ms = Date.now() - t0;
+      try { stats.failure = snapshot(); } catch (_) {}
+      try { kernel.releaseAll(); } catch (_) {}
+      post({ type: 'error', id: task.id, stage: 'churn-probe', message: decodeError(e), stats, mode,
+        wasmBytes: stats.failure ? stats.failure.wasmBytes : null,
+        shapeCount: stats.failure ? stats.failure.shapeCount : null });
     }
     return;
   }

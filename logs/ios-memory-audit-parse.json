@@ -1,0 +1,299 @@
+{
+  "at": "2026-09-16T12:31:50.803Z",
+  "mode": "parse",
+  "runtime": "v24.11.1",
+  "platform": "win32",
+  "sample": {
+    "file": "06L.stp",
+    "bytes": 5797200,
+    "sha256": "7bc8d66b2ad9367004f266450f5b092ddd135152f734f2b0993bdaafa668bab8"
+  },
+  "wasm": {
+    "pkg-cad/occt-primary.wasm.br": "b8e39ae42b370c7e09d8c9592480ee8c4ad9d4c21450a55d77f237485e8a9f83",
+    "pkg-step/occt-secondary.wasm.br": "60e081e2179059d727e9ae8f3e8abec820a5fcb7db7770f7ccc285fa36cecdf3"
+  },
+  "snapshots": [
+    {
+      "stage": "ready",
+      "ms": 87,
+      "wasmBytes": 33554432,
+      "node": {
+        "rss": 107819008,
+        "heapTotal": 22196224,
+        "heapUsed": 14681888,
+        "external": 57169499,
+        "arrayBuffers": 21800245
+      }
+    },
+    {
+      "stage": "import:enter",
+      "ms": 112,
+      "wasmBytes": 33554432,
+      "node": {
+        "rss": 114126848,
+        "heapTotal": 22196224,
+        "heapUsed": 15007424,
+        "external": 62966739,
+        "arrayBuffers": 21800245
+      }
+    },
+    {
+      "stage": "measure:enter",
+      "ms": 7873,
+      "wasmBytes": 58064896,
+      "node": {
+        "rss": 167055360,
+        "heapTotal": 23506944,
+        "heapUsed": 16087304,
+        "external": 77291061,
+        "arrayBuffers": 11614103
+      }
+    },
+    {
+      "stage": "edges:enter",
+      "ms": 19333,
+      "wasmBytes": 58064896,
+      "node": {
+        "rss": 177377280,
+        "heapTotal": 31895552,
+        "heapUsed": 15661352,
+        "external": 77291061,
+        "arrayBuffers": 11614103
+      }
+    },
+    {
+      "stage": "faces:enter",
+      "ms": 19501,
+      "wasmBytes": 58064896,
+      "node": {
+        "rss": 181633024,
+        "heapTotal": 35041280,
+        "heapUsed": 21567352,
+        "external": 77730141,
+        "arrayBuffers": 12053183
+      }
+    },
+    {
+      "stage": "tessellate:enter",
+      "ms": 27791,
+      "wasmBytes": 58064896,
+      "node": {
+        "rss": 182104064,
+        "heapTotal": 35041280,
+        "heapUsed": 22998928,
+        "external": 77730141,
+        "arrayBuffers": 12053183
+      }
+    },
+    {
+      "stage": "result",
+      "ms": 28991,
+      "wasmBytes": 173670400,
+      "node": {
+        "rss": 286203904,
+        "heapTotal": 34779136,
+        "heapUsed": 19187704,
+        "external": 189240195,
+        "arrayBuffers": 13756259
+      }
+    }
+  ],
+  "growth": [
+    {
+      "beforeBytes": 33554432,
+      "deltaPages": 103,
+      "ok": true,
+      "afterBytes": 40304640
+    },
+    {
+      "beforeBytes": 40304640,
+      "deltaPages": 123,
+      "ok": true,
+      "afterBytes": 48365568
+    },
+    {
+      "beforeBytes": 48365568,
+      "deltaPages": 148,
+      "ok": true,
+      "afterBytes": 58064896
+    },
+    {
+      "beforeBytes": 58064896,
+      "deltaPages": 178,
+      "ok": true,
+      "afterBytes": 69730304
+    },
+    {
+      "beforeBytes": 69730304,
+      "deltaPages": 213,
+      "ok": true,
+      "afterBytes": 83689472
+    },
+    {
+      "beforeBytes": 83689472,
+      "deltaPages": 256,
+      "ok": true,
+      "afterBytes": 100466688
+    },
+    {
+      "beforeBytes": 100466688,
+      "deltaPages": 307,
+      "ok": true,
+      "afterBytes": 120586240
+    },
+    {
+      "beforeBytes": 120586240,
+      "deltaPages": 368,
+      "ok": true,
+      "afterBytes": 144703488
+    },
+    {
+      "beforeBytes": 144703488,
+      "deltaPages": 442,
+      "ok": true,
+      "afterBytes": 173670400
+    }
+  ],
+  "nativeIOSBytes": null,
+  "allocatorLiveBytes": null,
+  "result": {
+    "type": "result",
+    "id": 1,
+    "statsOnly": true,
+    "mesh": {
+      "positionBytes": 563304,
+      "normalBytes": 563304,
+      "indexBytes": 560520
+    },
+    "edges": null,
+    "faces": null,
+    "edgePoints": {
+      "bytes": 394896,
+      "length": 98724
+    },
+    "edgeGroups": {
+      "bytes": 44184,
+      "length": 11046
+    },
+    "faceGroups": {
+      "bytes": 15948,
+      "length": 3987
+    },
+    "bbox": {
+      "min": [
+        -17.675334159552506,
+        -11.656086738616999,
+        -0.12552803151346
+      ],
+      "max": [
+        20.664929788609502,
+        14.346294239374002,
+        35.57524632282381
+      ]
+    },
+    "measures": {
+      "shapeType": "compound",
+      "volume": 10565.60385860385,
+      "area": 19381.83319880553,
+      "length": 23776.47215082719,
+      "edgeCount": 3682,
+      "triangleCount": 46710,
+      "positionCount": 46942,
+      "surfaceArea": 19381.83319880553
+    },
+    "metadata": {
+      "parseDuration": 7785,
+      "hasNormals": true,
+      "faceCount": 1329,
+      "lod": "absolute/0.1",
+      "remesh": 0,
+      "diag": 58.48627997777449,
+      "edgePointBudget": "full"
+    },
+    "diagnostics": {
+      "runId": "task-1",
+      "scope": "worker",
+      "startedAt": 1789561910894,
+      "endedAt": null,
+      "durationMs": 28902,
+      "lastStage": "release",
+      "stages": [
+        {
+          "name": "import",
+          "ms": 7760,
+          "status": "ok",
+          "detail": null
+        },
+        {
+          "name": "measure",
+          "ms": 11460,
+          "status": "ok",
+          "detail": null
+        },
+        {
+          "name": "edges",
+          "ms": 168,
+          "status": "ok",
+          "detail": null
+        },
+        {
+          "name": "faces",
+          "ms": 8290,
+          "status": "ok",
+          "detail": null
+        },
+        {
+          "name": "tessellate",
+          "ms": 1184,
+          "status": "ok",
+          "detail": {
+            "triangles": 46710
+          }
+        },
+        {
+          "name": "release",
+          "ms": 14,
+          "status": "ok",
+          "detail": null
+        }
+      ],
+      "events": [],
+      "objects": {
+        "live": {
+          "embind": 0
+        },
+        "peak": {
+          "embind": 3
+        },
+        "created": {
+          "embind": 43957
+        }
+      },
+      "geometry": {
+        "fileBytes": 5797200,
+        "sampleHash": "fnv1a-1e97a9ce-c2ae0ce0",
+        "edgeCount": 3682,
+        "edgePoints": 32908,
+        "edgePointBudget": "full",
+        "faceCount": 1329,
+        "triangleCount": 46710,
+        "positionCount": 46942,
+        "remesh": 0,
+        "lod": "absolute/0.1",
+        "copies": {
+          "uniqueBuffers": 6,
+          "bytes": 2142156
+        },
+        "placeholderCalls": 0
+      },
+      "memory": {
+        "label": "wasm",
+        "bytes": 173670400,
+        "at": 1789561939796
+      },
+      "failure": null,
+      "device": null
+    }
+  },
+  "pass": true
+}

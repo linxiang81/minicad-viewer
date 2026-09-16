@@ -66,7 +66,7 @@ function makeKernel() {
     });
   }
   const kernel = {
-    importStep() { call('importStep'); return 1; },
+    importStep() { call('importStep'); state.shapeCount = 1; return 1; },
     fromBREP() { call('fromBREP'); return 1; },
     getShapeType() { return 'solid'; },
     getVolume() { return 6000; },
@@ -75,6 +75,7 @@ function makeKernel() {
     getBoundingBox() { return { xmin: 0, ymin: 0, zmin: 0, xmax: 10, ymax: 20, zmax: 30 }; },
     getSubShapes(id, kind) {
       call('getSubShapes');
+      state.shapeCount = (state.shapeCount || 0) + (kind === 'edge' ? 2 : 1);
       if (kind === 'edge') return owned('edges', { size: () => 2, get: (i) => 10 + i });
       return owned('faces', { size: () => 1, get: () => 20 });
     },
@@ -87,7 +88,9 @@ function makeKernel() {
     hashCode() { return 7; },
     tessellate() { call('tessellate'); return mesh(); },
     tessellateRelative() { call('tessellateRelative'); return mesh(); },
-    releaseAll() { state.releaseAll++; },
+    release() { call('release'); state.shapeCount--; },
+    getShapeCount() { return state.shapeCount || 0; },
+    releaseAll() { state.releaseAll++; state.shapeCount = 0; },
   };
   return { kernel, state };
 }
@@ -266,8 +269,25 @@ global.WXWebAssembly = {
   workerOnMessage({ type: 'churn-probe', id: 31, text: 'ISO-10303-21;', iterations: 2000 });
   const churnRes = await waitFor(() => messages.find((m) => m.type === 'stage-result' || (m.type === 'error' && m.stage === 'churn-probe')));
   ok('churn-probe → churn-ok', churnRes.type === 'stage-result' && churnRes.stage === 'churn-ok' && churnRes.stats.iterations === 2000, churnRes);
+  ok('churn 完整释放句柄：每个检查点仅留根形状', churnRes.stats.mode === 'release'
+    && churnRes.stats.checkpoints.every((p) => p.shapeCount === 1) && churnRes.stats.afterReleaseAll.shapeCount === 0, churnRes.stats);
+  ok('churn 不把循环数当 malloc 次数或原生内存', churnRes.stats.nativeProcessBytes === null && churnRes.stats.allocatorLiveBytes === null);
   ok('churn 进度上报', messages.some((m) => m.type === 'progress' && /^churn:\d+$/.test(m.stage)),
     messages.filter((m) => m.type === 'progress').map((m) => m.stage).slice(-3));
+
+  reset();
+  workerOnMessage({ type: 'churn-probe', id: 33, text: 'ISO-10303-21;', iterations: 2000, mode: 'retain' });
+  const retained = await waitFor(() => messages.find((m) => m.type === 'stage-result'));
+  ok('旧探针对照保留句柄，最终仍清空', retained.stats.beforeReleaseAll.shapeCount === 4001 && retained.stats.afterReleaseAll.shapeCount === 0, retained.stats);
+
+  reset();
+  K.state.failMethod = 'release'; K.state.failAfter = (K.state.calls.release || 0) + 1;
+  const deletedBefore = K.state.deleted.length;
+  workerOnMessage({ type: 'churn-probe', id: 34, text: 'ISO-10303-21;', iterations: 1000 });
+  const failedChurn = await waitFor(() => messages.find((m) => m.type === 'error'));
+  ok('句柄释放异常时 vector 仍删除、arena 清空、报告保留', K.state.deleted.length === deletedBefore + 1
+    && K.kernel.getShapeCount() === 0 && failedChurn.stats.failure.shapeCount === 3, failedChurn);
+  K.state.failMethod = null;
 
   // spin 探针（G3）：纯计算持续 N 秒
   reset();
@@ -473,6 +493,12 @@ global.WXWebAssembly = {
     await bridge.ensureReady();
     const pr = bridge.parse({ method: 'fromBREP', text: 'x' });
     pr.catch(() => {});
+    fw.emit({ type: 'progress', id: 1, stage: 'churn:8192', mode: 'release', iterations: 8192,
+      elapsedMs: 3000, shapeCount: 1, wasmBytes: 33554432 });
+    const checkpoint = diagCore.readTrail().find((x) => x.stage === 'churn:8192');
+    ok('探针进度持久化容量、形状数、次数、耗时与模式', checkpoint && checkpoint.shapeCount === 1
+      && checkpoint.iterations === 8192 && checkpoint.elapsedMs === 3000 && checkpoint.wasmBytes === 33554432
+      && checkpoint.mode === 'release', checkpoint);
     fw.emit({ type: 'error', id: 1, stage: 'import', message: 'boom', diagnostics: { memory: { bytes: 123456 }, geometry: { placeholderCalls: 7654321 } } });
     let rejected = null;
     try { await pr; } catch (e) { rejected = e.message; }
@@ -501,7 +527,7 @@ global.WXWebAssembly = {
     await bridge.ensureReady();
     const r = await bridge.churnProbe('x', 5000);
     const sent = fw.posted.find((m) => m.type === 'churn-probe');
-    ok('churnProbe 发送参数', !!sent && sent.iterations === 5000, sent);
+    ok('churnProbe 默认完整释放', !!sent && sent.iterations === 5000 && sent.mode === 'release', sent);
     ok('churnProbe 完成', r.stage === 'churn-ok' && r.stats.iterations === 5000, r);
     await bridge.close();
   }

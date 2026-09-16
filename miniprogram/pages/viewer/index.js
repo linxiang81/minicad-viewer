@@ -11,7 +11,7 @@ const guide = require('../../core/guide');
 // 聊天素材（supportedMaterials）的 MimeType → 内部格式
 const MIME_FMT = { 'application/step': 'step', 'application/dxf': 'dxf' };
 // 诊断构建标记：回传证据里据此判断当前跑的代码版本（护栏覆盖范围等）
-const DIAG_BUILD = 'diag-20260916-fullguards';
+const DIAG_BUILD = 'diag-20260916-churn-release-v1';
 function fmtFromForward(fm) {
   return detectFormat(fm.name || '') || MIME_FMT[String(fm.type || '').toLowerCase()] || '';
 }
@@ -660,7 +660,7 @@ Page({
     if (this.bridge) return Promise.resolve({ err: '加载进行中，稍后再试' });
     times = Math.max(1, Math.min(5, Number(times) || 1));
     const list = name === 'ALL' ? ['B0', 'B1', 'B2', 'B3', 'B4', 'B5']
-      : name === 'DIAG' ? ['B0', 'B1', 'G1', 'G3', 'G2', 'T1']
+      : name === 'DIAG' ? ['B0', 'B1', 'G2']
         : [String(name || '').toUpperCase()];
     const runs = [];
     const self = this;
@@ -673,6 +673,7 @@ Page({
       }
       const pass = runs.filter((r) => r.ok).length;
       const report = {
+        build: DIAG_BUILD,
         at: new Date().toISOString(),
         experiment: name,
         total: runs.length,
@@ -714,6 +715,7 @@ Page({
   },
 
   async _runOneExperiment(name, seq) {
+    this.lastWorkerDiag = null;
     const p = this.params;
     const rep = { experiment: name, seq, at: Date.now(), viewerExisted: !!this.viewer };
     const t0 = Date.now();
@@ -744,7 +746,9 @@ Page({
       if (!p.savedPath) { rep.ok = false; rep.err = '无本地文件路径'; return rep; }
       const method = p.format === 'brep' ? 'fromBREP' : 'importStep';
       const tr = Date.now();
-      const text = await readFileText(p.savedPath);
+      // 小样本探针不读取 06L，避免大文件字符串影响对照的进程基线。
+      const probeOnly = ['B1', 'G1', 'G2', 'G2R', 'G3', 'G3Q'].indexOf(name) >= 0;
+      const text = probeOnly ? '' : await readFileText(p.savedPath);
       rep.fileBytes = text.length;
       rep.readMs = Date.now() - tr;
       const tInit = Date.now();
@@ -763,14 +767,19 @@ Page({
           rep.grow = r.stats || { mb: null };
           rep.parseMs = Date.now() - t2;
           rep.ok = true;
-        } else if (name === 'G2' || name === 'G3' || name === 'G3Q') {
-          // G2：分配/释放 churn；G3：同形状上纯计算 25s（设备用）；G3Q：同 5s（自动化用）
+        } else if (name === 'G2' || name === 'G2R' || name === 'G3' || name === 'G3Q') {
+          // G2 完整释放 arena 句柄；G2R 保留句柄，单独运行才能与旧探针对照。
           const sampleText = this._boxSampleText();
           if (!sampleText) { rep.ok = false; rep.err = '缺少 box.step 样本'; return rep; }
-          if (name === 'G2') {
-            try { persistTrail({ kind: 'stage', stage: 'G2:churn-200k', phase: 'enter' }); } catch (e) {}
-            const rc = await bridge.churnProbe(sampleText, 200000);
+          if (name === 'G2' || name === 'G2R') {
+            const mode = name === 'G2R' ? 'retain' : 'release';
+            bridge.onProgress((o) => {
+              if (typeof o.iterations === 'number') this.setProgress('内存诊断：' + o.iterations + ' / 200000', Math.round(o.iterations / 2000));
+            });
+            try { persistTrail({ kind: 'stage', stage: name + ':churn-200k', phase: 'enter', mode, build: DIAG_BUILD }); } catch (e) {}
+            const rc = await bridge.churnProbe(sampleText, 200000, mode);
             rep.churn = rc.stats || null;
+            rep.probeSample = 'box.step';
           } else {
             const secs = name === 'G3Q' ? 5 : 25;
             try { persistTrail({ kind: 'stage', stage: 'G3:spin-' + secs + 's', phase: 'enter' }); } catch (e) {}
@@ -861,11 +870,13 @@ Page({
         if (!viewer) { rep.ok = false; rep.err = 'renderer 创建失败'; }
         else { viewer.setModel(this.parsed); viewer.setGrid(true); rep.rendered = true; }
       }
-      rep.wasmBytes = this.lastWorkerDiag && this.lastWorkerDiag.memory ? this.lastWorkerDiag.memory.bytes : null;
+      rep.wasmBytes = rep.churn && rep.churn.afterReleaseAll ? rep.churn.afterReleaseAll.wasmBytes
+        : (this.lastWorkerDiag && this.lastWorkerDiag.memory ? this.lastWorkerDiag.memory.bytes : null);
       rep.totalMs = Date.now() - t0;
       return rep;
     } catch (e) {
       rep.ok = false;
+      if (e && e.probeStats) rep.churn = e.probeStats;
       rep.err = String((e && e.message) || e);
       rep.category = classify(rep.err).category;
       rep.totalMs = Date.now() - t0;
@@ -911,18 +922,18 @@ Page({
     } catch (e) {}
   },
 
-  // 错误面板入口：跑 B0/B1/G1/T1 并把结果 JSON 复制到剪贴板（真机回传用）。
-  // 已证实死亡发生在 import（Jetsam per-process-limit），故按钮不再跑全量 B2–B5，
-  // 改跑 grow 探针（G1）与截断扫描（T1）以定位 memory.grow / 规模悬崖。
+  // 先独立验证修正后的 G2，拿到真机结果后再选择下一项，避免后续实验崩溃覆盖证据。
   async runDiagExperiments() {
     if (this._diagRunning) return;
     this._diagRunning = true;
+    markRunStart({ gen: 0, name: this.params.name + '·诊断', format: this.params.format, size: this.params.size, build: DIAG_BUILD });
     try {
       const report = await this.__runExperiment('DIAG', 1);
       report.unfinished = this.unfinished || null;
       report.device = createDiag({ scope: 'main' }).toJSON().device;
       report.trail = readTrail(); // 崩溃前阶段证据随报告一起回传
       try { persistTrail({ kind: 'diag-report', pass: report.pass, total: report.total }); } catch (e) {}
+      markRunEnd();
       wx.setClipboardData({
         data: JSON.stringify(report),
         success: () => wx.showToast({ title: '诊断结果已复制', icon: 'none' }),
