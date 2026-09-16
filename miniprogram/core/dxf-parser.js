@@ -139,6 +139,9 @@ function parseDXF(buffer) {
   const segEntity = [];
   const entityMeta = [];
   const layers = new Set();
+  // 不支持渲染的实体类型计数（TEXT/INSERT/HATCH/DIMENSION/3DSOLID 等）：
+  // 供上层判断「图纸是 3D 实体模型 / 以块为主」并给出针对性提示（不增加额外遍历）。
+  const skipped = {};
   let minx = Infinity, miny = Infinity, minz = Infinity, maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
   const trackPt = (p) => {
     if (p[0] < minx) minx = p[0]; if (p[0] > maxx) maxx = p[0];
@@ -227,6 +230,7 @@ function parseDXF(buffer) {
       ];
       closed = true;
     } else {
+      skipped[type] = (skipped[type] || 0) + 1;
       continue;
     }
 
@@ -241,7 +245,12 @@ function parseDXF(buffer) {
     layers.add(layer);
   }
 
-  if (!entityMeta.length) throw new Error('DXF_NO_GEOMETRY');
+  if (!entityMeta.length) {
+    // 带上被忽略实体的计数：上层可据此区分「3D 实体模型」与「真的空图纸」
+    const e = new Error('DXF_NO_GEOMETRY');
+    e.skipped = skipped;
+    throw e;
+  }
   if (!isFinite(minx)) { minx = miny = minz = 0; maxx = maxy = maxz = 0; }
 
   return {
@@ -250,6 +259,7 @@ function parseDXF(buffer) {
     segEntity: new Int32Array(segEntity),
     entities: entityMeta,
     layers: Array.from(layers),
+    skipped,
     bbox: { min: [minx, miny, minz], max: [maxx, maxy, maxz] },
     measures: {
       triangleCount: 0,

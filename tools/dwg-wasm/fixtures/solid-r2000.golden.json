@@ -1,0 +1,24 @@
+{
+  "source": "solid-r2000.native.dxf",
+  "entities": 1,
+  "entityTypes": [
+    "LINE"
+  ],
+  "layers": [
+    "0"
+  ],
+  "segments": 1,
+  "length": 50,
+  "bbox": {
+    "min": [
+      0,
+      0,
+      0
+    ],
+    "max": [
+      50,
+      0,
+      0
+    ]
+  }
+}

@@ -9,6 +9,13 @@ const { translate } = require('./errors');
 
 function emptyEdges() { return []; }
 
+// 3D 实体（ACIS）实例数：3DSOLID/REGION/BODY 都无法在无 ACIS 内核时渲染，
+// 用于区分「图纸是 3D 实体模型」与「真的没有几何」。
+function solidCount(skipped) {
+  if (!skipped) return 0;
+  return (skipped['3DSOLID'] || 0) + (skipped['REGION'] || 0) + (skipped['BODY'] || 0);
+}
+
 // 归一化 worker 回传的二进制：可能是 typed array（真机）、ArrayBuffer（buffer 档）
 // 或普通数组（模拟器 JSON 通道）。统一还原为指定类型的 typed array。
 function toTyped(x, Ctor) {
@@ -113,12 +120,17 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
       d.metadata = {
         sourceFile: name, fileSize: size, parseDuration: Date.now() - t0,
         format: 'DWG', layers: d.layers,
+        // >0 表示图纸含 3D 实体模型：viewer 据此给出可关闭的提示
+        solids: solidCount(d.skipped),
       };
       return d;
     } catch (e) {
-      // 转换成功但无可渲染几何：换成 DWG 语义的提示（DXF_NO_GEOMETRY 的措辞指向 DXF 实体）
+      // 转换成功但无可渲染几何：区分「含 3D 实体」与「真的空」，措辞指向对应成因
       const raw = (e && e.message) || String(e);
-      const mapped = /DXF_NO_GEOMETRY/.test(raw) ? new Error('DWG_NO_GEOMETRY') : e;
+      let mapped = e;
+      if (/DXF_NO_GEOMETRY/.test(raw)) {
+        mapped = new Error(solidCount(e && e.skipped) > 0 ? 'DWG_SOLID_MODEL' : 'DWG_NO_GEOMETRY');
+      }
       const t = translate(mapped);
       const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
       throw err;

@@ -26,11 +26,13 @@ gcc -O2 -o "$WORK/gen-fixture" "$HERE/gen-fixture.c" \
   "$BUILD/libredwg.a" -lm
 
 echo "== generate fixture dwg =="
-"$WORK/gen-fixture" "$FX/plan-r2000.dwg"
+"$WORK/gen-fixture" "$FX/plan-r2000.dwg" "$FX/solid-r2000.dwg"
 
 echo "== golden dxf via native dwg2dxf (keep source version) =="
 "$BUILD/dwg2dxf" -y -o "$FX/plan-r2000.native.dxf" "$FX/plan-r2000.dwg"
+"$BUILD/dwg2dxf" -y -o "$FX/solid-r2000.native.dxf" "$FX/solid-r2000.dwg"
 
 echo "== golden summary =="
 node "$HERE/gen-golden.cjs" "$FX/plan-r2000.native.dxf" "$FX/plan-r2000.golden.json"
+node "$HERE/gen-golden.cjs" "$FX/solid-r2000.native.dxf" "$FX/solid-r2000.golden.json"
 ls -l "$FX"

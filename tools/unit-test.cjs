@@ -89,6 +89,7 @@ ok('translate DWG_OUTPUT_TOO_LARGE 不误配 DWG_TOO_LARGE', /转换结果过大
 ok('translate DWG_TOO_LARGE', /文件过大/.test(translate('DWG_TOO_LARGE: 图纸超过 24MB').zh));
 ok('translate DWG_EMPTY_INPUT', /为空/.test(translate('DWG_EMPTY_INPUT: 文件内容为空').zh));
 ok('translate DWG_NO_GEOMETRY', /没有可显示的几何/.test(translate('DWG_NO_GEOMETRY').zh));
+ok('translate DWG_SOLID_MODEL 含 STEP/STL 建议', /3D实体模型/.test(translate('DWG_SOLID_MODEL').zh) && /STEP\/STL/.test(translate('DWG_SOLID_MODEL').zh));
 
 // ── store ──
 const { createStore } = require(path.join(ROOT, 'core/store.js'));
@@ -152,6 +153,43 @@ const dwgGolden = JSON.parse(fs.readFileSync(path.join(FIX, 'plan-r2000.golden.j
     'got ' + r.measures.length);
   ok('LibreDWG DXF bbox', dwgGolden.bbox.min.every((v, i) => Math.abs(r.bbox.min[i] - v) < 1e-9)
     && dwgGolden.bbox.max.every((v, i) => Math.abs(r.bbox.max[i] - v) < 1e-9), JSON.stringify(r.bbox));
+}
+
+// ── 被忽略实体计数：区分「3D 实体模型」与「空图纸」──
+function dxfOf(entities) {
+  const s = '0\nSECTION\n2\nENTITIES\n' + entities + '0\nENDSEC\n0\nEOF\n';
+  const b = Buffer.from(s, 'latin1');
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+}
+{
+  const r = parseDXF(dxfOf(
+    '0\nLINE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n10\n21\n0\n31\n0\n'
+    + '0\nTEXT\n8\n0\n1\nhello\n10\n1\n20\n1\n30\n0\n'
+    + '0\nINSERT\n8\n0\n2\nBLK\n10\n0\n20\n0\n30\n0\n'
+    + '0\n3DSOLID\n8\n0\n70\n1\n'
+  ));
+  ok('skipped 记录 TEXT', r.skipped.TEXT === 1, JSON.stringify(r.skipped));
+  ok('skipped 记录 INSERT', r.skipped.INSERT === 1, JSON.stringify(r.skipped));
+  ok('skipped 记录 3DSOLID', r.skipped['3DSOLID'] === 1, JSON.stringify(r.skipped));
+  ok('可渲染实体仍为 1', r.entities.length === 1, 'got ' + r.entities.length);
+}
+{
+  let err = null;
+  try { parseDXF(dxfOf('0\n3DSOLID\n8\n0\n70\n1\n')); } catch (e) { err = e; }
+  ok('仅 3D 实体时抛 DXF_NO_GEOMETRY', !!err && /DXF_NO_GEOMETRY/.test(err.message), err && err.message);
+  ok('异常携带 skipped（上层可据此提示 3D 实体）', !!err && err.skipped && err.skipped['3DSOLID'] === 1,
+    JSON.stringify(err && err.skipped));
+}
+
+// ── 含 3D 实体的 DWG fixture：LINE 渲染 + 3DSOLID 计为 skipped ──
+{
+  const d = fs.readFileSync(path.join(FIX, 'solid-r2000.native.dxf'));
+  const r = parseDXF(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+  const sg = JSON.parse(fs.readFileSync(path.join(FIX, 'solid-r2000.golden.json'), 'utf8'));
+  ok('solid fixture 可渲染实体=' + sg.entities, r.entities.length === sg.entities, 'got ' + r.entities.length);
+  ok('solid fixture 3DSOLID 被计入 skipped', r.skipped && r.skipped['3DSOLID'] === 1, JSON.stringify(r.skipped));
+  ok('solid fixture 总长=' + sg.length + '（相对误差<1e-6）',
+    Math.abs(r.measures.length - sg.length) / sg.length < 1e-6, 'got ' + r.measures.length);
 }
 
 // ── log.js（mock wx）──

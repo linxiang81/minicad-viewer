@@ -64,7 +64,9 @@ const CODES = {
   DWG_CONVERT_TIMEOUT: 'DWG 转换超时：图纸过大或过于复杂，建议先在 CAD 中处理',
   DWG_OUTPUT_TOO_LARGE: 'DWG 转换结果过大，无法在本机渲染，建议先在 CAD 中拆分或另存为 DXF',
   DWG_TOO_LARGE: 'DWG 文件过大（超过 24MB），建议先在 CAD 中处理',
-  DWG_NO_GEOMETRY: '图纸中没有可显示的几何图形（首版支持直线/圆弧/多段线等线框几何，暂不含块、文字与标注）',
+  DWG_NO_GEOMETRY: '图纸中没有可显示的几何图形（当前支持直线/圆弧/多段线等线框几何，不含块、文字与标注）',
+  // 3D 实体（ACIS 3DSOLID/REGION/BODY）图纸：无 ACIS 内核，只能提示导出 STEP/STL
+  DWG_SOLID_MODEL: '该图纸为3D实体模型，当前支持不完整，建议预先导出STEP/STL格式',
 };
 
 module.exports = { translate, decodeRaw, unsupportedFormat };

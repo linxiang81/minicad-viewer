@@ -129,4 +129,17 @@
       <view class="tbtn gok" bindtap="dismissGuide">知道了</view>
     </view>
   </view>
+
+  <!-- 3D 实体模型提示（可关闭）：图纸含 ACIS 实体，当前画不出实体本身 -->
+  <view wx:if="{{showSolidNotice}}" class="overlay guide">
+    <view class="gcard">
+      <view class="row-between mph">
+        <text class="gtitle">3D 实体模型</text>
+        <view class="mclose" bindtap="dismissSolidNotice">×</view>
+      </view>
+      <view class="grow">该图纸为3D实体模型，当前支持不完整，建议预先导出STEP/STL格式。</view>
+      <view class="grow">画布中显示的线条为图纸里的二维线框部分。</view>
+      <view class="tbtn gok" bindtap="dismissSolidNotice">知道了</view>
+    </view>
+  </view>
 </view>

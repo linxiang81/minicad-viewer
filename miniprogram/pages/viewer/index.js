@@ -74,6 +74,7 @@ Page({
     unit: 'mm',
     theme: 'light',
     showGuide: false,
+    showSolidNotice: false,
     edgeInfo: null, faceInfo: null, distanceInfo: null, lineInfo: null,
     hasPanel: false,
     showInfo: false, modelInfo: null,
@@ -346,6 +347,16 @@ Page({
         log.event('measure.zero', { loadId: this.loadId, fmt: p.format });
       }
       this.buildModelInfo(ms, this.parsed.bbox);
+      // DWG 含 3D 实体（ACIS）：当前无法渲染实体，给出可关闭的一次性提示。
+      // 首次引导（showGuide）优先，避免两个弹层叠在一起。
+      if (meta.solids > 0) {
+        this._solidNoticePending = true;
+        log.event('dwg.solid', { loadId: this.loadId, fmt: p.format, solids: meta.solids });
+      }
+      if (this._solidNoticePending && !this.data.showGuide) {
+        this._solidNoticePending = false;
+        this.setData({ showSolidNotice: true });
+      }
       this.setData({
         loading: false, ready: true, percent: 100,
         triangleCount: tri,
@@ -583,7 +594,17 @@ Page({
 
   toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },
 
-  dismissGuide() { guide.markSeen(); this.setData({ showGuide: false }); },
+  dismissGuide() {
+    guide.markSeen();
+    this.setData({ showGuide: false });
+    // 首次引导关闭后再弹出 3D 实体提示，避免两个弹层叠在一起
+    if (this._solidNoticePending) {
+      this._solidNoticePending = false;
+      this.setData({ showSolidNotice: true });
+    }
+  },
+
+  dismissSolidNotice() { this.setData({ showSolidNotice: false }); },
 
   copyError() {
     const text = this.data.error + '\n---\n' + (this.data.errorDetail || '');
@@ -693,6 +714,7 @@ Page({
       scene: (() => { try { return wx.getEnterOptionsSync().scene; } catch (e) { return null; } })(),
       forward: this.forward ? { name: this.forward.name, format: this.forward.format, size: this.forward.size } : null,
       source: this.params && this.params.source,
+      solidNotice: !!this.data.showSolidNotice,
       navInsets: { navTop: this.data.navTop, navRight: this.data.navRight, statusBarHeight: this.data.statusBarHeight, panelTop: this.data.panelTop },
     };
   },

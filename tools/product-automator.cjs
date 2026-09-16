@@ -15,7 +15,9 @@ const LOGS = path.resolve(ROOT, 'logs');
 const AUTO_PORT = Number(process.env.AUTO_PORT || 9421);
 const WS = `ws://127.0.0.1:${AUTO_PORT}`;
 const ONLY = (() => { const i = process.argv.indexOf('--sample'); return i >= 0 ? process.argv[i + 1] : null; })();
-const SAMPLES = (ONLY ? [ONLY] : ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf', 'plan.dwg', 'box.gltf', 'box.glb']);
+const SAMPLES = (ONLY ? [ONLY] : ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf', 'plan.dwg', 'solid.dwg', 'box.gltf', 'box.glb']);
+// 含 3D 实体（ACIS）的图纸应出现可关闭提示，其余格式不应出现
+const SOLID_NOTICE = { 'solid.dwg': true };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // golden 期望（mvp/miniprogram/assets/golden.json + 阶段5 新增格式）
@@ -32,6 +34,8 @@ const GOLDEN = {
   'plan.dxf': { triangleCount: 0, edgeCount: 4, volume: null, area: null, length: null, bbox: [-40, -40, 0, 100, 80, 0] },
   // DWG：本地 LibreDWG 转 ASCII DXF 后走同一 2D 路径（期望与 fixtures/plan-r2000.golden.json 一致）
   'plan.dwg': { triangleCount: 0, edgeCount: 4, volume: null, area: null, length: null, bbox: [-40, 0, 0, 100, 80, 0] },
+  // DWG（含 3D 实体）：只渲染 LINE，3DSOLID 触发可关闭提示（fixtures/solid-r2000.golden.json）
+  'solid.dwg': { triangleCount: 0, edgeCount: 1, volume: null, area: null, length: null, bbox: [0, 0, 0, 50, 0, 0] },
 };
 
 (async () => {
@@ -212,10 +216,24 @@ const GOLDEN = {
             console.log(`  navInsets: ${JSON.stringify(ni)} => ${rec.navInsetPass ? 'NAVINSET PASS' : 'NAVINSET FAIL'}`);
           } catch (e) { rec.navInsetErr = e.message; }
         }
+        // 3D 实体提示：含 3DSOLID 的图纸才出现，且必须可关闭
+        try {
+          const dg = await p.callMethod('__diag');
+          const expectNotice = !!SOLID_NOTICE[sample];
+          rec.noticeShown = !!(dg && dg.solidNotice);
+          let dismissOk = true;
+          if (rec.noticeShown) {
+            await p.callMethod('dismissSolidNotice');
+            const after = await p.callMethod('__diag');
+            dismissOk = !(after && after.solidNotice);
+          }
+          rec.noticePass = rec.noticeShown === expectNotice && dismissOk;
+          console.log(`  solidNotice=${rec.noticeShown} (期望 ${expectNotice}) 可关闭=${dismissOk} => ${rec.noticePass ? 'NOTICE PASS' : 'NOTICE FAIL'}`);
+        } catch (e) { rec.noticeErr = e.message; }
         // 汇总所有子项
         const fails = [];
         if (!rec.geometryOk) fails.push('geometry');
-        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass', 'sourcePass', 'gridPass', 'navInsetPass']
+        ['exactPass', 'renderPass', 'pickPass', 'facePickPass', 'distancePass', 'volumePass', 'modeViewPass', 'themePass', 'sourcePass', 'gridPass', 'navInsetPass', 'noticePass']
           .forEach((k) => { if (rec[k] === false) fails.push(k); });
         rec.failedChecks = fails;
         rec.ok = fails.length === 0;

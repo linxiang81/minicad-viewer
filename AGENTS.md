@@ -57,7 +57,8 @@
 **DWG 实测约束（不可回退）**：
 - 必须**保持源版本输出**（不降级目标 R2000/R12）——降级会让 LibreDWG 写出空 `ENTITIES`；
 - 同一 wasm 实例**只能转一个文件**（连续转换会挂起）→ 一文件一 Worker，切换即 `terminate()`；
-- 首版只有线框几何：`INSERT/块`、`TEXT/MTEXT`、`DIMENSION`、`HATCH`、`3DSOLID/ACIS` 均不可见。
+- 首版只有线框几何：`INSERT/块`、`TEXT/MTEXT`、`DIMENSION`、`HATCH`、`3DSOLID/ACIS` 均不可见；
+  含 3D 实体的图纸（`metadata.solids > 0`）会弹出可关闭提示，建议用户预先导出 STEP/STL。
 
 ### 3.2 加载序列（严格顺序，不可调整）
 
