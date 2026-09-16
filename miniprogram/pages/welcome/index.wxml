@@ -2,11 +2,9 @@
   <view class="hero">
     <view class="title">数模快读</view>
     <view class="sub">STEP / STP / STL / BREP / DXF / DWG · 纯本地查看与测量</view>
-    <button class="btn btn-block pick" bindtap="onPickFile" loading="{{loading}}" disabled="{{loading}}">选择文件打开</button>
-    <view class="hint">从微信聊天中选择 CAD 文件</view>
-    <view wx:if="{{isIOS}}" class="hint warn">iOS 暂不支持在聊天中直接打开（微信平台限制），请用上方按钮选择文件</view>
-    <view wx:else class="hint">也可在聊天中长按 .stp/.dxf 文件 → 用「数模快读」打开</view>
-    <view class="hint">DWG 在本机转为 DXF 后查看，首版仅显示线框几何（块、文字、标注暂不可见）</view>
+    <view class="cta">
+      <button class="btn pick" bindtap="onPickFile" loading="{{loading}}" disabled="{{loading}}">从聊天中选择文件</button>
+    </view>
   </view>
 
   <view class="section">
@@ -36,6 +34,7 @@
       <view class="sample card" data-key="box.stl" bindtap="onLoadSample">方盒 STL</view>
       <view class="sample card" data-key="plan.dxf" bindtap="onLoadSample">图纸 DXF</view>
       <view class="sample card" data-key="plan.dwg" bindtap="onLoadSample">图纸 DWG</view>
+      <view class="sample card" data-key="solid.dwg" bindtap="onLoadSample">3D 实体 DWG</view>
       <view class="sample card" data-key="box.gltf" bindtap="onLoadSample">方盒 glTF</view>
       <view class="sample card" data-key="box.glb" bindtap="onLoadSample">方盒 GLB</view>
     </view>

@@ -1,10 +1,11 @@
 .page { min-height: 100vh; padding: 24rpx 28rpx 60rpx; }
-.hero { padding: 24rpx 8rpx 16rpx; }
+/* 首屏只有标题/副标题/主按钮三行：整体居中，视觉重心更稳 */
+.hero { padding: 24rpx 8rpx 16rpx; text-align: center; }
 .title { font-size: 52rpx; font-weight: 700; color: var(--fg); }
 .sub { margin-top: 10rpx; color: var(--fg-dim); font-size: 26rpx; }
-.pick { margin-top: 32rpx; }
-.hint { margin-top: 16rpx; color: var(--fg-mute); font-size: 24rpx; text-align: center; }
-.hint.warn { color: var(--danger); }
+/* 主按钮：原生 button 会忽略 width/100%，故由 flex 容器控制宽度并禁止换行 */
+.cta { margin-top: 32rpx; display: flex; justify-content: center; }
+.pick { flex: 0 0 520rpx; white-space: nowrap; }
 .section { margin-top: 40rpx; }
 .sec-title { color: var(--fg-dim); font-size: 26rpx; margin-bottom: 18rpx; padding-left: 8rpx; }
 .list { display: flex; flex-direction: column; gap: 18rpx; }

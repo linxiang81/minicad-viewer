@@ -22,12 +22,9 @@ function fileReadEvent(phase, ext, e) {
 }
 
 Page({
-  data: { history: [], hasHistory: false, loading: false, tip: '', isIOS: false },
+  data: { history: [], hasHistory: false, loading: false, tip: '' },
 
   onLoad() {
-    let isIOS = false;
-    try { isIOS = wx.getSystemInfoSync().platform === 'ios'; } catch (e) {}
-    this.setData({ isIOS });
     this.refresh();
   },
   onShow() { this.refresh(); },
