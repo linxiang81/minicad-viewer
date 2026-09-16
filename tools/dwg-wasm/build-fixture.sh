@@ -16,8 +16,36 @@ SRC="${LIBREDWG_SRC:-$HOME/libredwg-src}"
 BUILD="${LIBREDWG_BUILD_NATIVE:-$HOME/libredwg-build-native}"
 WORK="${DWGFIX_WORK:-$HOME/dwg-fixture}"
 FX="$HERE/fixtures"
+# 与 build.sh 保持一致的钉住版本（fixture 里的 DXF 会带 `999 LibreDWG <版本>` 注释）
+REF="${LIBREDWG_REF:-34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43}"
 
 mkdir -p "$WORK" "$FX"
+
+echo "== configure native (gcc, 首次或换 REF 后需要) =="
+# 与 build.sh 同理：cmake 必须在 LibreDWG 源码目录内运行，否则版本探测会抓到
+# 「当前目录所在仓库」的 HEAD，把本仓库的短 SHA 写进 fixture 的 DXF 注释里（导致无意义 diff）。
+if [ ! -f "$BUILD/CMakeCache.txt" ]; then
+  if ! (
+    cd "$SRC"
+    cmake -S "$SRC" -B "$BUILD" \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DDISABLE_WERROR=On \
+      -DBUILD_TESTING=Off \
+      -DENABLE_LTO=Off \
+      -DDXF_PRECISION=6 \
+      -DLIBREDWG_DISABLE_JSON=On
+  ) >"$WORK/cmake-native.log" 2>&1; then
+    echo "native cmake configure 失败，日志尾部：" >&2
+    tail -30 "$WORK/cmake-native.log" >&2
+    exit 1
+  fi
+fi
+built_ver="$(sed -n 's/^#define PACKAGE_VERSION "\(.*\)"/\1/p' "$BUILD/src/config.h")"
+echo "native PACKAGE_VERSION: $built_ver"
+case "$built_ver" in
+  *"${REF:0:7}"*) ;;
+  *) echo "warn: native 嵌入版本($built_ver)未指向钉住的 REF(${REF:0:7})；建议 rm -rf \"$BUILD\" 后重跑本脚本" >&2 ;;
+esac
 
 echo "== build native tools (libredwg + dwg2dxf) =="
 cmake --build "$BUILD" --target dwg2dxf -j"$(nproc)" >/dev/null

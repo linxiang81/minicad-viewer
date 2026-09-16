@@ -8,7 +8,7 @@
 
 | Gate | 结果 | 证据 |
 |---|---|---|
-| **G1 体积** | **PASS** | wasm 原始 5,308,011 B → brotli **756,029 B（738.3 KB）**；glue 65,393 B |
+| **G1 体积** | **PASS** | wasm 原始 5,307,980 B → brotli **757,041 B（739.3 KB）**；glue 63,802 B |
 | **G2 平台** | **静态 PASS，真机未验** | 仅 18 个函数 import、无 globals/table/memory import；`new Function` 0 处；TextDecoder 存在；`instantiateWasm` 钩子可用 |
 | **G3 覆盖率** | **转换 100%，渲染 71%** | 141 个上游 DWG（R1.4–R2018）全部转换成功、0 崩溃；100 个产出可渲染几何 |
 | **G0 法务** | **未决，且是硬阻断** | 仓库内**无**任何 GPL-3 结论；PRD（`doc/minicad-viewer-pr.md:43`）把 DWG 列为**范围外**，`mvp/docs/...:440` 已标注「LibreDWG GPL 协议风险高」 |
@@ -17,12 +17,12 @@
 
 | 项 | 值 |
 |---|---|
-| `libredwg.wasm` 原始 | 5,308,011 B（5,183.6 KB） |
-| `libredwg.wasm.br`（q11） | **756,029 B（738.3 KB）**，压缩比 7.02x |
-| `libredwg.js`（glue） | 65,393 B（进主包） |
+| `libredwg.wasm` 原始 | 5,307,980 B（5,183.6 KB） |
+| `libredwg.wasm.br`（q11） | **757,041 B（739.3 KB）**，压缩比 7.01x（sha256 `30d991d5…`） |
+| `libredwg.js`（glue） | 63,802 B（进主包，sha256 `3e502a9d…`） |
 
-预算：主包 1112.9 → 约 **1178 / 2048 KB**；`pkg-dwg` 约 **738 / 2048 KB**，可容纳。
-（`node tools/product-size.mjs` 当前：主包 1112.9、pkg-cad 1801.9、pkg-step 897.3）
+预算：主包 1217.6 → 约 **1219 / 2048 KB**；`pkg-dwg` 约 **740.7 / 2048 KB**，可容纳。
+（`node tools/product-size.mjs` 当前：主包 1217.6、pkg-cad 1801.9、pkg-step 897.3）
 
 ## G2 平台
 
@@ -91,6 +91,9 @@ XLINE 14、HATCH 13、MULTILEADER 13 等。
 
 ## G0 法务（阻断项）
 
+> **后续状态**：G0 已由用户确认（「已有 GPL-3 结论，继续集成」），DWG 支持已实施并合入；
+> 本节保留 spike 当时的记录。GPL-3 的分发义务与回滚方式见 `README.md` §5 与 `AGENTS.md` §3.1。
+
 - 仓库（含 `doc/`、`README.md`、计划文件）**没有任何** GPL-3.0 分发结论。
 - 事实：LibreDWG 为 GPL-3.0-or-later（强 copyleft）。把其 wasm 静态链入并随**闭源**小程序分发，
   与 GPL-3 的义务冲突；LGPL（OCCT）那套「保留声明 + 可替换」的做法在 GPL-3 下不成立。
@@ -104,3 +107,53 @@ wsl -d Ubuntu -- bash -lc "node tools/dwg-wasm/corpus-scan.cjs ~/dwg-wasm-out ~/
 wsl -d Ubuntu -- bash -lc "node tools/dwg-wasm/corpus-analyze.cjs ~/dwg-wasm-out ~/libredwg-src/test/test-data > /tmp/a.json"
 wsl -d Ubuntu -- bash -lc "node tools/dwg-wasm/analyze-summary.cjs /tmp/a.json"
 ```
+
+## 构建来源与产物（provenance）
+
+WSL 侧实际用到/产生的目录（`build.sh` 已把上游钉在固定 commit，保证可复现）：
+
+| 目录 | 用途 | 来源 / 版本 |
+|---|---|---|
+| `~/libredwg-src` | **唯一第三方源码**（LibreDWG） | `git clone https://github.com/LibreDWG/libredwg.git`，钉在 `34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43`（2026-09-10）。**未被修改**：`git status` 干净，无本地补丁 |
+| `~/emsdk` | Emscripten 工具链 | emcc **5.0.3**（`285c424dfa9e83b03cf8490c65ceadb7c45f28eb`），此前 OCCT 构建已安装 |
+| `~/libredwg-build-wasm` | wasm 构建目录（out-of-source） | `emcmake cmake` + cmake 3.28.3；产出 `libredwg.a`（15.4 MB 静态库）与 `src/config.h` |
+| `~/libredwg-build-native` | 本机 gcc 构建，用于生成测试件与 golden | 同一份源码；产出 `dwg2dxf` / `dwgread` / `dxf2dwg` / `dwgwrite` |
+| `~/dwg-wasm-out` | 最终 wasm 产物（**仓库外**，GPL-3 边界） | `libredwg.js` 63,802 B、`libredwg.wasm` 5,307,980 B、`libredwg.wasm.br` 757,041 B |
+| `~/dwg-fixture` | 测试件生成器 | `gen-fixture`（编译自仓库内 `tools/dwg-wasm/gen-fixture.c`） |
+| `~/blockstats` | 语料分析探针 | 编译自仓库内 `tools/dwg-wasm/blockstats.c`（G3 统计） |
+| `~/dwg-corpus`、`~/libredwg-src/test/test-data` | 语料 | 仅本地分析，**未入库**（第三方图纸不再分发） |
+
+在 WSL 中编译的**仓库内**源码（其余都是仓库外的上游/工具链）：
+
+| 源文件 | 编译方式 | 产物 |
+|---|---|---|
+| `tools/dwg-wasm/dwg2dxf-wasm.c` | emcc 5.0.3，链接 `libredwg.a` | `libredwg.js` + `libredwg.wasm`（→ 复制为 `miniprogram/workers/lib/libredwg.js`、`miniprogram/pkg-dwg/libredwg.wasm.br`） |
+| `tools/dwg-wasm/gen-fixture.c` | 本机 gcc，链接 native `libredwg.a` | `tools/dwg-wasm/fixtures/*.dwg` 测试件 |
+| `tools/dwg-wasm/blockstats.c` | 本机 gcc | G3 语料统计（模型空间 vs 块内实体） |
+
+未使用/未改动：autotools（WSL 未装 autoconf/libtool，改用 LibreDWG 自带 CMake 构建）、
+`mvp/`（只读）、OCCT 相关产物。上游源码**无补丁**；唯一的 glue 改动是我方
+`patch-glue.cjs` 对**编译输出**打的 worker 守卫，不涉及上游代码。
+
+### 版本钉住与可复现性（已修复）
+
+**症状**：libredwg 产物里嵌入的版本是**本仓库的 HEAD 短 SHA**，且每次提交后重建都变
+（`PACKAGE_STRING "LibreDWG 31216a3"` → `"LibreDWG 1659668"`），造成 739 KB 二进制产物无意义 diff；
+fixture 的 DXF 也同样带上（`999 LibreDWG 31216a3` 注释）→ fixture 无谓 churn。
+
+**根因**：LibreDWG `CMakeLists.txt:21-29` 用**相对路径**判断 `if (EXISTS ".version")`，
+缺失时 fallback `git describe --long --tags --always`——两者都相对 **cmake 的当前工作目录**；
+而我们的构建脚本是从本仓库根目录调用的，于是抓到了本仓库的 HEAD。上游源码树里没有 `.version`
+（该文件平时由 `autogen.sh` 生成）。
+
+**修复**（不改上游源码）：
+
+1. `build.sh` / `build-fixture.sh` 改为在 `$SRC` 目录内运行 cmake（`cd "$SRC" && cmake -S "$SRC" …`）；
+2. 两个脚本都钉住 `REF`（默认 `34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43`），构建后校验
+   `config.h` 的 `PACKAGE_VERSION` 必须指向该 commit，否则告警；
+3. 产物版本变为正确的 `0.14.8597-0-g34f02f5`（LibreDWG 自身 `git describe`）。
+
+**验证**：清空构建目录重建后再连续构建一次，`libredwg.wasm` 与 `libredwg.wasm.br` **逐字节一致**
+（`cmp` 无差异），且 DXF 头部注释为 `999 LibreDWG 0.14.8597-0-g34f02f5`；golden 数值不变
+（plan 4 实体/125 段/总长 432.756757，solid 1 实体/总长 50）。
+

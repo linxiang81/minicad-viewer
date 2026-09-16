@@ -15,26 +15,61 @@ SRC="${LIBREDWG_SRC:-$HOME/libredwg-src}"
 BUILD="${LIBREDWG_BUILD:-$HOME/libredwg-build-wasm}"
 OUT="${DWGWASM_OUT:-$HOME/dwg-wasm-out}"
 
+# 已验证的上游版本：LibreDWG 没有 release tag，必须钉住 commit 才能复现同一份 wasm。
+# 升级步骤：改这里的 REF → 重新构建 → 跑 tools/dwg-node-test.cjs 与语料扫描
+# （tools/dwg-wasm/corpus-scan.cjs）→ 把新的 wasm.br / glue 复制进产品目录并提交。
+REF="${LIBREDWG_REF:-34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43}"
+
 # shellcheck disable=SC1090
 source "$HOME/emsdk/emsdk_env.sh" >/dev/null 2>&1
 
-if [ ! -d "$SRC" ]; then
-  git clone --depth 1 https://github.com/LibreDWG/libredwg.git "$SRC"
+if [ ! -d "$SRC/.git" ]; then
+  git clone --quiet https://github.com/LibreDWG/libredwg.git "$SRC"
 fi
+if git -C "$SRC" cat-file -e "$REF^{commit}" 2>/dev/null; then
+  git -C "$SRC" checkout --detach --quiet "$REF"
+elif git -C "$SRC" fetch --depth 1 --quiet origin "$REF"; then
+  git -C "$SRC" checkout --detach --quiet "$REF"
+else
+  echo "warn: 取不到 $REF，回退到 origin HEAD（产物可能不可复现）" >&2
+  git -C "$SRC" fetch --depth 1 --quiet origin HEAD
+  git -C "$SRC" checkout --detach --quiet FETCH_HEAD
+fi
+echo "libredwg @ $(git -C "$SRC" rev-parse HEAD)"
+echo "toolchain: $(emcc --version | head -1) / cmake $(cmake --version | head -1 | awk '{print $3}')"
 
 echo "== configure (emscripten) =="
-emcmake cmake -S "$SRC" -B "$BUILD" \
-  -DCMAKE_BUILD_TYPE=MinSizeRel \
-  -DLIBREDWG_LIBONLY=On \
-  -DLIBREDWG_DISABLE_WRITE=On \
-  -DLIBREDWG_DISABLE_JSON=On \
-  -DDXF_PRECISION=6 \
-  -DENABLE_LTO=Off \
-  -DDISABLE_WERROR=On \
-  -DBUILD_TESTING=Off \
-  -DCMAKE_DISABLE_FIND_PACKAGE_Iconv=ON \
-  -DHAVE_ICONV=0 -DHAVE_ICONV_H=0 -DHAVE_PCRE2_H=0 \
-  -DCMAKE_C_FLAGS="-Oz -DNDEBUG"
+mkdir -p "$OUT"
+# 必须在 LibreDWG 源码目录内运行 cmake：它的版本探测用的是相对路径
+# （`if (EXISTS ".version")`，缺失时 fallback `git describe` 在当前目录），
+# 若在别的 git 仓库（比如本仓库）里运行，会把**那个仓库的 HEAD** 当成版本编进 wasm
+# （实测曾写入 `PACKAGE_STRING "LibreDWG 1659668"`，即本仓库的 HEAD 短 SHA，且每次提交都变）。
+if ! (
+  cd "$SRC"
+  emcmake cmake -S "$SRC" -B "$BUILD" \
+    -DCMAKE_BUILD_TYPE=MinSizeRel \
+    -DLIBREDWG_LIBONLY=On \
+    -DLIBREDWG_DISABLE_WRITE=On \
+    -DLIBREDWG_DISABLE_JSON=On \
+    -DDXF_PRECISION=6 \
+    -DENABLE_LTO=Off \
+    -DDISABLE_WERROR=On \
+    -DBUILD_TESTING=Off \
+    -DCMAKE_DISABLE_FIND_PACKAGE_Iconv=ON \
+    -DHAVE_ICONV=0 -DHAVE_ICONV_H=0 -DHAVE_PCRE2_H=0 \
+    -DCMAKE_C_FLAGS="-Oz -DNDEBUG"
+) >"$OUT/cmake-configure.log" 2>&1; then
+  echo "cmake configure 失败，日志尾部：" >&2
+  tail -30 "$OUT/cmake-configure.log" >&2
+  exit 1
+fi
+built_ver="$(sed -n 's/^#define PACKAGE_VERSION "\(.*\)"/\1/p' "$BUILD/src/config.h")"
+echo "PACKAGE_VERSION: $built_ver"
+# 不变量：嵌入的版本必须指向钉住的 LibreDWG commit（形如 0.14.8597-0-g34f02f5）
+case "$built_ver" in
+  *"${REF:0:7}"*) ;;
+  *) echo "warn: 嵌入版本($built_ver)未指向钉住的 REF(${REF:0:7})，可能复用了污染的构建缓存；建议 rm -rf \"$BUILD\" 后重建" >&2 ;;
+esac
 
 echo "== build libredwg =="
 cmake --build "$BUILD" --target redwg -j"$(nproc)"
