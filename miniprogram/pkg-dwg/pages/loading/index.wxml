@@ -1,0 +1,5 @@
+<view class="loading">
+  <view class="spin"></view>
+  <view class="t">准备转换组件…</view>
+  <view class="s">首次使用需下载 DWG 转换模块</view>
+</view>

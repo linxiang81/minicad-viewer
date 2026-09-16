@@ -15,7 +15,7 @@ const LOGS = path.resolve(ROOT, 'logs');
 const AUTO_PORT = Number(process.env.AUTO_PORT || 9421);
 const WS = `ws://127.0.0.1:${AUTO_PORT}`;
 const ONLY = (() => { const i = process.argv.indexOf('--sample'); return i >= 0 ? process.argv[i + 1] : null; })();
-const SAMPLES = (ONLY ? [ONLY] : ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf', 'box.gltf', 'box.glb']);
+const SAMPLES = (ONLY ? [ONLY] : ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf', 'plan.dwg', 'box.gltf', 'box.glb']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // golden 期望（mvp/miniprogram/assets/golden.json + 阶段5 新增格式）
@@ -30,6 +30,8 @@ const GOLDEN = {
   'box.glb': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
   // DXF 2D：4 个图元（LINE/CIRCLE/ARC/LWPOLYLINE）
   'plan.dxf': { triangleCount: 0, edgeCount: 4, volume: null, area: null, length: null, bbox: [-40, -40, 0, 100, 80, 0] },
+  // DWG：本地 LibreDWG 转 ASCII DXF 后走同一 2D 路径（期望与 fixtures/plan-r2000.golden.json 一致）
+  'plan.dwg': { triangleCount: 0, edgeCount: 4, volume: null, area: null, length: null, bbox: [-40, 0, 0, 100, 80, 0] },
 };
 
 (async () => {

@@ -40,7 +40,7 @@ function unsupportedFormat(name) {
   const lower = (name || '').toLowerCase();
   const m = lower.match(/\.(dwg|dxf|iges|igs|obj|f3d|sldprt|ipt|x_t|x_b|step|stp|stl|brep|gltf|glb)$/);
   const ext = m ? m[1] : '';
-  if (ext === 'dwg') return 'DWG 为 AutoCAD 二进制格式，暂不支持。建议导出为 DXF/STEP 后查看。';
+  if (ext === 'dwg') return 'DWG 打开失败：可尝试在 CAD 中另存为 DXF/STEP 后重试。';
   if (ext === 'iges' || ext === 'igs') return 'IGES 暂不支持，建议导出为 STEP。';
   if (ext === 'obj') return 'OBJ 暂不支持，建议导出为 STL/glTF/STEP。';
   if (ext === 'dxf') return 'DXF 解析失败：暂不支持二进制 DXF，请另存为 ASCII DXF（R12 及以上）。';
@@ -57,6 +57,14 @@ const CODES = {
   GLTF_NO_JSON: 'GLB 中缺少 JSON 段',
   GLTF_NO_GEOMETRY: 'glTF 中没有可显示的网格几何',
   GLTF_EXTERNAL_UNSUPPORTED: '该 glTF 引用了外部 .bin/贴图文件，请改用自包含的 .glb 或内嵌数据的 .gltf',
+  // DWG（LibreDWG 转换）错误码。前缀 DWG_ 与既有码无子串重叠，避免误匹配。
+  DWG_EMPTY_INPUT: '文件内容为空或不可读',
+  DWG_READ_FAILED: '该 DWG 无法解析：文件可能已损坏、版本不受支持，或包含读取被跳过的对象',
+  DWG_CONVERT_FAILED: 'DWG 转换失败：图纸结构异常，建议在 CAD 中另存为 DXF 后重试',
+  DWG_CONVERT_TIMEOUT: 'DWG 转换超时：图纸过大或过于复杂，建议先在 CAD 中处理',
+  DWG_OUTPUT_TOO_LARGE: 'DWG 转换结果过大，无法在本机渲染，建议先在 CAD 中拆分或另存为 DXF',
+  DWG_TOO_LARGE: 'DWG 文件过大（超过 24MB），建议先在 CAD 中处理',
+  DWG_NO_GEOMETRY: '图纸中没有可显示的几何图形（首版支持直线/圆弧/多段线等线框几何，暂不含块、文字与标注）',
 };
 
 module.exports = { translate, decodeRaw, unsupportedFormat };

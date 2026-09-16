@@ -46,6 +46,18 @@
 | `pkg-cad` | `occt-primary.wasm.br` — BREP 核心 + Emscripten 运行时 | 1,801 KB |
 | `pkg-step` | `occt-secondary.wasm.br` — STEP 读链闭包 | 896 KB |
 | 主包 `workers/lib/` | `glue.js` — Emscripten glue（已打 worker 守卫） | ~285 KB（未压缩） |
+| `pkg-dwg` | `libredwg.wasm.br` — LibreDWG DWG→ASCII DXF（**独立 wasm，非 wasm-split**） | 738 KB |
+| 主包 `workers/lib/` | `libredwg.js` — LibreDWG glue（构建期由 `patch-glue.cjs` 强制 worker 守卫） | ~64 KB（未压缩） |
+
+**DWG 路径与 OCCT 完全隔离**：独立分包 `pkg-dwg` + 独立 Worker `workers/dwg-worker.js` + 独立桥
+`core/dwg-bridge.js`。LibreDWG wasm 只 import 18 个函数、无 globals/table/memory import，因此
+**不涉及** §3.2 的 shared globals / `PH_MAX` placeholder / 两阶段实例化顺序。`pkg-dwg` **不进
+`preloadRule`**（只在真正打开 DWG 时才下载；见约束 #9）。
+
+**DWG 实测约束（不可回退）**：
+- 必须**保持源版本输出**（不降级目标 R2000/R12）——降级会让 LibreDWG 写出空 `ENTITIES`；
+- 同一 wasm 实例**只能转一个文件**（连续转换会挂起）→ 一文件一 Worker，切换即 `terminate()`；
+- 首版只有线框几何：`INSERT/块`、`TEXT/MTEXT`、`DIMENSION`、`HATCH`、`3DSOLID/ACIS` 均不可见。
 
 ### 3.2 加载序列（严格顺序，不可调整）
 
@@ -118,6 +130,9 @@ node mvp\tools\golden.mjs --dist <裁剪版 dist 目录> --baseline <基线 dist
 # 单模块体积分析
 node mvp\tools\wasm-sections.mjs <file.wasm>
 node mvp\tools\wasm-globals.mjs  <file.wasm>
+
+# DWG（LibreDWG）纯 Node 回归：产物 wasm.br + glue 转换 fixture 并与 golden 比对（误差 <1e-6）
+node tools\dwg-node-test.cjs
 ```
 
 **WSL 侧重构建**（仅在需要重建 wasm 时）：
@@ -126,6 +141,11 @@ node mvp\tools\wasm-globals.mjs  <file.wasm>
 wsl -d Ubuntu -- bash -l mvp/occt-trim/scripts/wsl-setup.sh        # 环境
 wsl -d Ubuntu -- python3 /mnt/e/<repo>/mvp/occt-trim/scripts/apply-trim.py   # 裁剪补丁
 wsl -d Ubuntu -- bash -l mvp/occt-trim/scripts/p05-build-g.sh      # 带 name 段构建
+
+# DWG：构建 LibreDWG wasm + 打 worker 守卫 + brotli（产物只落 ~/dwg-wasm-out，再手工复制进产品目录）
+wsl -d Ubuntu -- bash -l tools/dwg-wasm/build.sh
+# DWG：重建测试 fixture 与 golden（native dwg2dxf，自建图纸，无第三方语料）
+wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh
 ```
 
 ---
@@ -137,6 +157,8 @@ wsl -d Ubuntu -- bash -l mvp/occt-trim/scripts/p05-build-g.sh      # 带 name �
 | 加载逻辑 / glue / 分包结构 | `p05-node-test.mjs` + DevTools `--suite split` + **双端真机** |
 | wasm 重建（裁剪/拆分） | 体积守卫（`size-guard.mjs`）+ Golden（`golden.mjs` 误差须为 0）+ 双端真机 |
 | 解析 / 测量业务逻辑 | Golden 比对（相对误差 <1e-6；解析精确值 <1e-9） |
+| DWG 转换路径（`pkg-dwg` / `dwg-worker` / `dwg-bridge`） | `node tools\dwg-node-test.cjs` + 模拟器 `node tools\product-automator.cjs --sample plan.dwg` + **双端真机** |
+| DWG wasm 重建 / glue 变更 | `node tools\product-size.mjs`（pkg-dwg ≤2MB、wasm.br ≤1.9MB）+ `tools\dwg-node-test.cjs`（golden 相对误差 <1e-6）+ 双端真机 |
 | 渲染 / UI | DevTools 模拟器 + 至少一台真机 |
 
 **真机验证不可省略**：模拟器有完整浏览器全局（TextDecoder / WebAssembly 等），真机没有——
@@ -155,6 +177,10 @@ wsl -d Ubuntu -- bash -l mvp/occt-trim/scripts/p05-build-g.sh      # 带 name �
 | 页面永久卡在「解析中」 | `readFile` 未回调 | 加超时 + 内嵌兜底 |
 | `readFile: permission denied` | 读了分包内文件 / 后缀非白名单 | 数据件放主包 + `.json` 后缀 |
 | 预览上传 `80058 ... exceed max limit 2MB` | `preloadRule` 多分包合计超 2MB | 只预下载一个包 |
+| DWG「转换成功但图纸全空」 | 目标版本被降级（`--as r2000/r12` 会写出空 `ENTITIES`） | 保持源版本输出（`VERSION_KEEP_SOURCE = -1`） |
+| DWG 第二次转换挂起 / 死锁 | 复用了同一个 LibreDWG wasm 实例 | 一文件一 Worker，切换即 `terminate()`（`dwg-bridge.dispose()`） |
+| 真机打开 DWG 崩溃、模拟器正常 | glue 里 `self.location` 无守卫（worker 无 `self.location`） | 构建期 `tools/dwg-wasm/patch-glue.cjs` 强制加守卫，缺失即构建失败 |
+| 模拟器报 `RENDER FAIL` 但截图有线框 | `probeRender` 原先只采样 64 个单像素，2D 细线会被整体漏采 | 已改为整帧读回统计非背景像素（`render/viewer-render.js`）；勿退回点采样 |
 | iOS 微信闪退 | wasm 含 `return_call` | 禁用 `-mtail-call` |
 | 主模块启动期死循环（placeholder 递归） | secondary 实例化晚于 glue ctors | 严格按 §3.2 顺序 |
 

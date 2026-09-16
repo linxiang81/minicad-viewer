@@ -1,5 +1,5 @@
 // product-size.mjs — 产品分包体积守卫
-//   主包 ≤ 2048KB；pkg-cad ≤ 2048KB；pkg-step ≤ 2048KB；
+//   主包 ≤ 2048KB；pkg-cad ≤ 2048KB；pkg-step ≤ 2048KB；pkg-dwg ≤ 2048KB；
 //   preloadRule 只含 pkg-cad，故预下载总量 = pkg-cad（≤ 2048KB，约束 #9）。
 // 用法: node tools/product-size.mjs
 import { readdirSync, statSync, readFileSync } from 'node:fs';
@@ -24,7 +24,8 @@ const sum = (arr) => arr.reduce((s, f) => s + f.size, 0);
 
 const pkgCad = all.filter((f) => inPkg(f.path, 'pkg-cad'));
 const pkgStep = all.filter((f) => inPkg(f.path, 'pkg-step'));
-const main = all.filter((f) => !inPkg(f.path, 'pkg-cad') && !inPkg(f.path, 'pkg-step'));
+const pkgDwg = all.filter((f) => inPkg(f.path, 'pkg-dwg'));
+const main = all.filter((f) => !inPkg(f.path, 'pkg-cad') && !inPkg(f.path, 'pkg-step') && !inPkg(f.path, 'pkg-dwg'));
 
 const kb = (n) => (n / 1024).toFixed(1) + ' KB';
 const pct = (n) => ((n / LIMIT) * 100).toFixed(1) + '%';
@@ -40,9 +41,18 @@ console.log('=== 数模快读 分包体积 ===');
 report('主包', sum(main));
 report('pkg-cad', sum(pkgCad));
 report('pkg-step', sum(pkgStep));
+report('pkg-dwg', sum(pkgDwg));
 
 // 预下载总量：preloadRule 只预下载 pkg-cad（约束 #9：同一规则总和 ≤ 2MB）
 report('预下载合计', sum(pkgCad));
+
+// pkg-dwg 内的 wasm.br 单文件守卫（LibreDWG 实测 738KB，余量到 1.9MB）
+for (const f of pkgDwg.filter((x) => x.path.endsWith('.wasm.br'))) {
+  const cap = 1.9 * 1024 * 1024;
+  const ok = f.size <= cap;
+  if (!ok) pass = false;
+  console.log(`${'pkg-dwg wasm'.padEnd(12)} ${kb(f.size).padStart(10)}  / 1945 KB  (${pct(f.size)})  ${ok ? 'OK' : 'OVER!'}`);
+}
 
 // 断言 app.json 的 preloadRule 只含 pkg-cad
 try {

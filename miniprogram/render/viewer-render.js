@@ -662,21 +662,36 @@ function createViewer(canvas, opts) {
   frame();
 
   // 同步渲染一帧并读回像素，验证画布确有模型内容（供自动化断言）
+  // 注意：不能用少量点采样——2D 线框是细线，8×8=64 个点会整体漏掉（DWG/DXF 实测
+  // 同一张图分别得到 0 和 2，而截图证明两者都已渲染）。故整帧读回后统计非背景像素。
   function probeRender() {
     const gl = renderer.getContext();
     const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-    const info = { w, h, samples: 64 };
-    let nonBg = 0;
     const bgHex = THEMES[theme].bg; // 背景参考色随主题变化
     const bgv = [(bgHex >> 16) & 255, (bgHex >> 8) & 255, bgHex & 255];
+    const isDiff = (px, i) => Math.abs(px[i] - bgv[0]) + Math.abs(px[i + 1] - bgv[1]) + Math.abs(px[i + 2] - bgv[2]) > 24;
+    const info = { w, h, samples: 0 };
+    let nonBg = 0;
     try {
       renderer.render(scene, activeCamera());
-      const px = new Uint8Array(4);
-      for (let i = 0; i < 64; i++) {
-        const x = Math.floor(((i % 8) + 0.5) / 8 * w);
-        const y = Math.floor((Math.floor(i / 8) + 0.5) / 8 * h);
-        gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-        if (Math.abs(px[0] - bgv[0]) + Math.abs(px[1] - bgv[1]) + Math.abs(px[2] - bgv[2]) > 24) nonBg++;
+      const MAX_PX = 4e6; // 整帧读回上限（≈4M 像素 / 16MB），超出则退回点采样
+      if (w * h <= MAX_PX) {
+        const buf = new Uint8Array(w * h * 4);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+        info.samples = w * h;
+        for (let i = 0; i < buf.length; i += 4) if (isDiff(buf, i)) nonBg++;
+      } else {
+        const N = 64;
+        const px = new Uint8Array(4);
+        info.samples = N * N;
+        for (let i = 0; i < N; i++) {
+          for (let j = 0; j < N; j++) {
+            const x = Math.floor(((j + 0.5) / N) * w);
+            const y = Math.floor(((i + 0.5) / N) * h);
+            gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            if (isDiff(px, 0)) nonBg++;
+          }
+        }
       }
       info.nonBg = nonBg;
       // 角落与中心像素（诊断用）

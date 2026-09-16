@@ -1,0 +1,27 @@
+{
+  "source": "plan-r2000.native.dxf",
+  "entities": 4,
+  "entityTypes": [
+    "ARC",
+    "CIRCLE",
+    "LINE",
+    "LWPOLYLINE"
+  ],
+  "layers": [
+    "0"
+  ],
+  "segments": 125,
+  "length": 432.756757298978,
+  "bbox": {
+    "min": [
+      -40,
+      0,
+      0
+    ],
+    "max": [
+      100,
+      80,
+      0
+    ]
+  }
+}

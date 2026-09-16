@@ -14,6 +14,8 @@ App({
     memoryWarnings: [],
     // pkg-step 分包就绪 Promise（首次导航到 loading 占位页后 resolve）
     _pkgStepReady: null,
+    // pkg-dwg 分包就绪 Promise（同上语义；仅打开 DWG 时使用）
+    _pkgDwgReady: null,
     // 聊天素材（supportedMaterials）转发文件，scene=1173
     forwardMaterial: null,
   },
@@ -127,6 +129,42 @@ App({
     if (this.globalData._pkgStepResolve) {
       this.globalData._pkgStepResolve('ready');
       this.globalData._pkgStepResolve = null;
+    }
+  },
+
+  // 确保 pkg-dwg（LibreDWG wasm）分包已下载。语义与 ensurePkgStep 完全一致：
+  // 只有导航进分包页面才会让 Worker 内的 WXWebAssembly.instantiate 读到分包 wasm；
+  // wx.loadSubpackage 会 success 但随后仍报 load wasm failed（pkg-step 实测）。
+  // pkg-dwg 不进 preloadRule：仅在真的打开 DWG 时才下载，避免 STEP/DXF 用户白下 738KB。
+  ensurePkgDwg() {
+    if (this.globalData._pkgDwgReady) return this.globalData._pkgDwgReady;
+    const p = new Promise((resolve, reject) => {
+      this.globalData._pkgDwgResolve = resolve;
+      this.globalData._pkgDwgReject = reject;
+      wx.navigateTo({
+        url: '/pkg-dwg/pages/loading/index',
+        fail: (e) => {
+          this.globalData._pkgDwgReady = null;
+          reject(new Error('navigateTo pkg-dwg 失败：' + (e && e.errMsg)));
+        },
+      });
+      // 真机兜底：占位页若未回调，20s 超时放行（随后的实例化会给出明确错误）
+      setTimeout(() => {
+        if (!this.globalData._pkgDwgDone) {
+          this.globalData._pkgDwgDone = true;
+          resolve('timeout-fallback');
+        }
+      }, 20000);
+    });
+    this.globalData._pkgDwgReady = p;
+    return p;
+  },
+
+  notifyPkgDwgReady() {
+    this.globalData._pkgDwgDone = true;
+    if (this.globalData._pkgDwgResolve) {
+      this.globalData._pkgDwgResolve('ready');
+      this.globalData._pkgDwgResolve = null;
     }
   },
 });

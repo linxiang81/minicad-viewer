@@ -134,5 +134,7 @@ node mvp\tools\automator-full.cjs --suite split
 ## 5. 许可与合规
 
 - **OCCT** 为 LGPL-2.1：以 WASM 形式分发需保留开源声明并提供用户替换能力
+- **LibreDWG**（DWG 转换，独立分包 `pkg-dwg`）为 **GPL-3.0-or-later**：随小程序分发需满足 GPL-3
+  义务（提供对应源码与许可声明）。该依赖与 OCCT 完全隔离，移除 `pkg-dwg` 分包即可回滚 DWG 能力
 - **模型文件不离开设备**：产品硬性约束，隐私协议需明确声明
 - 小程序备案：个人主体可上线；工业领域建议企业主体

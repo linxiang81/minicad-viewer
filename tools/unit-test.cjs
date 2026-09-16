@@ -1,6 +1,7 @@
-// unit-test.cjs — 纯逻辑单测（无需 DevTools）：STL 解析、格式识别、store。
+// unit-test.cjs — 纯逻辑单测（无需 DevTools）：STL 解析、格式识别、DXF/DWG 产物、store、log。
 // 用法: node tools/unit-test.cjs
 const path = require('path');
+const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..', 'miniprogram');
 
 let pass = 0, fail = 0;
@@ -71,13 +72,23 @@ ok('detectFormat .step', detectFormat('a.step') === 'step');
 ok('detectFormat .stp', detectFormat('a.STP') === 'step');
 ok('detectFormat .stl', detectFormat('a.stl') === 'stl');
 ok('detectFormat .brep', detectFormat('a.brep') === 'brep');
-ok('detectFormat 未知', detectFormat('a.dwg') === null);
+ok('detectFormat .dxf', detectFormat('a.dxf') === 'dxf');
+ok('detectFormat .dwg', detectFormat('plan.DWG') === 'dwg');
+ok('detectFormat 未知', detectFormat('a.obj') === null);
 const { unsupportedFormat, translate } = require(path.join(ROOT, 'core/errors.js'));
-ok('DWG 提示含 DXF/STEP', /DXF/.test(unsupportedFormat('x.dwg')) && /STEP/.test(unsupportedFormat('x.dwg')));
+ok('DWG 兜底提示含 DXF/STEP', /DXF/.test(unsupportedFormat('x.dwg')) && /STEP/.test(unsupportedFormat('x.dwg')));
 ok('IGES 提示含 STEP', /STEP/.test(unsupportedFormat('x.igs')));
 ok('translate STEP 失败', translate('StepFile reader error: bad').zh.indexOf('STEP') >= 0);
 ok('translate OOM', /内存/.test(translate('out of memory').zh));
 ok('translate 未知兜底', translate('weird thing').zh.indexOf('出错') >= 0);
+// DWG（LibreDWG）错误码：新增码必须能被 CODES 命中，否则会落到通用兜底文案
+ok('translate DWG_READ_FAILED', /无法解析/.test(translate('DWG_READ_FAILED: libredwg read failed (0x1000)').zh));
+ok('translate DWG_CONVERT_FAILED', /转换失败/.test(translate('DWG_CONVERT_FAILED: stage -5').zh));
+ok('translate DWG_CONVERT_TIMEOUT', /超时/.test(translate('DWG_CONVERT_TIMEOUT: 转换超时').zh));
+ok('translate DWG_OUTPUT_TOO_LARGE 不误配 DWG_TOO_LARGE', /转换结果过大/.test(translate('DWG_OUTPUT_TOO_LARGE: 转换结果 13MB').zh));
+ok('translate DWG_TOO_LARGE', /文件过大/.test(translate('DWG_TOO_LARGE: 图纸超过 24MB').zh));
+ok('translate DWG_EMPTY_INPUT', /为空/.test(translate('DWG_EMPTY_INPUT: 文件内容为空').zh));
+ok('translate DWG_NO_GEOMETRY', /没有可显示的几何/.test(translate('DWG_NO_GEOMETRY').zh));
 
 // ── store ──
 const { createStore } = require(path.join(ROOT, 'core/store.js'));
@@ -121,6 +132,26 @@ function gltfCheck(tag, buffer) {
   gltfCheck('gltf', enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength));
   const glb = Buffer.from(samples['box.glb'].b64, 'base64');
   gltfCheck('glb', glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength));
+}
+
+// ── DWG 产物：LibreDWG 生成的 DXF 必须与 golden 一致 ──
+// 语料来源：tools/dwg-wasm/gen-fixture.c 用 LibreDWG 公共 API 自建（无第三方图纸），
+// golden 由 native dwg2dxf 产出后经 parseDXF 汇总（见 tools/dwg-wasm/build-fixture.sh）。
+const FIX = path.resolve(__dirname, 'dwg-wasm', 'fixtures');
+const dwgGolden = JSON.parse(fs.readFileSync(path.join(FIX, 'plan-r2000.golden.json'), 'utf8'));
+{
+  const dxf = fs.readFileSync(path.join(FIX, 'plan-r2000.native.dxf'));
+  const buf = dxf.buffer.slice(dxf.byteOffset, dxf.byteOffset + dxf.byteLength);
+  const r = parseDXF(buf);
+  ok('LibreDWG DXF 实体数=' + dwgGolden.entities, r.entities.length === dwgGolden.entities, 'got ' + r.entities.length);
+  ok('LibreDWG DXF 实体类型', JSON.stringify(r.entities.map((e) => e.type).sort()) === JSON.stringify(dwgGolden.entityTypes),
+    JSON.stringify(r.entities.map((e) => e.type)));
+  ok('LibreDWG DXF 图层', JSON.stringify([...r.layers].sort()) === JSON.stringify(dwgGolden.layers), JSON.stringify(r.layers));
+  ok('LibreDWG DXF 段数=' + dwgGolden.segments, r.segments.length / 6 === dwgGolden.segments, 'got ' + r.segments.length / 6);
+  ok('LibreDWG DXF 总长（相对误差<1e-6）', Math.abs(r.measures.length - dwgGolden.length) / dwgGolden.length < 1e-6,
+    'got ' + r.measures.length);
+  ok('LibreDWG DXF bbox', dwgGolden.bbox.min.every((v, i) => Math.abs(r.bbox.min[i] - v) < 1e-9)
+    && dwgGolden.bbox.max.every((v, i) => Math.abs(r.bbox.max[i] - v) < 1e-9), JSON.stringify(r.bbox));
 }
 
 // ── log.js（mock wx）──
@@ -249,6 +280,15 @@ function freshLog(wxMock) {
   const L = freshLog(wxMock);
   L.event('load.begin', { loadId: 'n1', fmt: 'step' });
   ok('无 rlog 时静默降级', info.length === 0);
+}
+
+{
+  const { wxMock, info } = mockWx('release');
+  const L = freshLog(wxMock);
+  L.event('load.ok', { loadId: 'w1', fmt: 'dwg', convertMs: 45, initMs: 120 });
+  ok('DWG：白名单放行 convertMs', /"convertMs":45/.test(info[0] || ''), info[0]);
+  L.event('load.fail', { loadId: 'w2', fmt: 'dwg', raw: 'DWG_READ_FAILED: plan.dwg' });
+  ok('DWG：文件名脱敏（.dwg 进 <file>）', !/plan\.dwg/.test(info[1] || '') && /<file>/.test(info[1] || ''), info[1]);
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

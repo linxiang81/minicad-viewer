@@ -15,7 +15,7 @@ const MAX_PART = 2000;     // 手动反馈每片字符上限
 const ALLOW = {
   build: 1, env: 1, ver: 1, brand: 1, model: 1, sys: 1, scene: 1,
   loadId: 1, fmt: 1, sizeBucket: 1, src: 1,
-  ms: 1, readMs: 1, initMs: 1, parseMs: 1, tri: 1, edges: 1, faces: 1, lod: 1, remesh: 1, wire: 1,
+  ms: 1, readMs: 1, initMs: 1, parseMs: 1, convertMs: 1, tri: 1, edges: 1, faces: 1, lod: 1, remesh: 1, wire: 1,
   stage: 1, category: 1, raw: 1, bridgeReady: 1, fatal: 1,
   mode: 1, err: 1, passed: 1, failAt: 1,
   page: 1, msg: 1, level: 1, t: 1,
@@ -46,7 +46,7 @@ function scrub(s) {
   t = t.replace(/https?:\/\/[^\s'"]+/gi, '<url>');
   t = t.replace(/wxfile:\/\/[^\s'"]*/gi, '<tmp>');
   t = t.replace(/\S*[\/\\]\S+\.\w+/g, '<path>');
-  return t.replace(/[A-Za-z0-9_\-]+\.(?:step|stp|brep|stl|dxf|gltf|glb)\b/gi, '<file>');
+  return t.replace(/[A-Za-z0-9_\-]+\.(?:step|stp|brep|stl|dxf|dwg|gltf|glb)\b/gi, '<file>');
 }
 function sizeBucket(b) {
   const n = Number(b) || 0;

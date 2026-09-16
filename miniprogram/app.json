@@ -17,6 +17,13 @@
       "pages": [
         "pages/loading/index"
       ]
+    },
+    {
+      "root": "pkg-dwg",
+      "name": "pkg-dwg",
+      "pages": [
+        "pages/loading/index"
+      ]
     }
   ],
   "preloadRule": {

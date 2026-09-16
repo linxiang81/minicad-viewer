@@ -12,6 +12,7 @@ function detectFormat(name) {
   if (n.endsWith('.brep')) return 'brep';
   if (n.endsWith('.stl')) return 'stl';
   if (n.endsWith('.dxf')) return 'dxf';
+  if (n.endsWith('.dwg')) return 'dwg';
   if (n.endsWith('.gltf')) return 'gltf';
   if (n.endsWith('.glb')) return 'glb';
   return null;
@@ -23,7 +24,7 @@ function pickFile() {
     wx.chooseMessageFile({
       count: 1,
       type: 'file',
-      extension: ['step', 'stp', 'stl', 'brep', 'dxf', 'gltf', 'glb'],
+      extension: ['step', 'stp', 'stl', 'brep', 'dxf', 'dwg', 'gltf', 'glb'],
       success: (res) => {
         const f = res.tempFiles && res.tempFiles[0];
         if (!f) return reject(new Error('未选择文件'));

@@ -83,6 +83,48 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
     }
   }
 
+  // DWG：Worker 内用 LibreDWG wasm 转 ASCII DXF，再复用上面同一条 DXF 渲染/测量路径。
+  // 数据丢失口径见 tools/dwg-wasm/RESULTS.md：首版只有线框几何（无块/文字/标注/3DSOLID）。
+  if (format === 'dwg') {
+    const tRead = Date.now();
+    const buf = await readFileBuffer(savedPath);
+    const readMs = Date.now() - tRead;
+    if (!bridge) {
+      const e = new Error('DWG_CONVERT_FAILED: 转换组件缺失');
+      const t = translate(e); const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
+      throw err;
+    }
+    if (!bridge.isReady()) await bridge.ensureReady();
+    let dxfBuf = null;
+    let convertMs = 0;
+    try {
+      const res = await bridge.convert(buf);
+      dxfBuf = res.bytes;
+      convertMs = res.convertMs || 0;
+    } catch (e) {
+      const t = translate(e);
+      const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
+      throw err;
+    }
+    try {
+      const tParse = Date.now();
+      const d = parseDXF(dxfBuf);
+      d.timings = { readMs, convertMs, parseMs: Date.now() - tParse };
+      d.metadata = {
+        sourceFile: name, fileSize: size, parseDuration: Date.now() - t0,
+        format: 'DWG', layers: d.layers,
+      };
+      return d;
+    } catch (e) {
+      // 转换成功但无可渲染几何：换成 DWG 语义的提示（DXF_NO_GEOMETRY 的措辞指向 DXF 实体）
+      const raw = (e && e.message) || String(e);
+      const mapped = /DXF_NO_GEOMETRY/.test(raw) ? new Error('DWG_NO_GEOMETRY') : e;
+      const t = translate(mapped);
+      const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
+      throw err;
+    }
+  }
+
   // glTF/GLB：主线程解析（仅几何）
   if (format === 'gltf' || format === 'glb') {
     try {

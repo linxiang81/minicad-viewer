@@ -1,0 +1,6 @@
+/* 与查看器加载遮罩同色同形：导航触发分包下载时用户感知为「继续加载」，而非另一个页面 */
+.loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20rpx; background: var(--bg); }
+.spin { width: 64rpx; height: 64rpx; border: 6rpx solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: sp 0.8s linear infinite; }
+.t { color: var(--fg); font-size: 28rpx; }
+.s { margin-top: 10rpx; color: var(--fg-dim); font-size: 24rpx; }
+@keyframes sp { to { transform: rotate(360deg); } }

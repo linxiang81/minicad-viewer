@@ -1,6 +1,7 @@
 // viewer — 3D 查看器：canvas + 工具栏 + 测量面板 + 信息面板 + Worker 桥 + 生命周期释放
 const { createViewer } = require('../../render/viewer-render');
 const { createBridge } = require('../../core/worker-bridge');
+const { createDwgBridge } = require('../../core/dwg-bridge');
 const { loadModel } = require('../../core/model');
 const { translate, unsupportedFormat } = require('../../core/errors');
 const { detectFormat, saveToUserData } = require('../../core/file-intake');
@@ -84,6 +85,7 @@ Page({
   onLoad(options) {
     this.app = getApp();
     this.bridge = null;
+    this.dwgBridge = null;
     this.viewer = null;
     this.rect = null;
     this.parsed = null;
@@ -112,7 +114,7 @@ Page({
     }
     const SOURCE_ZH = { chat: '聊天文件', local: '本地选择', history: '历史记录', sample: '示例模型' };
     const fmt = this.params.format;
-    const modelKind = fmt === 'dxf' ? 'dxf' : ((fmt === 'stl' || fmt === 'gltf' || fmt === 'glb') ? 'mesh' : 'occt');
+    const modelKind = (fmt === 'dxf' || fmt === 'dwg') ? 'dxf' : ((fmt === 'stl' || fmt === 'gltf' || fmt === 'glb') ? 'mesh' : 'occt');
     this.sysTheme = getSystemTheme();
     this.setData({
       fileName: this.params.name,
@@ -247,7 +249,7 @@ Page({
 
   async startLoad() {
     const p = this.params;
-    const KNOWN = ['step', 'brep', 'stl', 'dxf', 'gltf', 'glb'];
+    const KNOWN = ['step', 'brep', 'stl', 'dxf', 'dwg', 'gltf', 'glb'];
     if (!p.format || KNOWN.indexOf(p.format) < 0) {
       const zh = unsupportedFormat(p.name);
       log.event('load.fail', {
@@ -265,35 +267,59 @@ Page({
         this.setProgress('保存聊天文件…', 3);
         p.savedPath = await this.prepareForward();
       }
-      this.bridge = createBridge();
-      this.bridge.onProgress((m) => this.onWorkerProgress(m));
-      this.setProgress('初始化 3D 内核…', 5);
-      if (p.format === 'step' || p.format === 'brep') {
+      // DWG：只创建转换 Worker，不创建 OCCT Worker（同一页面同时只需一个 Worker）
+      if (p.format === 'dwg') {
+        this.dwgBridge = createDwgBridge();
+        this.dwgBridge.onProgress((m) => this.onWorkerProgress(m));
+        this.setProgress('初始化转换内核…', 5);
         const tInit = Date.now();
-        // 先直接初始化：分包已缓存时 preloadRule（pages/viewer/index → pkg-step）会静默挂载，
-        // 这里一次成功，不出现任何占位页。
         try {
-          await this.bridge.ensureReady();
+          // 分包已缓存时一次成功；缺失/下载中则导航占位页触发下载后重建 Worker 重试一次
+          await this.dwgBridge.ensureReady();
         } catch (e1) {
-          // 分包缺失/下载中（首次或微信清过缓存）：导航到占位页触发下载，再重建 Worker 重试一次。
-          // 占位页已与加载态同色同形，不再有暗色页面闪烁。
           this.lastStage = 'init-retry';
           log.event('pkg.fail', {
-            loadId: this.loadId, mode: 'nav', err: (e1 && e1.message) || String(e1),
+            loadId: this.loadId, mode: 'nav-dwg', err: (e1 && e1.message) || String(e1),
           });
-          this.setProgress('准备解析组件…', 8);
-          try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
-          try { this.bridge.dispose(); } catch (_) {}
-          this.bridge = createBridge();
-          this.bridge.onProgress((m) => this.onWorkerProgress(m));
-          await this.bridge.ensureReady();
+          this.setProgress('准备转换组件…', 8);
+          try { if (this.app && this.app.ensurePkgDwg) await this.app.ensurePkgDwg(); } catch (_) {}
+          try { this.dwgBridge.dispose(); } catch (_) {}
+          this.dwgBridge = createDwgBridge();
+          this.dwgBridge.onProgress((m) => this.onWorkerProgress(m));
+          await this.dwgBridge.ensureReady();
         }
         initMs = Date.now() - tInit;
+      } else {
+        this.bridge = createBridge();
+        this.bridge.onProgress((m) => this.onWorkerProgress(m));
+        this.setProgress('初始化 3D 内核…', 5);
+        if (p.format === 'step' || p.format === 'brep') {
+          const tInit = Date.now();
+          // 先直接初始化：分包已缓存时 preloadRule（pages/viewer/index → pkg-step）会静默挂载，
+          // 这里一次成功，不出现任何占位页。
+          try {
+            await this.bridge.ensureReady();
+          } catch (e1) {
+            // 分包缺失/下载中（首次或微信清过缓存）：导航到占位页触发下载，再重建 Worker 重试一次。
+            // 占位页已与加载态同色同形，不再有暗色页面闪烁。
+            this.lastStage = 'init-retry';
+            log.event('pkg.fail', {
+              loadId: this.loadId, mode: 'nav', err: (e1 && e1.message) || String(e1),
+            });
+            this.setProgress('准备解析组件…', 8);
+            try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
+            try { this.bridge.dispose(); } catch (_) {}
+            this.bridge = createBridge();
+            this.bridge.onProgress((m) => this.onWorkerProgress(m));
+            await this.bridge.ensureReady();
+          }
+          initMs = Date.now() - tInit;
+        }
       }
-      this.setProgress('读取文件…', 20);
+      this.setProgress(p.format === 'dwg' ? '转换图纸…' : '读取文件…', 20);
       this.parsed = await loadModel({
         savedPath: p.savedPath, name: p.name, format: p.format, size: p.size,
-        bridge: this.bridge,
+        bridge: p.format === 'dwg' ? this.dwgBridge : this.bridge,
       });
       this.setProgress('构建 3D 模型…', 99);
       if (this.data.modelKind === 'dxf') {
@@ -311,9 +337,9 @@ Page({
       const faces = this.parsed.faces ? this.parsed.faces.length : 0;
       log.event('load.ok', {
         loadId: this.loadId, fmt: p.format, ms: Date.now() - tLoad,
-        readMs: timings.readMs, initMs, parseMs: timings.parseMs,
+        readMs: timings.readMs, initMs, parseMs: timings.parseMs, convertMs: timings.convertMs,
         tri, edges, faces, lod: meta.lod, remesh: meta.remesh,
-        wire: (p.format === 'step' || p.format === 'brep') && this.bridge ? this.bridge.getWire() : 'n/a',
+        wire: this.activeBridge() ? this.activeBridge().getWire() : 'n/a',
       });
       // 解析「成功但空」：高价值单条（各格式的“空”判定不同，见 isEmptyResult）
       if (this.isEmptyResult(p.format)) {
@@ -329,9 +355,10 @@ Page({
       });
     } catch (e) {
       const t = e && e.translated ? e : translate(e);
-      const wire = this.bridge ? this.bridge.getWire() : 'n/a';
-      const bridgeReady = this.bridge ? this.bridge.isReady() : false;
-      const fatal = (this.bridge && (this.bridge.getFatal() || this.bridge.getLastError())) || '';
+      const b = this.activeBridge();
+      const wire = b ? b.getWire() : 'n/a';
+      const bridgeReady = b ? b.isReady() : false;
+      const fatal = (b && (b.getFatal() || b.getLastError())) || '';
       const detail = [
         'stage=' + (this.lastStage || '?'),
         'format=' + p.format,
@@ -356,9 +383,9 @@ Page({
     }
   },
 
-  // 解析成功但无几何：DXF 看图元数，其余看三角面（STEP/BREP 另看边数）——避免 STL 无边的误报
+  // 解析成功但无几何：DXF/DWG 看图元数，其余看三角面（STEP/BREP 另看边数）——避免 STL 无边的误报
   isEmptyResult(fmt) {
-    if (fmt === 'dxf') {
+    if (fmt === 'dxf' || fmt === 'dwg') {
       const ents = this.parsed && this.parsed.entities;
       return !ents || ents.length === 0;
     }
@@ -394,6 +421,9 @@ Page({
       capability: [6, '初始化 3D 内核…'], 'shared-globals': [7, '初始化 3D 内核…'],
       'placeholder-ns': [8, '初始化 3D 内核…'], 'primary-ready': [10, '初始化 3D 内核…'],
       'secondary-ready': [13, '初始化 3D 内核…'], 'kernel-ready': [16, '初始化 3D 内核…'],
+      'dwg-capability': [6, '初始化转换内核…'], 'dwg-wasm-ready': [10, '初始化转换内核…'],
+      'dwg-kernel-ready': [14, '初始化转换内核…'], 'dwg-convert': [45, '转换图纸…'],
+      'dwg-done': [95, '整理结果…'],
       decode: [25, '解码文件…'], parse: [40, '解析几何…'], measure: [50, '计算测量…'],
       edges: [60, '提取边线…'], faces: [66, '分析曲面…'], tessellate: [82, '网格化…'], done: [95, '整理结果…'],
     };
@@ -404,9 +434,15 @@ Page({
   setProgress(text, percent) { this.setData({ progressText: text, percent: percent || 0 }); },
   fail(msg) { this.setData({ loading: false, ready: false, error: msg }); },
 
+  // 当前格式对应的 Worker 桥：DWG 走转换桥，其余走 OCCT 桥（同一页面只存在一个）
+  activeBridge() {
+    return (this.params && this.params.format === 'dwg') ? this.dwgBridge : this.bridge;
+  },
+
   cleanup() {
     try { if (this.viewer) { this.viewer.dispose(); this.viewer = null; } } catch (e) {}
     try { if (this.bridge) { this.bridge.dispose(); this.bridge = null; } } catch (e) {}
+    try { if (this.dwgBridge) { this.dwgBridge.dispose(); this.dwgBridge = null; } } catch (e) {}
     this.parsed = null;
   },
 
@@ -617,7 +653,9 @@ Page({
       areaText: fmtArea(ms.area, u),
       edgeLenText: fmtLen(ms.length, u),
       bboxSizeText: size ? `${fmtLen(size[0], u)} × ${fmtLen(size[1], u)} × ${fmtLen(size[2], u)}` : '—',
-      shapeType: ms.shapeType || (this.data.modelKind === 'dxf' ? 'DXF 2D 图纸' : (this.data.modelKind === 'mesh' ? '网格模型' : '—')),
+      shapeType: ms.shapeType || ((this.params && this.params.format === 'dwg')
+        ? 'DWG 图纸（线框）'
+        : (this.data.modelKind === 'dxf' ? 'DXF 2D 图纸' : (this.data.modelKind === 'mesh' ? '网格模型' : '—'))),
       tri: ms.triangleCount || 0,
       edges: ms.edgeCount || 0,
       faces: this.parsed && this.parsed.faces ? this.parsed.faces.length : 0,
@@ -649,7 +687,9 @@ Page({
     return {
       hasCanvas: !!this.canvas, hasViewer: !!this.viewer, rect: this.rect, params: this.params,
       error: this.data.error, progressText: this.data.progressText, ready: this.data.ready,
-      rawError: this.data.rawError || null, hasBridge: !!this.bridge, bridgeReady: !!(this.bridge && this.bridge.isReady()),
+      rawError: this.data.rawError || null,
+      hasBridge: !!(this.bridge || this.dwgBridge),
+      bridgeReady: !!(this.activeBridge() && this.activeBridge().isReady()),
       scene: (() => { try { return wx.getEnterOptionsSync().scene; } catch (e) { return null; } })(),
       forward: this.forward ? { name: this.forward.name, format: this.forward.format, size: this.forward.size } : null,
       source: this.params && this.params.source,

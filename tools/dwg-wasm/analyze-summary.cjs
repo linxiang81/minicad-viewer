@@ -1,0 +1,10 @@
+const fs = require('fs');
+const r = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+console.log('files', r.files);
+console.log('parseOkFiles', r.parseOkFiles);
+console.log('convertFailFiles', r.convertFailFiles);
+console.log('ignoredEntityInstances', r.ignoredEntityInstances);
+console.log('ignoredByType', JSON.stringify(r.ignoredByType));
+console.log('typeTotals', JSON.stringify(r.typeTotals));
+console.log('filesWithNoRenderableGeometry', r.noRenderableFiles.length);
+for (const f of r.noRenderableFiles) console.log('   ', f.file, JSON.stringify(f.hist));
