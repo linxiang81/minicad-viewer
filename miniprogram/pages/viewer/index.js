@@ -6,6 +6,8 @@ const { translate, unsupportedFormat } = require('../../core/errors');
 const { detectFormat, saveToUserData } = require('../../core/file-intake');
 const history = require('../../core/history');
 const guide = require('../../core/guide');
+const log = require('../../core/log');
+const feedback = require('../../core/feedback');
 
 // 聊天素材（supportedMaterials）的 MimeType → 内部格式
 const MIME_FMT = { 'application/step': 'step', 'application/dxf': 'dxf' };
@@ -122,6 +124,16 @@ Page({
       modelKind,
       measureKind: modelKind === 'mesh' ? 'distance' : 'edge',
     });
+    // 本次加载的会话标识（不可逆，避免文件名进日志）；load.* 系列事件共用
+    this.loadId = log.hash8(Date.now() + ':' + Math.random());
+    this.lastStage = null;
+    this.passedStages = [];
+    log.event('load.begin', {
+      loadId: this.loadId,
+      fmt: this.params.format || 'unknown',
+      sizeBucket: log.sizeBucket(this.params.size),
+      src: this.params.source || 'unknown',
+    });
     // 跟随系统亮暗色切换（3D 场景需要同步清屏色/材质/网格）
     this._onThemeChange = (res) => {
       const t = res && res.theme === 'dark' ? 'dark' : 'light';
@@ -172,16 +184,27 @@ Page({
       const q = wx.createSelectorQuery();
       q.select('#gl').fields({ node: true, size: true, rect: true }).exec((res) => {
         const r = res && res[0];
-        if (!r || !r.node) { this.fail('canvas 节点未取到'); return; }
+        if (!r || !r.node) {
+          log.event('render.fail', { msg: 'canvas 节点未取到' });
+          this.fail('canvas 节点未取到');
+          return;
+        }
         this.rect = { left: r.left, top: r.top, width: r.width, height: r.height };
         this.canvas = r.node;
-        this.viewer = createViewer(r.node, { width: r.width, height: r.height });
+        try {
+          this.viewer = createViewer(r.node, { width: r.width, height: r.height });
+        } catch (e2) {
+          log.event('render.fail', { msg: (e2 && e2.message) || String(e2) });
+          this.fail('渲染初始化失败：' + ((e2 && e2.message) || e2));
+          return;
+        }
         this.viewer.setTheme(this.sysTheme || getSystemTheme());
         this.setData({ canvasW: r.width, canvasH: r.height });
         this.startLoad();
       });
     } catch (e) {
       this._initErr = (e && e.message) || String(e);
+      log.event('render.fail', { msg: this._initErr });
       this.fail('渲染初始化失败：' + this._initErr);
     }
   },
@@ -226,9 +249,16 @@ Page({
     const p = this.params;
     const KNOWN = ['step', 'brep', 'stl', 'dxf', 'gltf', 'glb'];
     if (!p.format || KNOWN.indexOf(p.format) < 0) {
-      this.fail(unsupportedFormat(p.name));
+      const zh = unsupportedFormat(p.name);
+      log.event('load.fail', {
+        loadId: this.loadId, fmt: p.format || 'unknown', stage: 'format',
+        category: zh, raw: zh, bridgeReady: false, wire: 'n/a', fatal: '',
+      });
+      this.fail(zh);
       return;
     }
+    const tLoad = Date.now();
+    let initMs = 0;
     try {
       // 聊天转发进来的文件：先落盘到 USER_DATA_PATH（持久化 + 离线 + 统一 .json 后缀）
       if (this.forward && !p.savedPath) {
@@ -239,6 +269,7 @@ Page({
       this.bridge.onProgress((m) => this.onWorkerProgress(m));
       this.setProgress('初始化 3D 内核…', 5);
       if (p.format === 'step' || p.format === 'brep') {
+        const tInit = Date.now();
         // 先直接初始化：分包已缓存时 preloadRule（pages/viewer/index → pkg-step）会静默挂载，
         // 这里一次成功，不出现任何占位页。
         try {
@@ -247,6 +278,9 @@ Page({
           // 分包缺失/下载中（首次或微信清过缓存）：导航到占位页触发下载，再重建 Worker 重试一次。
           // 占位页已与加载态同色同形，不再有暗色页面闪烁。
           this.lastStage = 'init-retry';
+          log.event('pkg.fail', {
+            loadId: this.loadId, mode: 'nav', err: (e1 && e1.message) || String(e1),
+          });
           this.setProgress('准备解析组件…', 8);
           try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
           try { this.bridge.dispose(); } catch (_) {}
@@ -254,6 +288,7 @@ Page({
           this.bridge.onProgress((m) => this.onWorkerProgress(m));
           await this.bridge.ensureReady();
         }
+        initMs = Date.now() - tInit;
       }
       this.setProgress('读取文件…', 20);
       this.parsed = await loadModel({
@@ -269,27 +304,68 @@ Page({
         this.viewer.setGrid(true);
       }
       const ms = this.parsed.measures || {};
+      const meta = this.parsed.metadata || {};
+      const timings = this.parsed.timings || {};
+      const tri = ms.triangleCount || 0;
+      const edges = ms.edgeCount || 0;
+      const faces = this.parsed.faces ? this.parsed.faces.length : 0;
+      log.event('load.ok', {
+        loadId: this.loadId, fmt: p.format, ms: Date.now() - tLoad,
+        readMs: timings.readMs, initMs, parseMs: timings.parseMs,
+        tri, edges, faces, lod: meta.lod, remesh: meta.remesh,
+        wire: (p.format === 'step' || p.format === 'brep') && this.bridge ? this.bridge.getWire() : 'n/a',
+      });
+      // 解析「成功但空」：高价值单条（各格式的“空”判定不同，见 isEmptyResult）
+      if (this.isEmptyResult(p.format)) {
+        log.event('measure.zero', { loadId: this.loadId, fmt: p.format });
+      }
       this.buildModelInfo(ms, this.parsed.bbox);
       this.setData({
         loading: false, ready: true, percent: 100,
-        triangleCount: ms.triangleCount || 0,
-        edgeCount: ms.edgeCount || 0,
+        triangleCount: tri,
+        edgeCount: edges,
         positionCount: ms.positionCount || 0,
-        faceCount: this.parsed.faces ? this.parsed.faces.length : 0,
+        faceCount: faces,
       });
     } catch (e) {
       const t = e && e.translated ? e : translate(e);
+      const wire = this.bridge ? this.bridge.getWire() : 'n/a';
+      const bridgeReady = this.bridge ? this.bridge.isReady() : false;
+      const fatal = (this.bridge && (this.bridge.getFatal() || this.bridge.getLastError())) || '';
       const detail = [
         'stage=' + (this.lastStage || '?'),
         'format=' + p.format,
-        'wire=' + (this.bridge ? this.bridge.getWire() : 'n/a'),
-        'bridgeReady=' + (this.bridge ? this.bridge.isReady() : false),
-        'fatal=' + (this.bridge ? this.bridge.getFatal() : 'n/a'),
+        'wire=' + wire,
+        'bridgeReady=' + bridgeReady,
+        'fatal=' + (fatal || 'n/a'),
         'raw=' + (t.raw || (e && e.message)),
       ].join('\n');
       this.setData({ rawError: t.raw || (e && e.message), errorDetail: detail });
+      log.event('load.fail', {
+        loadId: this.loadId, fmt: p.format, stage: this.lastStage || 'unknown',
+        category: t.zh, raw: t.raw || (e && e.message),
+        bridgeReady, wire, fatal,
+      });
+      // 内核致命错误：只在此刻回放已过的阶段里程碑（正常路径不单独发，省额度）
+      if (fatal) {
+        log.event('kernel.milestone', {
+          loadId: this.loadId, passed: this.passedStages.slice(), failAt: this.lastStage || 'unknown',
+        });
+      }
       this.fail(t.zh || (e && e.message) || '加载失败');
     }
+  },
+
+  // 解析成功但无几何：DXF 看图元数，其余看三角面（STEP/BREP 另看边数）——避免 STL 无边的误报
+  isEmptyResult(fmt) {
+    if (fmt === 'dxf') {
+      const ents = this.parsed && this.parsed.entities;
+      return !ents || ents.length === 0;
+    }
+    const ms = (this.parsed && this.parsed.measures) || {};
+    if ((ms.triangleCount || 0) === 0) return true;
+    if ((fmt === 'step' || fmt === 'brep') && !((ms.edgeCount || 0) > 0)) return true;
+    return false;
   },
 
   buildModelInfo(ms, bbox) {
@@ -309,6 +385,10 @@ Page({
   onWorkerProgress(m) {
     if (!m) return;
     this.lastStage = m.stage;
+    // 阶段里程碑只入内存，不单独上报（load.ok 聚合；fatal 时才回放）
+    if (m.stage && this.passedStages && this.passedStages.indexOf(m.stage) < 0) {
+      this.passedStages.push(m.stage);
+    }
     if (!this.data.loading) return;
     const map = {
       capability: [6, '初始化 3D 内核…'], 'shared-globals': [7, '初始化 3D 内核…'],
@@ -472,6 +552,16 @@ Page({
   copyError() {
     const text = this.data.error + '\n---\n' + (this.data.errorDetail || '');
     wx.setClipboardData({ data: text });
+  },
+
+  // 手动反馈：把本机最近轨迹上报（可补充描述），展示 reportId 并复制全文兜底
+  reportLog() {
+    feedback.confirmReport('viewer-error', { title: '上报日志' });
+  },
+
+  // 常驻反馈入口（正常使用中也可提交问题）
+  feedback() {
+    feedback.confirmReport('viewer-toolbar', { title: '反馈问题' });
   },
 
   cycleUnit() {

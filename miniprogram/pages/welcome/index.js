@@ -2,11 +2,23 @@
 const history = require('../../core/history');
 const { pickFile, saveToUserData, writeBufferToUserData, detectFormat, UnsupportedError } = require('../../core/file-intake');
 const samples = require('../../assets/samples');
+const log = require('../../core/log');
+const feedback = require('../../core/feedback');
 
 function strToBuf(s) {
   const a = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 0xff;
   return a.buffer;
+}
+
+// 文件接收失败埋点（约束 #5：真机 readFile 不回调 / permission denied）。只记格式与分类，不记文件名。
+function fileReadEvent(phase, ext, e) {
+  const msg = (e && e.message) || String(e);
+  log.event('file.read', {
+    phase, ext: ext || '',
+    timeout: /超时|timeout/i.test(msg) ? 12000 : 0,
+    err: msg,
+  });
 }
 
 Page({
@@ -28,15 +40,19 @@ Page({
   async onPickFile() {
     if (this.data.loading) return;
     this.setData({ loading: true });
+    let f = null;
     try {
-      const f = await pickFile();
+      f = await pickFile();
       const { savedPath } = await saveToUserData(f.tempFilePath, f.name, f.format);
       history.add({ name: f.name, format: f.format, size: f.size, ts: Date.now(), savedPath });
       wx.navigateTo({ url: this.viewerUrl(savedPath, f.name, f.format, f.size, 'local') });
     } catch (e) {
       if (e instanceof UnsupportedError) this.toast(e.message, 3500);
       else if (/取消/.test(e.message)) this.toast('');
-      else this.toast(e.message || '打开失败');
+      else {
+        this.toast(e.message || '打开失败');
+        fileReadEvent(f ? 'save' : 'pick', f && f.format, e);
+      }
     } finally {
       this.setData({ loading: false });
       this.refresh();
@@ -48,8 +64,9 @@ Page({
     const s = samples[key];
     if (!s) return this.toast('示例不可用');
     this.setData({ loading: true });
+    let format = '';
     try {
-      const format = detectFormat('.' + key.split('.').pop());
+      format = detectFormat('.' + key.split('.').pop());
       const name = key.replace(/\./g, '_') + '.' + format;
       let buf;
       if (s.text != null) buf = strToBuf(s.text);
@@ -60,6 +77,7 @@ Page({
       wx.navigateTo({ url: this.viewerUrl(savedPath, name, format, buf.byteLength, 'sample') });
     } catch (err) {
       this.toast(err.message || '加载示例失败');
+      fileReadEvent('write', format, err);
     } finally {
       this.setData({ loading: false });
       this.refresh();
@@ -102,12 +120,18 @@ Page({
     if (!item) return;
     const self = this;
     wx.showActionSheet({
-      itemList: ['删除'],
+      itemList: ['删除', '反馈问题'],
       itemColor: '#ef4444',
       success(res) {
         if (res.tapIndex === 0) { history.remove(item.savedPath); self.refresh(); self.toast('已删除'); }
+        else if (res.tapIndex === 1) self.reportIssue();
       },
     });
+  },
+
+  // 手动反馈：上报本机最近轨迹（可补充描述）；文件名不进日志
+  reportIssue() {
+    feedback.confirmReport('welcome-longpress', { title: '反馈问题' });
   },
 
   viewerUrl(savedPath, name, format, size, source) {

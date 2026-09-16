@@ -123,5 +123,133 @@ function gltfCheck(tag, buffer) {
   gltfCheck('glb', glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength));
 }
 
+// ── log.js（mock wx）──
+const LOG_PATH = path.join(ROOT, 'core/log.js');
+function mockWx(env, opts) {
+  const info = [], filters = [], local = [];
+  const wxMock = {
+    env: { USER_DATA_PATH: '/var/user' },
+    getAccountInfoSync: () => ({ miniProgram: { envVersion: env, version: '1.2.3' } }),
+    getRealtimeLogManager: () => ((opts && opts.noRlog) ? null : {
+      info: (s) => info.push(String(s)),
+      addFilterMsg: (s) => filters.push(String(s)),
+    }),
+    getLogManager: () => ({ info: (s) => local.push(String(s)) }),
+  };
+  return { wxMock, info, filters, local };
+}
+function freshLog(wxMock) {
+  global.wx = wxMock;
+  delete require.cache[require.resolve(LOG_PATH)];
+  const m = require(LOG_PATH);
+  m.init();
+  return m;
+}
+
+{
+  const { wxMock } = mockWx('release');
+  const L = freshLog(wxMock);
+  ok('clip 折叠空白', L.clip('  a\n b ') === 'a b', JSON.stringify(L.clip('  a\n b ')));
+  ok('clip 截断', L.clip('a b c d e', 5) === 'a b …', JSON.stringify(L.clip('a b c d e', 5)));
+  ok('sizeBucket<100K', L.sizeBucket(99 * 1024) === '<100K');
+  ok('sizeBucket 100K', L.sizeBucket(100 * 1024) === '100K-1M');
+  ok('sizeBucket 1M', L.sizeBucket(1024 * 1024) === '1-5M');
+  ok('sizeBucket 5M', L.sizeBucket(5 * 1024 * 1024) === '5-20M');
+  ok('sizeBucket 20M', L.sizeBucket(20 * 1024 * 1024) === '>20M');
+  ok('hash8 8 位 hex', /^[0-9a-f]{8}$/.test(L.hash8('x')));
+  ok('hash8 稳定且区分', L.hash8('a') === L.hash8('a') && L.hash8('a') !== L.hash8('b'));
+}
+
+{
+  const { wxMock, info } = mockWx('release');
+  const L = freshLog(wxMock);
+  L.event('load.fail', {
+    loadId: 'abc12345', fmt: 'step',
+    raw: '读取文件超时：/var/user/customer_box.step.1699999999999.json',
+  });
+  ok('隐私：文件名/路径不进日志',
+    info.length === 1 && !/customer_box/.test(info[0]) && /<path>|<data>/.test(info[0]),
+    info[0]);
+  L.event('load.begin', { loadId: 'zz', fmt: 'step', name: 'secret.step', tri: 3 });
+  ok('白名单：name 字段被丢弃', info.length === 2 && !/secret/.test(info[1]),
+    info[1]);
+  ok('数值字段保留', /"tri":3/.test(info[1]), info[1]);
+  ok('单条 ≤300 字符', info.every((s) => s.length <= 300), info.map((s) => s.length).join(','));
+}
+
+{
+  const { wxMock, info, local } = mockWx('develop');
+  const L = freshLog(wxMock);
+  L.event('load.begin', { loadId: 'd1', fmt: 'step' });
+  L.event('load.ok', { loadId: 'd1', fmt: 'step', tri: 12 });
+  ok('develop 不调 rlog', info.length === 0, 'rlog=' + info.length);
+  ok('develop 不写 logManager', local.length === 0, 'local=' + local.length);
+}
+
+{
+  const { wxMock, info } = mockWx('release');
+  const L = freshLog(wxMock);
+  L.event('load.ok', { loadId: 'L1', fmt: 'step', tri: 12 });
+  L.event('load.ok', { loadId: 'L1', fmt: 'step', tri: 12 });
+  L.event('load.ok', { loadId: 'L2', fmt: 'step', tri: 12 });
+  ok('同 tag 同 loadId 只发一次', info.length === 2, 'got ' + info.length);
+}
+
+{
+  const { wxMock, info } = mockWx('release');
+  const L = freshLog(wxMock);
+  for (let i = 0; i < 70; i++) L.event('load.begin', { loadId: 'k' + i, fmt: 'stl' });
+  ok('会话上限 60 条', info.length === 60, 'got ' + info.length);
+}
+
+{
+  const { wxMock, info } = mockWx('release');
+  const L = freshLog(wxMock);
+  L.event('err.global', { msg: 'boom' });
+  L.event('err.global', { msg: 'boom' });
+  L.event('err.global', { msg: 'other' });
+  ok('全局异常同 msg 5s 去重', info.length === 2, 'got ' + info.length);
+}
+
+{
+  const { wxMock, info } = mockWx('release');
+  const L = freshLog(wxMock);
+  L.event('mem.warning', { level: 10, t: 1 });
+  L.event('mem.warning', { level: 10, t: 2 });
+  ok('内存告警不去重', info.length === 2, 'got ' + info.length);
+}
+
+{
+  const { wxMock, info, filters } = mockWx('release');
+  const L = freshLog(wxMock);
+  for (let i = 0; i < 45; i++) L.event('load.begin', { loadId: 'r' + i, fmt: 'stl' });
+  const id = L.report('unit-test', '客户补充：打开后闪退');
+  const parts = info.filter((s) => s.indexOf('fb.dump') === 0);
+  ok('reportId 8 位 hex', /^[0-9a-f]{8}$/.test(id), id);
+  ok('report 分片 = ceil(45/20) = 3', parts.length === 3, 'got ' + parts.length);
+  ok('每片含 reportId', parts.every((s) => s.indexOf(id) >= 0));
+  ok('每片含用户描述 note', parts.every((s) => s.indexOf('客户补充：打开后闪退') >= 0));
+  ok('report=<id> 过滤器', filters.indexOf('report=' + id) >= 0, JSON.stringify(filters));
+  ok('dumpText 可剪贴板兜底', L.dumpText().split('\n').length === 45, String(L.dumpText().split('\n').length));
+}
+
+{
+  const { wxMock, info } = mockWx('release');
+  const L = freshLog(wxMock);
+  L.report('long-note', 'a'.repeat(500));
+  const head = info.find((s) => s.indexOf('fb.dump') === 0) || '';
+  const note = (head.match(/"note":"([^"]*)"/) || [])[1] || '';
+  ok('note 截断到 200 字', note.length === 200, 'got ' + note.length);
+  L.report('empty-note');
+  ok('note 为空串也不报错', /"note":""/.test(info[info.length - 1] || ''));
+}
+
+{
+  const { wxMock, info } = mockWx('release', { noRlog: true });
+  const L = freshLog(wxMock);
+  L.event('load.begin', { loadId: 'n1', fmt: 'step' });
+  ok('无 rlog 时静默降级', info.length === 0);
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

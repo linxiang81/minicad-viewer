@@ -1,3 +1,13 @@
+const log = require('./core/log');
+
+// 当前页面 route（仅用于定位异常来源，不含路径/文件名）
+function currentRoute() {
+  try {
+    const ps = getCurrentPages();
+    return (ps && ps.length && ps[ps.length - 1].route) || '';
+  } catch (e) { return ''; }
+}
+
 App({
   globalData: {
     // 运行期产生的内存告警，便于排查真机 OOM
@@ -9,12 +19,15 @@ App({
   },
   onLaunch(options) {
     this._captureForward(options);
+    log.init();
+    log.event('app.launch', this._launchInfo(options));
     try {
       wx.onMemoryWarning((res) => {
         this.globalData.memoryWarnings.push({
           level: res && res.level,
           at: Date.now(),
         });
+        log.event('mem.warning', { level: res && res.level, t: Date.now() });
       });
     } catch (e) {
       // 老基础库无此 API，忽略
@@ -23,6 +36,35 @@ App({
 
   onShow(options) {
     this._captureForward(options);
+  },
+
+  // 运行期未捕获异常 / 未处理的 Promise rejection（去重与截断在 log 内处理）
+  onError(err) {
+    const msg = (err && err.message) ? err.message : String(err == null ? 'onError' : err);
+    log.event('err.global', { page: currentRoute(), msg });
+  },
+  onUnhandledRejection(res) {
+    const r = res && res.reason;
+    const msg = (r && (r.message || r.errMsg)) || String(r == null ? 'unhandledRejection' : r);
+    log.event('err.global', { page: currentRoute(), msg });
+  },
+
+  _launchInfo(options) {
+    const info = { build: log.LOG_BUILD, env: '', ver: '', brand: '', model: '', sys: '', scene: 0 };
+    try {
+      const ai = wx.getAccountInfoSync();
+      const mp = ai && ai.miniProgram;
+      info.env = (mp && mp.envVersion) || '';
+      info.ver = (mp && mp.version) || '';
+    } catch (e) {}
+    try {
+      const s = wx.getSystemInfoSync();
+      info.brand = s.brand || '';
+      info.model = s.model || '';
+      info.sys = s.system || '';
+    } catch (e) {}
+    info.scene = (options && options.scene) || 0;
+    return info;
   },
 
   // 聊天素材打开（scene=1173）：启动参数与 query 同级有 forwardMaterials 数组

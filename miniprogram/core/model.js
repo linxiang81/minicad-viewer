@@ -41,8 +41,12 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
 
   // STL：主线程纯 JS 解析（二进制，读 ArrayBuffer）
   if (format === 'stl') {
+    const tRead = Date.now();
     const buf = await readFileBuffer(savedPath);
+    const readMs = Date.now() - tRead;
+    const tParse = Date.now();
     const m = parseSTL(buf);
+    const parseMs = Date.now() - tParse;
     return {
       metadata: { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: 'STL' },
       mesh: { positions: m.positions, normals: m.normals, indices: m.indices },
@@ -57,14 +61,19 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
         volume: null, area: null, length: null, edgeCount: 0,
         surfaceArea: null,
       },
+      timings: { readMs, parseMs },
     };
   }
 
   // DXF 2D：主线程解析（纯 JS）
   if (format === 'dxf') {
     try {
+      const tRead = Date.now();
       const buf = await readFileBuffer(savedPath);
+      const readMs = Date.now() - tRead;
+      const tParse = Date.now();
       const d = parseDXF(buf);
+      d.timings = { readMs, parseMs: Date.now() - tParse };
       d.metadata = { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: 'DXF', layers: d.layers };
       return d;
     } catch (e) {
@@ -77,8 +86,12 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
   // glTF/GLB：主线程解析（仅几何）
   if (format === 'gltf' || format === 'glb') {
     try {
+      const tRead = Date.now();
       const buf = await readFileBuffer(savedPath);
+      const readMs = Date.now() - tRead;
+      const tParse = Date.now();
       const gl = parseGLTF(buf, name);
+      gl.timings = { readMs, parseMs: Date.now() - tParse };
       gl.metadata = { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: format === 'glb' ? 'GLB' : 'glTF' };
       return gl;
     } catch (e) {
@@ -89,12 +102,15 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
   }
 
   // STEP/BREP：读成字符串直接传给 Worker（与 POC 一致，不依赖跨线程 ArrayBuffer transfer）
+  const tRead = Date.now();
   const text = await readFileText(savedPath);
+  const readMs = Date.now() - tRead;
   const method = format === 'brep' ? 'fromBREP' : 'importStep';
   if (!bridge.isReady()) {
     await bridge.ensureReady();
   }
   let res;
+  const tParse = Date.now();
   try {
     res = await bridge.parse({ fileName: name, method, text });
   } catch (e) {
@@ -102,12 +118,14 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
     const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
     throw err;
   }
+  const parseMs = Date.now() - tParse;
   // worker 结果字段：mesh/edges/edgePoints/edgeGroups/bbox/measures/metadata
   normalizeResult(res);
   res.metadata = res.metadata || {};
   res.metadata.sourceFile = name;
   res.metadata.fileSize = size;
   res.metadata.format = format === 'brep' ? 'BREP' : 'STEP';
+  res.timings = { readMs, parseMs };
   return res;
 }
 

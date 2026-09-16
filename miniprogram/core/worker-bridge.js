@@ -12,6 +12,8 @@ function createBridge() {
   let nextId = 1;
   let wireMode = 'typed'; // 主↔worker 二进制线格式（ready 时探测）
   let lastFatal = null;   // 最近一次 worker 致命错误原文（便于真机诊断）
+  let lastError = null;   // 最近一次 worker 任务级错误原文
+  let lastStage = null;   // 最近一个 worker 阶段名（供 load.fail 定位）
   const pending = new Map(); // id → {resolve, reject}
   const progressCbs = new Set();
 
@@ -38,6 +40,7 @@ function createBridge() {
     switch (obj.type) {
       case 'ack': break;
       case 'progress': {
+        if (obj.stage) lastStage = obj.stage;
         progressCbs.forEach((cb) => { try { cb(obj); } catch (_) {} });
         break;
       }
@@ -66,6 +69,7 @@ function createBridge() {
       case 'error': {
         const p = obj.id != null && pending.get(obj.id);
         const msg = obj.message || obj.error || 'parse error';
+        lastError = msg;
         console.warn('[bridge] worker error:', msg);
         if (p) { pending.delete(obj.id); p.reject(new Error(msg)); }
         break;
@@ -103,6 +107,7 @@ function createBridge() {
       }, 60000);
       worker._resolveReady = (v) => { clearTimeout(timer); readyPromise = null; resolve(v); };
       worker._rejectReady = (e) => { clearTimeout(timer); readyPromise = null; reject(e); };
+      lastStage = null; lastError = null; lastFatal = null;
       worker.postMessage({ type: 'init' });
     });
     return readyPromise;
@@ -192,6 +197,8 @@ function createBridge() {
     isReady: () => ready,
     getWire: () => wireMode,
     getFatal: () => lastFatal,
+    getLastError: () => lastError,
+    getStage: () => lastStage,
     onProgress: (cb) => { progressCbs.add(cb); return () => progressCbs.delete(cb); },
   };
 }
