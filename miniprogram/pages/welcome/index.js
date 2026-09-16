@@ -92,6 +92,8 @@ Page({
   onTapItem(e) {
     const item = e.currentTarget.dataset.item;
     if (!item || !item.savedPath) return;
+    // 从历史打开也算「最近打开过」，刷新其时间，避免被优先淘汰
+    history.touch(item.savedPath);
     wx.navigateTo({ url: this.viewerUrl(item.savedPath, item.name, item.format, item.size, 'history') });
   },
 
