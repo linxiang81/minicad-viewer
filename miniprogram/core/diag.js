@@ -10,6 +10,52 @@ const MAX_STAGES = 64;
 const MAX_EVENTS = 256;
 const MAX_MARK = 512 * 1024; // 退出前标记：仅阶段与计数，不存大对象
 
+// ── 崩溃前阶段轨迹（持久化、有界）──
+// 进程被直接终止时，内存数组/返回值都会丢；这里把「最后确认到达的阶段」写进 storage。
+// 只存小记录（stage/时间/wasmBytes/告警级别），禁止保存模型全文或网格。
+const TRAIL_KEY = 'diag.stageTrail';
+const TRAIL_MAX = 64;
+const TRAIL_MSG_MAX = 200;
+
+function trailStorage() {
+  if (typeof wx === 'undefined') return null;
+  try { if (!wx.getStorageSync || !wx.setStorageSync) return null; } catch (e) { return null; }
+  return wx;
+}
+
+function readTrail() {
+  const wxa = trailStorage();
+  if (!wxa) return [];
+  try {
+    const v = wxa.getStorageSync(TRAIL_KEY);
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+
+function persistTrail(entry) {
+  const wxa = trailStorage();
+  if (!wxa) return false;
+  try {
+    const list = readTrail();
+    const rec = Object.assign({ at: Date.now() }, entry || {});
+    if (rec.message && rec.message.length > TRAIL_MSG_MAX) rec.message = rec.message.slice(0, TRAIL_MSG_MAX);
+    list.push(rec);
+    wxa.setStorageSync(TRAIL_KEY, list.length > TRAIL_MAX ? list.slice(list.length - TRAIL_MAX) : list);
+    return true;
+  } catch (e) { return false; }
+}
+
+function clearTrail() {
+  const wxa = trailStorage();
+  if (!wxa) return;
+  try { wxa.removeStorageSync(TRAIL_KEY); } catch (e) {}
+}
+
+// 内存告警到达时立即持久化，不依赖任务最终结果
+function persistWarning(level) {
+  return persistTrail({ kind: 'warning', level: level == null ? null : level });
+}
+
 function now() { return Date.now(); }
 
 function randId() {
@@ -156,20 +202,32 @@ function createDiag(opts) {
 function safeDevice() {
   if (typeof wx === 'undefined') return null;
   try {
-    const w = (typeof wx.getWindowInfo === 'function') ? wx.getWindowInfo() : wx.getSystemInfoSync();
+    // 设备/版本信息取自专用接口；窗口接口只补窗口字段，不作设备来源（plan-IOS A3）
+    let d = null, a = null;
+    try { if (typeof wx.getDeviceInfo === 'function') d = wx.getDeviceInfo(); } catch (e) {}
+    try { if (typeof wx.getAppBaseInfo === 'function') a = wx.getAppBaseInfo(); } catch (e) {}
+    if (!d || !d.model) {
+      try {
+        const s = wx.getSystemInfoSync();
+        d = Object.assign({}, s, d || {});
+        if (!a) a = { version: s.version, SDKVersion: s.SDKVersion };
+      } catch (e) {}
+    }
+    let env = null;
+    try {
+      const acc = wx.getAccountInfoSync();
+      env = acc && acc.miniProgram ? acc.miniProgram.envVersion : null;
+    } catch (e) {}
     return {
-      platform: w.platform || null,
-      system: w.system || null,
-      model: w.model || null,
-      wechat: w.version || null,
-      sdk: w.SDKVersion || null,
-      pixelRatio: w.pixelRatio || null,
-      memoryWarnings: (() => {
-        try {
-          const app = getApp();
-          return app && app.globalData && app.globalData.memoryWarnings ? app.globalData.memoryWarnings.slice(-8) : [];
-        } catch (e) { return []; }
-      })(),
+      platform: d ? d.platform : null,
+      system: d ? d.system : null,
+      model: d ? d.model : null,
+      wechat: a ? a.version : null,
+      sdk: a ? a.SDKVersion : null,
+      benchmarkLevel: d ? d.benchmarkLevel : null,
+      memorySize: d ? d.memorySize : null,
+      env,
+      memoryWarnings: readTrail().filter((x) => x && x.kind === 'warning').slice(-8),
     };
   } catch (e) { return null; }
 }
@@ -200,5 +258,7 @@ function readUnfinishedRun() {
 
 module.exports = {
   createDiag, markRunStart, markRunEnd, readUnfinishedRun,
+  persistTrail, readTrail, clearTrail, persistWarning,
+  TRAIL_KEY, TRAIL_MAX,
   MARK_MAX_BYTES: MAX_MARK,
 };

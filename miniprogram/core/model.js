@@ -89,7 +89,7 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
   }
 
   // STEP/BREP：读成字符串直接传给 Worker（与 POC 一致，不依赖跨线程 ArrayBuffer transfer）
-  const text = await readFileText(savedPath);
+  let text = await readFileText(savedPath);
   const method = format === 'brep' ? 'fromBREP' : 'importStep';
   if (!bridge.isReady()) {
     await bridge.ensureReady();
@@ -102,6 +102,8 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
     const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
     throw err;
   }
+  // 输入文本（大模型可达数 MB）已交给 Worker，主线程引用到此结束
+  text = null;
   // worker 结果字段：mesh/edges/edgePoints/edgeGroups/bbox/measures/metadata
   normalizeResult(res);
   res.metadata = res.metadata || {};
@@ -111,4 +113,4 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
   return res;
 }
 
-module.exports = { loadModel };
+module.exports = { loadModel, normalizeResult };

@@ -17,6 +17,7 @@ let kernel = null;
 let Module = null;
 let wasmMemory = null; // primary 实例导出的 WebAssembly.Memory（读取 mesh 指针用）
 let lastEdges = null; // 缓存最近一次解析的边元信息（本线程内复用）
+let placeholderCalls = 0; // placeholder JS 跳板调用计数（正常应为 0；>0 说明跨模块走了 JS 转发）
 
 function post(obj, transfer) {
   try { worker.postMessage(obj, transfer || []); } catch (e) { worker.postMessage(obj); }
@@ -113,11 +114,14 @@ async function initKernel() {
   progress('shared-globals');
 
   // 2) placeholder 转发（→ 共享 table）。iOS 不接受 Proxy，故预填充普通对象（约束 #10）
+  // 正常路径应零调用（secondary elem 段预填 table，跨模块走 call_indirect）；
+  // 计数用于诊断「JS 跳板是否被高频命中」（设备端慢/膨胀的关键证据）
   let primaryTable = null;
   const phNS = {};
   for (let i = 0; i <= PH_MAX; i++) {
     phNS[String(i)] = (function (idx) {
       return function () {
+        placeholderCalls++;
         const fn = primaryTable.get(idx);
         return fn.apply(null, arguments);
       };
@@ -183,9 +187,40 @@ function edgeSampleCount(type, len) {
 // 边折线总点数预算：超出则等比缩减每条边的采样数（大模型下控制内存与选边耗时）
 const EDGE_POINT_BUDGET = 150000;
 
+// ── 高风险同步调用前的持久化护栏（plan-IOS A3）──
+// 主线程先把「即将进入某阶段」写入 storage，再回执；Worker 收到回执（或超时兜底）才进入同步调用。
+// 进程若在同步调用中被杀，storage 里最后一条就是确切失败阶段。
+const GUARD_ACK_MS = 1500;
+const pendingGuards = new Map(); // 'id:stage' → resolve
+function guardStage(id, stage) {
+  return new Promise((resolve) => {
+    const key = id + ':' + stage;
+    let done = false;
+    const finish = () => { if (!done) { done = true; pendingGuards.delete(key); resolve(); } };
+    pendingGuards.set(key, finish);
+    post({ type: 'stage-guard', id, stage, wasmBytes: wasmMemory ? wasmMemory.buffer.byteLength : null });
+    if (typeof setTimeout === 'function') setTimeout(finish, GUARD_ACK_MS);
+    else finish(); // 无定时器环境：只发护栏记录，不阻塞
+  });
+}
+
+// 稳定样本标识（FNV-1a 双字混合；非 SHA-256，用于配对样本，配合文件大小使用）
+function hashText(s) {
+  let h1 = 0x811c9dc5 >>> 0;
+  let h2 = 0x01000193 >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = ((h1 ^ c) * 16777619) >>> 0;
+    h2 = ((h2 + c * (i + 1)) * 16777619) >>> 0;
+  }
+  return 'fnv1a-' + h1.toString(16) + '-' + h2.toString(16);
+}
+
 async function runParse(task) {
   const t0 = Date.now();
   const { id, method, linearDeflection, angularDeflection } = task;
+  const stopAfter = task.stopAfter || null;   // 'import'|'measure'|'edges'|'faces'|'tessellate'：诊断实验提前收尾
+  const statsOnly = !!task.statsOnly;         // 只返回统计，不传大数组（实验 B4）
   let fileText = typeof task.text === 'string' ? task.text : null;
   let fileData = task.data;
   const diag = createDiag({ scope: 'worker', runId: 'task-' + id });
@@ -199,11 +234,25 @@ async function runParse(task) {
     progress(stage, percent, detail, id);
   };
 
+  // 诊断实验提前收尾：释放全部拥有对象 + arena，回执阶段统计
+  const finishEarly = async (stage, stats) => {
+    deleteObj(meshRef, diag); meshRef = null;
+    releaseOwned(owned, diag);
+    try { if (kernel) kernel.releaseAll(); } catch (_) {}
+    diag.setMemory('wasm', wasmMemory && wasmMemory.buffer);
+    diag.setGeometry(stats || null);
+    diag.setGeometry({ placeholderCalls });
+    post({ type: 'stage-result', id, stage, stats, diagnostics: diag.toJSON() });
+  };
+
   try {
     prog('decode', 5);
     // 优先用主线程直传的文本（POC 已验证）；兼容 ArrayBuffer 兜底
     if (fileText == null) fileText = abToString(fileData);
+    const sampleHash = hashText(fileText);
+    diag.setGeometry({ fileBytes: fileText.length, sampleHash });
     prog('parse', 15);
+    await guardStage(id, 'import');
     const stImport = diag.beginStage('import');
     let shapeId;
     try {
@@ -211,12 +260,13 @@ async function runParse(task) {
       stImport.end('ok');
     } catch (e) { stImport.end('error', { message: decodeError(e) }); throw e; }
     const parseMs = Date.now() - t0;
-    diag.setGeometry({ fileBytes: fileText.length });
     // 输入文本生命周期到此结束（大模型字符串可能占数 MB）
     fileText = null; fileData = null;
     if (task) { task.text = null; task.data = null; }
+    if (stopAfter === 'import') { await finishEarly('import', { sampleHash }); return; }
 
     prog('measure', 35);
+    await guardStage(id, 'measure');
     const stMeasure = diag.beginStage('measure');
     let shapeType, volume, area, length, bbox;
     try {
@@ -231,9 +281,14 @@ async function runParse(task) {
       };
       stMeasure.end('ok');
     } catch (e) { stMeasure.end('error', { message: decodeError(e) }); throw e; }
+    if (stopAfter === 'measure') {
+      await finishEarly('measure', { shapeType, volume, area, length, bbox, sampleHash });
+      return;
+    }
 
     // ── 边采样（先于网格化，shape 仍在 arena）──
     prog('edges', 45);
+    await guardStage(id, 'edges');
     const stEdges = diag.beginStage('edges');
     const edgeVec = ownObj(owned, diag, kernel.getSubShapes(shapeId, 'edge'));
     const edgeCount = edgeVec.size();
@@ -312,9 +367,11 @@ async function runParse(task) {
     lastEdges = edgeMeta;
     stEdges.end('ok');
     diag.setGeometry({ edgeCount, edgePoints: totalPoints, edgePointBudget: scale < 1 ? 'scaled/' + scale.toFixed(3) : 'full' });
+    if (stopAfter === 'edges') { await finishEarly('edges', { edgeCount, samplePoints: totalPoints, sampleHash }); return; }
 
     // ── 面信息（面积/类型/hash；triStart/triCount 在网格化后按 hash 对齐 faceGroups）──
     prog('faces', 55);
+    await guardStage(id, 'faces');
     const stFaces = diag.beginStage('faces');
     const faceVec = ownObj(owned, diag, kernel.getSubShapes(shapeId, 'face'));
     const faceCount = faceVec.size();
@@ -335,6 +392,7 @@ async function runParse(task) {
       if (f.hash >= 0) hashToFace.set(f.hash, f);
     }
     stFaces.end('ok');
+    if (stopAfter === 'faces') { await finishEarly('faces', { edgeCount, faceCount, sampleHash }); return; }
 
     // ── 网格化（自动 LOD：大模型改相对挠度；三角面超限则加粗重网格化）──
     prog('tessellate', 65);
@@ -356,6 +414,7 @@ async function runParse(task) {
         return m;
       } catch (e) { stT.end('error', { message: decodeError(e) }); throw e; }
     };
+    await guardStage(id, 'tessellate');
     mesh = useRelative
       ? runTessellate(true, deflect, 0.5, 'tessellate')
       : runTessellate(false, linearDeflection, angularDeflection, 'tessellate');
@@ -366,6 +425,7 @@ async function runParse(task) {
       useRelative = true;
       deleteObj(meshRef, diag);
       meshRef = null;
+      await guardStage(id, 'tessellate');
       mesh = runTessellate(true, deflect, 0.6, 'tessellate-' + remesh);
     }
     const posPtr = mesh.getPositionsPtr();
@@ -428,6 +488,15 @@ async function runParse(task) {
       remesh,
       lod: useRelative ? ('relative/' + deflect) : ('absolute/' + linearDeflection),
     });
+    if (stopAfter === 'tessellate') {
+      await finishEarly('tessellate', {
+        edgeCount, faceCount, triangleCount: indices.length / 3, positionCount: positions.length / 3,
+        copiedBytes: positions.byteLength + normals.byteLength + indices.byteLength + (faceGroups ? faceGroups.byteLength : 0),
+        wasmBytes: wasmMemory ? wasmMemory.buffer.byteLength : null,
+        sampleHash,
+      });
+      return;
+    }
 
     // 释放拥有对象（先删除 MeshData/向量包装对象，再释放 arena）
     deleteObj(meshRef, diag);
@@ -468,17 +537,22 @@ async function runParse(task) {
       { arr: positions }, { arr: normals }, { arr: indices },
       { arr: edgePos }, { arr: edgeGrp }, { arr: faceGroups },
     ]);
-    diag.setGeometry({ copies: copyStats });
+    diag.setGeometry({ copies: copyStats, placeholderCalls });
     const diagnostics = diag.toJSON();
+    // statsOnly（实验 B4）：拷出已计入成本，但只回传统计，不跨线程传大数组
+    const packOrBytes = (arr) => (statsOnly ? { bytes: arr.byteLength, length: arr.length } : pack(arr));
     post({
       type: 'result',
       id,
-      mesh: { positions: pack(positions), normals: pack(normals), indices: pack(indices) },
-      edges: edgeMeta,
-      faces,
-      edgePoints: pack(edgePos),
-      edgeGroups: pack(edgeGrp),
-      faceGroups: faceGroups ? pack(faceGroups) : null,
+      statsOnly,
+      mesh: statsOnly
+        ? { positionBytes: positions.byteLength, normalBytes: normals.byteLength, indexBytes: indices.byteLength }
+        : { positions: pack(positions), normals: pack(normals), indices: pack(indices) },
+      edges: statsOnly ? null : edgeMeta,
+      faces: statsOnly ? null : faces,
+      edgePoints: packOrBytes(edgePos),
+      edgeGroups: packOrBytes(edgeGrp),
+      faceGroups: faceGroups ? packOrBytes(faceGroups) : null,
       bbox,
       measures,
       metadata,
@@ -486,6 +560,9 @@ async function runParse(task) {
     });
   } catch (e) {
     diag.fail('worker-stage-error', decodeError(e), diag.lastStage());
+    // 失败时刻的 wasm 容量与跳板计数随错误一起上报（截断扫描据此量化）
+    diag.setMemory('wasm', wasmMemory && wasmMemory.buffer);
+    diag.setGeometry({ placeholderCalls });
     // 失败也必须收尾：释放 MeshData/拥有对象 + arena，避免留下内核对象
     deleteObj(meshRef, diag);
     meshRef = null;
@@ -516,6 +593,88 @@ worker.onMessage(function (obj) {
     Promise.resolve().then(() => runParse(task)).catch((e) => {
       post({ type: 'error', id: task.id, message: 'runParse threw: ' + decodeError(e) });
     });
+    return;
+  }
+  if (task.type === 'spin-probe') {
+    // G3 实验：纯 wasm 计算（几乎不分配）持续 N 秒 —— 区分「时长/Watchdog」与「分配次数/原生泄漏」
+    try {
+      let shapeId = null;
+      try { shapeId = kernel.importStep(task.text); } catch (e) { shapeId = null; }
+      if (shapeId == null) {
+        post({ type: 'error', id: task.id, stage: 'spin-probe', message: 'spin 前置 import 失败' });
+        return;
+      }
+      const seconds = Math.max(1, Math.min(120, task.seconds || 20));
+      const t0 = Date.now();
+      let it = 0, lastReport = 0;
+      while (Date.now() - t0 < seconds * 1000) {
+        kernel.getVolume(shapeId); // 纯计算，无显式分配
+        it++;
+        const el = Date.now() - t0;
+        if (el - lastReport >= 2000) { lastReport = el; post({ type: 'progress', id: task.id, stage: 'spin:' + Math.round(el / 1000) + 's', wasmBytes: wasmMemory ? wasmMemory.buffer.byteLength : null }); }
+      }
+      try { kernel.releaseAll(); } catch (_) {}
+      post({ type: 'stage-result', id: task.id, stage: 'spin-ok', stats: { seconds, iterations: it, ms: Date.now() - t0 } });
+    } catch (e) {
+      post({ type: 'error', id: task.id, stage: 'spin-probe', message: decodeError(e) });
+    }
+    return;
+  }
+  if (task.type === 'churn-probe') {
+    // D3 实验：小形状上循环「wasm 内分配/释放」（getSubShapes + delete），
+    // 验证原生侧内存是否随分配次数累积（Node 可跑数百万次；设备若中途死亡即实锤）
+    try {
+      let shapeId = null;
+      try { shapeId = kernel.importStep(task.text); } catch (e) { shapeId = null; }
+      if (shapeId == null) {
+        post({ type: 'error', id: task.id, stage: 'churn-probe', message: 'churn 前置 import 失败' });
+        return;
+      }
+      const total = Math.max(1000, Math.min(2000000, task.iterations || 200000));
+      const t0 = Date.now();
+      for (let i = 0; i < total; i++) {
+        const v = kernel.getSubShapes(shapeId, 'edge');
+        v.size();
+        v.delete();
+        if ((i & 0x1fff) === 0) post({ type: 'progress', id: task.id, stage: 'churn:' + i, wasmBytes: wasmMemory ? wasmMemory.buffer.byteLength : null });
+      }
+      try { kernel.releaseAll(); } catch (_) {}
+      post({ type: 'stage-result', id: task.id, stage: 'churn-ok', stats: { iterations: total, ms: Date.now() - t0 } });
+    } catch (e) {
+      post({ type: 'error', id: task.id, stage: 'churn-probe', message: decodeError(e) });
+    }
+    return;
+  }
+  if (task.type === 'grow-probe') {
+    // D1 实验：绕过 OCCT 直接增长线性内存（此时旧 HEAP 视图失效，探针后必须终止本 Worker）。
+    // 每步 touch 新页并把 grow:<N>MB 报给主线程持久化 —— 若进程在此死亡，轨迹停在最后达到的 MB。
+    try {
+      const stepPages = 2048; // 32MB
+      const targetMB = Math.max(48, Math.min(1024, task.targetMB || 256));
+      let touched = wasmMemory.buffer.byteLength;
+      let mb = touched / 1048576;
+      while (mb < targetMB) {
+        wasmMemory.grow(stepPages);
+        const b = new Uint8Array(wasmMemory.buffer);
+        for (let p = touched; p < b.length; p += 65536) b[p] = 1; // 每页写 1 字节使其驻留
+        touched = b.length;
+        mb = touched / 1048576;
+        post({ type: 'progress', id: task.id, stage: 'grow:' + Math.round(mb) + 'MB', wasmBytes: wasmMemory ? wasmMemory.buffer.byteLength : null });
+      }
+      post({ type: 'stage-result', id: task.id, stage: 'grow-ok', stats: { mb: Math.round(mb) }, diagnostics: (() => {
+        const d = createDiag({ scope: 'worker', runId: 'grow-' + task.id });
+        d.setMemory('wasm', wasmMemory.buffer);
+        return d.toJSON();
+      })() });
+    } catch (e) {
+      post({ type: 'error', id: task.id, stage: 'grow-probe', message: 'grow 失败 @' + (wasmMemory.buffer.byteLength / 1048576).toFixed(0) + 'MB: ' + decodeError(e) });
+    }
+    return;
+  }
+  if (task.type === 'stage-guard-ack') {
+    // 主线程已持久化「即将进入某阶段」→ 放行同步调用
+    const f = pendingGuards.get(task.id + ':' + task.stage);
+    if (f) f();
     return;
   }
   if (task.type === 'getEdgeInfo') {

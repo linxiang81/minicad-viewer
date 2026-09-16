@@ -5,6 +5,7 @@
 // 生命周期（状态机）：idle → initializing → ready → parsing → closing → closed
 // 约束：关闭幂等；已关闭实例不可复用；超时/故障统一走关闭流程；迟到消息一律忽略。
 const { classify } = require('./errors');
+const { persistTrail } = require('./diag');
 
 const WORKER_PATH = 'workers/parse-worker.js';
 const INIT_TIMEOUT_MS = 60000;   // 与既有行为一致，首轮不以延长等待掩盖故障
@@ -91,7 +92,20 @@ function createBridge() {
       case 'progress': {
         // 带任务 ID 的进度：只接受当前任务，避免旧 Worker 消息污染新任务
         if (obj.id != null && activeTaskId != null && obj.id !== activeTaskId) break;
+        // grow:<N>MB / churn:<N> / spin:<N>s 进度即时持久化：进程死亡时轨迹停在最后达到的容量/次数/时长
+        if (obj.stage && (String(obj.stage).indexOf('grow:') === 0 || String(obj.stage).indexOf('churn:') === 0 || String(obj.stage).indexOf('spin:') === 0)) {
+          const rec = { kind: 'stage', taskId: obj.id == null ? null : obj.id, stage: obj.stage, phase: 'grow' };
+          if (typeof obj.wasmBytes === 'number') rec.wasmBytes = obj.wasmBytes;
+          persistTrail(rec);
+        }
         progressCbs.forEach((cb) => { try { cb(obj); } catch (_) {} });
+        break;
+      }
+      case 'stage-guard': {
+        // 高风险同步调用前的护栏：先持久化「即将进入某阶段」，再回执放行（plan-IOS A3）。
+        // 进程若在同步调用中被杀，storage 最后一条即确切失败阶段。
+        persistTrail({ kind: 'stage', taskId: obj.id, stage: obj.stage, phase: 'enter', wasmBytes: obj.wasmBytes == null ? null : obj.wasmBytes });
+        try { if (worker) worker.postMessage({ type: 'stage-guard-ack', id: obj.id, stage: obj.stage }); } catch (_) {}
         break;
       }
       case 'ready': {
@@ -112,6 +126,20 @@ function createBridge() {
         if (state === 'parsing') state = 'ready';
         if (obj.diagnostics) emitDiag(obj.diagnostics);
         lastEdges = Array.isArray(obj.edges) ? obj.edges : lastEdges;
+        persistTrail({ kind: 'stage', taskId: obj.id, stage: 'result', phase: 'done' });
+        settlePending(obj.id, true, obj);
+        break;
+      }
+      case 'stage-result': {
+        // 诊断实验提前收尾（stopAfter）：按结果处理，附带阶段统计
+        if (obj.id !== activeTaskId) break;
+        activeTaskId = null;
+        if (state === 'parsing') state = 'ready';
+        if (obj.diagnostics) emitDiag(obj.diagnostics);
+        persistTrail({
+          kind: 'stage', taskId: obj.id, stage: obj.stage, phase: 'done-early',
+          ...diagExtra(obj),
+        });
         settlePending(obj.id, true, obj);
         break;
       }
@@ -124,6 +152,7 @@ function createBridge() {
         console.warn('[bridge] worker error:', msg);
         if (obj.diagnostics) emitDiag(obj.diagnostics);
         lastFatal = msg;
+        persistTrail({ kind: 'error', taskId: obj.id == null ? null : obj.id, stage: obj.stage || null, message: msg, ...diagExtra(obj) });
         if (obj.id != null) settlePending(obj.id, false, makeError(msg, obj));
         activeTaskId = null;
         // 任务失败意味着 Worker 可能处于未知状态 → 统一关闭
@@ -134,6 +163,7 @@ function createBridge() {
         const msg = obj.message || obj.error || '内核致命错误';
         console.warn('[bridge] worker fatal:', msg);
         lastFatal = msg;
+        persistTrail({ kind: 'error', taskId: null, stage: 'fatal', message: msg });
         const err = makeError(msg, obj);
         if (worker && worker._rejectReady) {
           const fn = worker._rejectReady;
@@ -155,6 +185,16 @@ function createBridge() {
     err.raw = msg;
     if (obj) err.stage = obj.stage || null;
     return err;
+  }
+
+  // 错误/提前收尾时把 Worker 报告的 wasm 容量与跳板计数写进持久化轨迹
+  // （真机进程死亡前的唯一可用证据）
+  function diagExtra(obj) {
+    const d = obj && obj.diagnostics;
+    const out = {};
+    if (d && d.memory && typeof d.memory.bytes === 'number') out.wasmBytes = d.memory.bytes;
+    if (d && d.geometry && typeof d.geometry.placeholderCalls === 'number') out.placeholderCalls = d.geometry.placeholderCalls;
+    return out;
   }
 
   function ensureReady() {
@@ -203,6 +243,9 @@ function createBridge() {
         linearDeflection: opts.linearDeflection || 0.1,
         angularDeflection: opts.angularDeflection || 0.5,
       };
+      // 诊断实验开关（plan-IOS B 系列）：仅诊断路径使用
+      if (opts.stopAfter) msg.stopAfter = opts.stopAfter;
+      if (opts.statsOnly) msg.statsOnly = true;
       // 文本直传（与 POC 一致：微信 worker 对字符串最稳，不用 transfer list）
       if (typeof opts.text === 'string') {
         msg.text = opts.text;
@@ -231,6 +274,54 @@ function createBridge() {
       } catch (e) {
         settlePending(id, false, new Error('发送解析任务失败：' + (e && e.message)));
         close({ force: true });
+      }
+    });
+  }
+
+  // D1 实验：让 Worker 直接增长线性内存（诊断 memory.grow 是否致病；探针后 Worker 必须关闭）
+  function growProbe(targetMB) {
+    if (state === 'closed') return Promise.reject(new Error('桥接层已关闭，不能复用'));
+    if (state !== 'ready') return Promise.reject(new Error('3D 内核未就绪'));
+    const id = nextId++;
+    activeTaskId = id;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject, timer: null });
+      try {
+        worker.postMessage({ type: 'grow-probe', id, targetMB });
+      } catch (e) {
+        settlePending(id, false, new Error('发送 grow 探针失败：' + (e && e.message)));
+      }
+    });
+  }
+
+  // D3 实验：让 Worker 在小形状上循环分配/释放（探针后 Worker 应关闭）
+  function churnProbe(text, iterations) {
+    if (state === 'closed') return Promise.reject(new Error('桥接层已关闭，不能复用'));
+    if (state !== 'ready') return Promise.reject(new Error('3D 内核未就绪'));
+    const id = nextId++;
+    activeTaskId = id;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject, timer: null });
+      try {
+        worker.postMessage({ type: 'churn-probe', id, text, iterations });
+      } catch (e) {
+        settlePending(id, false, new Error('发送 churn 探针失败：' + (e && e.message)));
+      }
+    });
+  }
+
+  // G3 实验：纯 wasm 计算持续 N 秒（探针后 Worker 应关闭）
+  function spinProbe(text, seconds) {
+    if (state === 'closed') return Promise.reject(new Error('桥接层已关闭，不能复用'));
+    if (state !== 'ready') return Promise.reject(new Error('3D 内核未就绪'));
+    const id = nextId++;
+    activeTaskId = id;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject, timer: null });
+      try {
+        worker.postMessage({ type: 'spin-probe', id, text, seconds });
+      } catch (e) {
+        settlePending(id, false, new Error('发送 spin 探针失败：' + (e && e.message)));
       }
     });
   }
@@ -305,7 +396,7 @@ function createBridge() {
   }
 
   return {
-    ensureReady, parse, getEdgeInfo, dispose, close,
+    ensureReady, parse, getEdgeInfo, dispose, close, growProbe, churnProbe, spinProbe,
     isReady: () => state === 'ready' || state === 'parsing',
     getState: () => state,
     getWire: () => wireMode,
