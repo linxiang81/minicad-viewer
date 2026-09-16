@@ -135,8 +135,23 @@ miniprogram/                 # 产品工程（唯一可写处）
 | `~/dev/minicad-viewer/emsdk` | Emscripten 5.0.3 工具链 |
 | `~/dev/minicad-viewer/poc-occt` | POC 阶段的 OCCT 构建产物（`mvp-occt-build` / `p05-split` / `nametest*`） |
 
-例外：`~/emsdk`、`~/mvp-occt-build`、`~/p05-split` 等在原位保留**符号链接**，因为
-`mvp/`（只读归档）里的脚本仍按旧路径引用它们。新增脚本一律使用新路径。
+要求：**`~` 下不留任何本项目条目**（含符号链接），保持根目录干净。
+
+- 历史遗留：`mvp/`（只读归档）里的 POC 脚本**硬编码** `~/emsdk`、`~/mvp-occt-build`、`~/p05-split`，
+  这些链接**已移除**，所以归档脚本不再可直接运行。若确需复跑 POC，临时建链即可：
+  ```bash
+  ln -s ~/dev/minicad-viewer/emsdk ~/emsdk
+  ln -s ~/dev/minicad-viewer/poc-occt/mvp-occt-build ~/mvp-occt-build
+  ln -s ~/dev/minicad-viewer/poc-occt/p05-split ~/p05-split
+  # 用完删除（只删链接，不动数据）：rm ~/emsdk ~/mvp-occt-build ~/p05-split
+  ```
+- 产品侧脚本（`tools/dwg-wasm/*`）已全部使用新路径，不依赖任何 `~/` 链接；
+  构建缓存（`libredwg-build-*`、`dwg-fixture`）删掉后会由脚本自动重建，
+  **从零重建已验证与已提交产物逐字节一致**（wasm 与 fixture 均如此）。
+- 备份/回滚：
+  ```bash
+  tar -C ~/dev -I pigz -cpf ~/dev/minicad-viewer-backup-$(date +%Y%m%d-%H%M%S).tar.gz minicad-viewer
+  ```
 
 ```powershell
 # 体积守卫（pkg-cad ≤2MB / wasm.br ≤1.9MB）
