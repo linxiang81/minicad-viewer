@@ -59,14 +59,15 @@ function createDwgBridge() {
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
-        resolve('buffer'); // 探针无回音时按真机默认处理（后续失败会有明确错误）
+        // 探针无回音时用最稳的 b64 字符串通道（Worker 可能已卡死，buffer 传输大概率也会失败）
+        resolve('b64');
       }, PROBE_TIMEOUT);
       pending.set(id, {
         resolve: (obj) => {
           clearTimeout(timer);
           resolve(obj && obj.abOk ? 'buffer' : 'b64');
         },
-        reject: () => { clearTimeout(timer); resolve('buffer'); },
+        reject: () => { clearTimeout(timer); resolve('b64'); },
       });
       const buf = new ArrayBuffer(8);
       new Uint8Array(buf).set([1, 2, 3, 4, 5, 6, 7, 8]);
