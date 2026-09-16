@@ -661,6 +661,9 @@ function createViewer(canvas, opts) {
   }
   frame();
 
+  // 整帧读回缓冲：缓存复用，避免诊断/自动化期间反复分配 ~12MB
+  let probeBuf = null;
+
   // 同步渲染一帧并读回像素，验证画布确有模型内容（供自动化断言）
   // 注意：不能用少量点采样——2D 线框是细线，8×8=64 个点会整体漏掉（DWG/DXF 实测
   // 同一张图分别得到 0 和 2，而截图证明两者都已渲染）。故整帧读回后统计非背景像素。
@@ -676,10 +679,12 @@ function createViewer(canvas, opts) {
       renderer.render(scene, activeCamera());
       const MAX_PX = 4e6; // 整帧读回上限（≈4M 像素 / 16MB），超出则退回点采样
       if (w * h <= MAX_PX) {
-        const buf = new Uint8Array(w * h * 4);
-        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+        if (!probeBuf || probeBuf.length !== w * h * 4) {
+          probeBuf = new Uint8Array(w * h * 4);
+        }
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, probeBuf);
         info.samples = w * h;
-        for (let i = 0; i < buf.length; i += 4) if (isDiff(buf, i)) nonBg++;
+        for (let i = 0; i < probeBuf.length; i += 4) if (isDiff(probeBuf, i)) nonBg++;
       } else {
         const N = 64;
         const px = new Uint8Array(4);
