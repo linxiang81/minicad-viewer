@@ -5,15 +5,19 @@
 # Run inside WSL (Ubuntu), not on Windows:
 #   wsl -d Ubuntu -- bash -l tools/dwg-wasm/build.sh
 #
-# Artifacts land in $DWGWASM_OUT (default ~/dwg-wasm-out), deliberately outside
-# the repository: LibreDWG is GPL-3.0-or-later, so nothing may be vendored or
+# Artifacts land in $DWGWASM_OUT (default ~/dev/minicad-viewer/dwg-wasm-out), deliberately
+# outside the repository: LibreDWG is GPL-3.0-or-later, so nothing may be vendored or
 # committed until the plan's G0 legal gate is cleared.
+#
+# WSL 目录约定（AGENTS §5）：本项目所有 WSL 侧目录都在 $MINICAD_WSL_ROOT
+# （默认 ~/dev/minicad-viewer）下，不要写回用户根目录。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="${LIBREDWG_SRC:-$HOME/libredwg-src}"
-BUILD="${LIBREDWG_BUILD:-$HOME/libredwg-build-wasm}"
-OUT="${DWGWASM_OUT:-$HOME/dwg-wasm-out}"
+PROJ="${MINICAD_WSL_ROOT:-$HOME/dev/minicad-viewer}"
+SRC="${LIBREDWG_SRC:-$PROJ/libredwg-src}"
+BUILD="${LIBREDWG_BUILD:-$PROJ/libredwg-build-wasm}"
+OUT="${DWGWASM_OUT:-$PROJ/dwg-wasm-out}"
 
 # 已验证的上游版本：LibreDWG 没有 release tag，必须钉住 commit 才能复现同一份 wasm。
 # 升级步骤：改这里的 REF → 重新构建 → 跑 tools/dwg-node-test.cjs 与语料扫描
@@ -23,7 +27,7 @@ REF="${LIBREDWG_REF:-34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43}"
 VERIFIED_EMCC="${VERIFIED_EMCC:-5.0.3}"
 
 # shellcheck disable=SC1090
-source "$HOME/emsdk/emsdk_env.sh" >/dev/null 2>&1
+source "$PROJ/emsdk/emsdk_env.sh" >/dev/null 2>&1
 
 emcc_ver="$(emcc --version | head -1 | sed -n 's/.* \([0-9][0-9.]*\) (.*/\1/p')"
 if [ "$emcc_ver" != "$VERIFIED_EMCC" ]; then

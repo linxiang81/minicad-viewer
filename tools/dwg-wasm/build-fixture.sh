@@ -12,9 +12,10 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="${LIBREDWG_SRC:-$HOME/libredwg-src}"
-BUILD="${LIBREDWG_BUILD_NATIVE:-$HOME/libredwg-build-native}"
-WORK="${DWGFIX_WORK:-$HOME/dwg-fixture}"
+PROJ="${MINICAD_WSL_ROOT:-$HOME/dev/minicad-viewer}"
+SRC="${LIBREDWG_SRC:-$PROJ/libredwg-src}"
+BUILD="${LIBREDWG_BUILD_NATIVE:-$PROJ/libredwg-build-native}"
+WORK="${DWGFIX_WORK:-$PROJ/dwg-fixture}"
 FX="$HERE/fixtures"
 # 与 build.sh 保持一致的钉住版本（fixture 里的 DXF 会带 `999 LibreDWG <版本>` 注释）
 REF="${LIBREDWG_REF:-34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43}"

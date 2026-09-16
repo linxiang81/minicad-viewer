@@ -13,10 +13,11 @@
  * INSERT/DIMENSION) over B (DWG -> DXF -> parseDXF, which drops INSERT).
  * It also exercises the exact traversal a B-native implementation would use.
  *
- * build (native, WSL — LIBREDWG_BUILD is the native cmake build dir):
- *   gcc -O2 -o ~/blockstats tools/dwg-wasm/blockstats.c \
- *     -I$LIBREDWG_SRC/include -I$LIBREDWG_SRC/src -I$LIBREDWG_BUILD/src \
- *     $LIBREDWG_BUILD/libredwg.a -lm
+ * build (native, WSL — 本项目 WSL 目录都在 ~/dev/minicad-viewer 下，见 AGENTS §5):
+ *   PROJ=~/dev/minicad-viewer
+ *   gcc -O2 -o "$PROJ/scratch/blockstats" tools/dwg-wasm/blockstats.c \
+ *     -I"$PROJ/libredwg-src/include" -I"$PROJ/libredwg-src/src" -I"$PROJ/libredwg-build-native/src" \
+ *     "$PROJ/libredwg-build-native/libredwg.a" -lm
  * LibreDWG is GPL-3.0-or-later; local analysis tool, not shipped.
  */
 

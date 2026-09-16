@@ -457,19 +457,19 @@ $SKPOLY
   9
 $TDCREATE
  40
-2461300.905850000
+2451545.288000000
   9
 $TDUCREATE
  40
-2461300.617850000
+2451545.000000000
   9
 $TDUPDATE
  40
-2461300.905850000
+2451545.288000000
   9
 $TDUUPDATE
  40
-2461300.617850000
+2451545.000000000
   9
 $TDINDWG
  40
@@ -517,7 +517,7 @@ $SPLINESEGS
   9
 $HANDSEED
   5
-31
+2E
   9
 $SURFTAB1
  70
@@ -948,48 +948,6 @@ LAYOUT
 AcDbLayout
   3
 AutoCAD 2000
- 90
-        0
-280
-     0
-281
-     0
-  0
-CLASS
-  1
-ACAD_EVALUATION_GRAPH
-  2
-AcDbEvalGraph
-  3
-ObjectDBX Classes
- 90
-        0
-280
-     0
-281
-     0
-  0
-CLASS
-  1
-ACSH_HISTORY_CLASS
-  2
-AcDbShHistory
-  3
-ObjectDBX Classes
- 90
-        0
-280
-     0
-281
-     0
-  0
-CLASS
-  1
-ACSH_BOX_CLASS
-  2
-AcDbShBox
-  3
-ObjectDBX Classes
  90
         0
 280
@@ -1531,223 +1489,11 @@ AcDbModelerGeometry
  70
      1
   1
-hoo nok n o 
+moo o n o
   1
-g S6=-:[HX nf ^ LR mmlqoqnqnflo QK mk H:; L:/ ni nheofekj momi 
+ni ^ *+0;:,4 R0;:3:- n o o o
   1
-mjqlfffffffffffffgjg fqfffffffffffffffjkh:roh nqooooooooooooooooli:rno
-  1
-=0;& {rn rn {rn {n {rn {m |
-  1
-3*2/ {rn rn {rn {rn {l {o |
-  1
-+->1,90-2 {rn rn n o o o n o o o n o o o n 10@-0+>+: 10@-:93:<+ 10@,7:>- |
-  1
-,7:33 {rn rn {rn {rn {rn {k {rn {n |
-  1
-9><: {j rn {rn {rn {rn {l {rn {i 90-(>-; ,6183: |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {k mji |
-  1
-9><: {f rn {rn {no {nn {l {rn {nm -:):-,:; ,6183: |
-  1
-300/ {rn rn {rn {rn {nl {k |
-  1
-/3>1:r,*-9><: {rn rn {rn o o njqoooooo o o n rn o o -:):-,:@) V V V V |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {i mji |
-  1
-9><: {nk rn {rn {nj {ni {l {rn {nh -:):-,:; ,6183: |
-  1
-300/ {rn rn {rn {rn {ng {i |
-  1
-/3>1:r,*-9><: {rn rn {rn o o rnjqoooooo o o n rn o o -:):-,:@) V V V V |
-  1
-<0:;8: {rn rn {rn {nf {mo {mn {mm -:):-,:; {h {rn |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {no mji |
-  1
-9><: {ml rn {rn {mk {mj {l {rn {mi -:):-,:; ,6183: |
-  1
-300/ {rn rn {rn {rn {mh {no |
-  1
-/3>1:r,*-9><: {rn rn {rn o rnoqoooooo o o n o o o n -:):-,:@) V V V V |
-  1
-<0:;8: {rn rn {rn {mg {mf {lo {ln -:):-,:; {nn {rn |
-  1
-<0:;8: {rn rn {rn {lm {nl {ll {lk -:):-,:; {h {rn |
-  1
-<0:;8: {rn rn {rn {nl {lm {lj {li -:):-,:; {h {rn |
-  1
-<0:;8: {rn rn {rn {lh {lg {nl {mm 90-(>-; {lf {rn |
-  1
-:;8: {ko rn {rn {kn rnoqoooooo {km noqoooooo {mn {kl 90-(>-; _h *1410(1 |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {nj mji |
-  1
-9><: {kk rn {rn {kj {ki {l {rn {kh -:):-,:; ,6183: |
-  1
-300/ {rn rn {rn {rn {kg {nj |
-  1
-/3>1:r,*-9><: {rn rn {rn jqoooooo o o rn o o o o rn -:):-,:@) V V V V |
-  1
-<0:;8: {rn rn {rn {ll {kf {jo {jn -:):-,:; {ni {rn |
-  1
-<0:;8: {rn rn {rn {jm {ng {jl {jk -:):-,:; {nn {rn |
-  1
-<0:;8: {rn rn {rn {ng {jm {kf {jj -:):-,:; {nn {rn |
-  1
-<0:;8: {rn rn {rn {lg {lh {ng {ln 90-(>-; {lf {rn |
-  1
-:;8: {ji rn {rn {jh rnoqoooooo {jg noqoooooo {lo {jf 90-(>-; _h *1410(1 |
-  1
-<0:;8: {rn rn {rn {mo {nf {io {in -:):-,:; {h {rn |
-  1
-<0:;8: {rn rn {rn {im {mh {nf {lk 90-(>-; {ni {rn |
-  1
-:;8: {il rn {rn {ik rjqoooooo {kn jqoooooo {ll {ij 90-(>-; _h *1410(1 |
-  1
-<0:;8: {rn rn {rn {ii {ih {mo {li 90-(>-; {ki {rn |
-  1
-:;8: {ig rn {rn {km rjqoooooo {if jqoooooo {lj {ho 90-(>-; _h *1410(1 |
-  1
-<0:;8: {rn rn {rn {lo {mn {ih {hn 90-(>-; {lf {rn |
-  1
-<0:;8: {rn rn {rn {mn {lo {im {hm -:):-,:; {lf {rn |
-  1
-300/ {rn rn {rn {rn {lg {kj |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {mm mji |
-  1
-):-+:' {rn rn {rn {mm {hl |
-  1
-):-+:' {rn rn {rn {mm {hk |
-  1
-,+->687+r<*-): {rn rn {rn rjqoooooo o njqoooooo o n o V V |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {mk mji |
-  1
-9><: {hj rn {rn {rn {lf {l {rn {hi -:):-,:; ,6183: |
-  1
-300/ {rn rn {rn {rn {ih {mk |
-  1
-/3>1:r,*-9><: {rn rn {rn o noqoooooo o o rn o o o rn -:):-,:@) V V V V |
-  1
-<0:;8: {rn rn {rn {io {hh {ii {hg -:):-,:; {mj {rn |
-  1
-<0:;8: {rn rn {rn {mh {im {mf {jj 90-(>-; {ni {rn |
-  1
-<0:;8: {rn rn {rn {hh {io {mh {jn 90-(>-; {mj {rn |
-  1
-:;8: {hf rn {rn {ik rnjqoooooo {go njqoooooo {jo {gn 90-(>-; _h *1410(1 |
-  1
-<0:;8: {rn rn {rn {mf {mg {hh {gm -:):-,:; {nn {rn |
-  1
-<0:;8: {rn rn {rn {ih {ii {mg {jk 90-(>-; {ki {rn |
-  1
-:;8: {gl rn {rn {gk rjqoooooo {jh jqoooooo {jl {gj 90-(>-; _h *1410(1 |
-  1
-:;8: {gi rn {rn {jg rjqoooooo {go jqoooooo {kf {gh 90-(>-; _h *1410(1 |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {ln mji |
-  1
-):-+:' {rn rn {rn {ln {gg |
-  1
-):-+:' {rn rn {rn {hm {gf |
-  1
-,+->687+r<*-): {rn rn {rn rjqoooooo o rnjqoooooo o rn o V V |
-  1
-<0:;8: {rn rn {rn {jo {kg {lm {in 90-(>-; {mj {rn |
-  1
-:;8: {fo rn {rn {if rnoqoooooo {ik noqoooooo {io {fn 90-(>-; _h *1410(1 |
-  1
-<0:;8: {rn rn {rn {kf {ll {lg {hm 90-(>-; {ni {rn |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {lk mji |
-  1
-):-+:' {rn rn {rn {in {fm |
-  1
-,+->687+r<*-): {rn rn {rn o rnoqoooooo njqoooooo rn o o V V |
-  1
-<0:;8: {rn rn {rn {jl {lj {kg {hg 90-(>-; {ki {rn |
-  1
-<0:;8: {rn rn {rn {lj {jl {lh {hn -:):-,:; {ki {rn |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {li mji |
-  1
-):-+:' {rn rn {rn {li {fl |
-  1
-,+->687+r<*-): {rn rn {rn o noqoooooo njqoooooo n o o V V |
-  1
-:;8: {fk rn {rn {km rnjqoooooo {jh njqoooooo {lh {fj 90-(>-; _h *1410(1 |
-  1
-:;8: {fi rn {rn {kn rnjqoooooo {jg njqoooooo {lg {fh 90-(>-; _h *1410(1 |
-  1
-/061+ {rn rn {rn rjqoooooo rnoqoooooo njqoooooo |
-  1
-/061+ {rn rn {rn rjqoooooo noqoooooo njqoooooo |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {kj mji |
-  1
-/3>1:r,*-9><: {rn rn {rn rjqoooooo o o n o
-  1
- o o o n -:):-,:@) V V V V |
-  1
-<0:;8: {rn rn {rn {kg {jo {jm {gm 90-(>-; {mj {rn |
-  1
-:;8: {fg rn {rn {if rnjqoooooo {gk njqoooooo {ii {ff 90-(>-; _h *1410(1 |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {jn mji |
-  1
-):-+:' {rn rn {rn {gm {noo |
-  1
-,+->687+r<*-): {rn rn {rn jqoooooo rnoqoooooo o o o rn V V |
-  1
-:;8: {non rn {rn {go rnoqoooooo {gk noqoooooo {hh {nom 90-(>-; _h *1410(1 |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {jk mji |
-  1
-):-+:' {rn rn {rn {jk {nol |
-  1
-,+->687+r<*-): {rn rn {rn o noqoooooo rnjqoooooo rn o o V V |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {jj mji |
-  1
-,+->687+r<*-): {rn rn {rn o rnoqoooooo rnjqoooooo n o o V V |
-  1
-/061+ {rn rn {rn rjqoooooo noqoooooo rnjqoooooo |
-  1
-/061+ {rn rn {rn rjqoooooo rnoqoooooo rnjqoooooo |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {in mji |
-  1
-,+->687+r<*-): {rn rn {rn jqoooooo o njqoooooo o rn o V V |
-  1
-/061+ {rn rn {rn jqoooooo rnoqoooooo njqoooooo |
-  1
-/061+ {rn rn {rn jqoooooo noqoooooo njqoooooo |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {hn mji |
-  1
-,+->687+r<*-): {rn rn {rn rjqoooooo noqoooooo o o o rn V V |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {hm mji |
-  1
-,+->687+r<*-): {rn rn {rn rjqoooooo rnoqoooooo o o o rn V V |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {hg mji |
-  1
-,+->687+r<*-): {rn rn {rn jqoooooo noqoooooo o o o rn V V |
-  1
-/061+ {rn rn {rn jqoooooo rnoqoooooo rnjqoooooo |
-  1
-<030-r>;:,4r>++-6= {rn rn {rn {rn {gm mji |
-  1
-,+->687+r<*-): {rn rn {rn jqoooooo o rnjqoooooo o n o V V |
-  1
-/061+ {rn rn {rn jqoooooo noqoooooo rnjqoooooo |
-  1
-Z1;r09r^ \VLr;>+>
+=0;& {rn {n {rn {rn |
   0
 ENDSEC
   0
@@ -2192,98 +1938,6 @@ Layout1
      0
 330
 20
-  0
-ACSH_BOX_CLASS
-  5
-2E
-330
-2F
-100
-AcDbEvalExpr
- 90
-        0
- 98
-       33
- 99
-       29
-100
-AcDbShHistoryNode
- 90
-       27
- 91
-       52
- 40
-1.0
- 41
-0.0
- 42
-0.0
- 43
-0.0
- 44
-0.0
- 45
-1.0
- 46
-0.0
- 47
-0.0
- 48
-0.0
- 49
-0.0
- 50
-6E+01
- 51
-0.0
- 52
-0.0
- 53
-0.0
- 54
-0.0
- 55
-1.0
- 62
-   256
- 92
-       97
-347
-0
-100
-AcDbShPrimitive
-100
-AcDbShBox
- 90
-       27
- 91
-       52
- 40
-1E+01
- 41
-2E+01
- 42
-3E+01
-  0
-ACSH_HISTORY_CLASS
-  5
-30
-330
-2D
-100
-AcDbShHistory
- 90
-       27
- 91
-       52
-360
-2F
- 92
-        1
-280
-     0
-281
-     1
   0
 ENDSEC
   0

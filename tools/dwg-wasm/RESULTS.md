@@ -103,25 +103,26 @@ XLINE 14、HATCH 13、MULTILEADER 13 等。
 
 ```powershell
 wsl -d Ubuntu -- bash -l tools/dwg-wasm/build.sh
-wsl -d Ubuntu -- bash -lc "node tools/dwg-wasm/corpus-scan.cjs ~/dwg-wasm-out ~/libredwg-src/test/test-data --ver=-1"
-wsl -d Ubuntu -- bash -lc "node tools/dwg-wasm/corpus-analyze.cjs ~/dwg-wasm-out ~/libredwg-src/test/test-data > /tmp/a.json"
-wsl -d Ubuntu -- bash -lc "node tools/dwg-wasm/analyze-summary.cjs /tmp/a.json"
+wsl -d Ubuntu -- bash -lc "node tools/dwg-wasm/corpus-scan.cjs ~/dev/minicad-viewer/dwg-wasm-out ~/dev/minicad-viewer/libredwg-src/test/test-data --ver=-1"
+wsl -d Ubuntu -- bash -lc "node tools/dwg-wasm/corpus-analyze.cjs ~/dev/minicad-viewer/dwg-wasm-out ~/dev/minicad-viewer/libredwg-src/test/test-data > ~/dev/minicad-viewer/scratch/a.json"
+wsl -d Ubuntu -- bash -lc "node tools/dwg-wasm/analyze-summary.cjs ~/dev/minicad-viewer/scratch/a.json"
 ```
 
 ## 构建来源与产物（provenance）
 
-WSL 侧实际用到/产生的目录（`build.sh` 已把上游钉在固定 commit，保证可复现）：
+WSL 侧实际用到/产生的目录（`build.sh` 已把上游钉在固定 commit，保证可复现）。
+**全部位于 `~/dev/minicad-viewer/`**（AGENTS §5 的 WSL 目录约定）：
 
 | 目录 | 用途 | 来源 / 版本 |
 |---|---|---|
-| `~/libredwg-src` | **唯一第三方源码**（LibreDWG） | `git clone https://github.com/LibreDWG/libredwg.git`，钉在 `34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43`（2026-09-10）。**未被修改**：`git status` 干净，无本地补丁 |
-| `~/emsdk` | Emscripten 工具链 | 已安装 SDK **5.0.3**（`285c424dfa9e83b03cf8490c65ceadb7c45f28eb`）；emsdk 仓库本身在 `5eb0bde7`。此前 OCCT 构建已安装 |
-| `~/libredwg-build-wasm` | wasm 构建目录（out-of-source） | `emcmake cmake` + cmake 3.28.3；产出 `libredwg.a`（15.4 MB 静态库）与 `src/config.h` |
-| `~/libredwg-build-native` | 本机 gcc 构建，用于生成测试件与 golden | 同一份源码；产出 `dwg2dxf` / `dwgread` / `dxf2dwg` / `dwgwrite` |
-| `~/dwg-wasm-out` | 最终 wasm 产物（**仓库外**，GPL-3 边界） | `libredwg.js` 63,802 B、`libredwg.wasm` 5,307,980 B、`libredwg.wasm.br` 757,041 B |
-| `~/dwg-fixture` | 测试件生成器 | `gen-fixture`（编译自仓库内 `tools/dwg-wasm/gen-fixture.c`） |
-| `~/blockstats` | 语料分析探针 | 编译自仓库内 `tools/dwg-wasm/blockstats.c`（G3 统计） |
-| `~/dwg-corpus`、`~/libredwg-src/test/test-data` | 语料 | 仅本地分析，**未入库**（第三方图纸不再分发） |
+| `~/dev/minicad-viewer/libredwg-src` | **唯一第三方源码**（LibreDWG） | `git clone https://github.com/LibreDWG/libredwg.git`，钉在 `34f02f54b9aacb5708c1d3d2070efb3e4b2d8c43`（2026-09-10）。**未被修改**：`git status` 干净，无本地补丁 |
+| `~/dev/minicad-viewer/emsdk` | Emscripten 工具链 | 已安装 SDK **5.0.3**（`285c424dfa9e83b03cf8490c65ceadb7c45f28eb`）；emsdk 仓库本身在 `5eb0bde7`。原位留 `~/emsdk` 符号链接供只读归档脚本使用 |
+| `~/dev/minicad-viewer/libredwg-build-wasm` | wasm 构建目录（out-of-source） | `emcmake cmake` + cmake 3.28.3；产出 `libredwg.a`（15.4 MB 静态库）与 `src/config.h` |
+| `~/dev/minicad-viewer/libredwg-build-native` | 本机 gcc 构建，用于生成测试件与 golden | 同一份源码；产出 `dwg2dxf` / `dwgread` / `dxf2dwg` / `dwgwrite` |
+| `~/dev/minicad-viewer/dwg-wasm-out` | 最终 wasm 产物（**仓库外**，GPL-3 边界） | `libredwg.js` 63,802 B、`libredwg.wasm` 5,307,980 B、`libredwg.wasm.br` 757,041 B |
+| `~/dev/minicad-viewer/dwg-fixture` | 测试件生成器 | `gen-fixture`（编译自仓库内 `tools/dwg-wasm/gen-fixture.c`） |
+| `~/dev/minicad-viewer/scratch` | 探针与临时产物 | `blockstats` 等（编译自仓库内 `tools/dwg-wasm/blockstats.c`） |
+| `~/dev/minicad-viewer/dwg-corpus`、`libredwg-src/test/test-data` | 语料 | 仅本地分析，**未入库**（第三方图纸不再分发） |
 
 在 WSL 中编译的**仓库内**源码（其余都是仓库外的上游/工具链）：
 
@@ -182,5 +183,23 @@ fixture 的 DXF 也同样带上（`999 LibreDWG 31216a3` 注释）→ fixture �
 1. cmake 必须在 `$SRC` 内运行（否则版本探测会抓到别的仓库 HEAD，见上文）；
 2. 构建后校验 `PACKAGE_VERSION` 必须指向钉住的 commit，否则告警；
 3. emcc 版本 ≠ 5.0.3 时告警（提示「功能等价但 hash 不可比」）。
+
+### fixture 也是字节可复现的
+
+`gen-fixture.c` 生成的两套测试件曾每次重新生成都产生无意义 diff，原因是两处**时间来源**：
+
+1. `dwg_new_Document` 把「当前时间」写进 `$TDCREATE/$TDUPDATE/$TDUCREATE/$TDUUPDATE`
+   （DXF 里表现为儒略日，如 `2461300.905850000`，实测两次生成相差 ~20 分钟）；
+2. `dwg_add_BOX` 生成的 SAT 文本头部也带时间（ACIS 混淆后表现为几个字节的差异）。
+
+修法：⑴ 在 `gen-fixture.c` 里把 6 个 `BITCODE_TIMEBLL` 字段钉成固定值（JD 2451545）；
+⑵ solid fixture 改用 `dwg_add_3DSOLID(hdr, FIXED_SAT)` 传入**固定最小 SAT 文本**，不再用
+`dwg_add_BOX`。
+
+**验证**：连续两次完整重新生成，6 个产物（两个 `.dwg`、两个 `.native.dxf`、两个 `.golden.json`）
+全部 `cmp` 一致。
+
+> 注意：solid fixture 里的 ACIS 文本是**占位**（只为让 DXF 里出现 `3DSOLID`、触发提示链路），
+> 不是真实几何——若将来做 B-native 的 ACIS 线框提取，需要另建真实实体的测试件。
 
 

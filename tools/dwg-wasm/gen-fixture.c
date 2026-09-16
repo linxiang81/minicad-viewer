@@ -30,6 +30,12 @@
 #include <dwg.h>
 #include <dwg_api.h>
 
+/* 固定最小 SAT 文本（不含任何时间信息）：只为让产物里出现 3DSOLID 实体，
+ * 用于验证「含 3D 实体的图纸给出提示」这条链路；它不是真实几何。 */
+static const char *FIXED_SAT
+    = "200 0 1 0\n16 Autodesk Modeler 1 0 0 0\n"
+      "body $-1 $1 $-1 $-1 #\n";
+
 static Dwg_Object_BLOCK_HEADER *
 model_space (Dwg_Data *dwg)
 {
@@ -37,6 +43,33 @@ model_space (Dwg_Data *dwg)
   if (!mspace || !mspace->tio.object)
     return NULL;
   return mspace->tio.object->tio.BLOCK_HEADER;
+}
+
+/* 固定时间戳：dwg_new_Document 默认写入「当前时间」，会让每次生成的 fixture 都带时间差，
+ * 从而在 git 里产生无意义的二进制 diff（实测 $TDCREATE/$TDUPDATE 的儒略日会相差到分钟级）。
+ * 这里统一钉成 2000-01-01（JD 2451545），保证 fixture 可复现。 */
+static void
+pin_timestamps (Dwg_Data *dwg)
+{
+  const BITCODE_BL jd = 2451545;
+  BITCODE_TIMEBLL *fields[4];
+  int i;
+  fields[0] = &dwg->header_vars.TDCREATE;
+  fields[1] = &dwg->header_vars.TDUPDATE;
+  fields[2] = &dwg->header_vars.TDUCREATE;
+  fields[3] = &dwg->header_vars.TDUUPDATE;
+  for (i = 0; i < 4; i++)
+    {
+      fields[i]->days = jd;
+      fields[i]->ms = 0;
+      fields[i]->value = (BITCODE_BD)jd;
+    }
+  dwg->header_vars.TDINDWG.days = 0;
+  dwg->header_vars.TDINDWG.ms = 0;
+  dwg->header_vars.TDINDWG.value = 0.0;
+  dwg->header_vars.TDUSRTIMER.days = 0;
+  dwg->header_vars.TDUSRTIMER.ms = 0;
+  dwg->header_vars.TDUSRTIMER.value = 0.0;
 }
 
 int
@@ -60,6 +93,7 @@ main (int argc, char **argv)
       fprintf (stderr, "dwg_new_Document failed\n");
       return 1;
     }
+  pin_timestamps (dwg);
   hdr = model_space (dwg);
   if (!hdr)
     {
@@ -89,23 +123,25 @@ main (int argc, char **argv)
     {
       Dwg_Data *d2 = dwg_new_Document (R_2000, 0, 0);
       Dwg_Object_BLOCK_HEADER *h2 = d2 ? model_space (d2) : NULL;
-      dwg_point_3d p1, p2, origin, normal;
+      dwg_point_3d p1, p2;
       Dwg_Entity_3DSOLID *solid;
       if (!h2)
         {
           fprintf (stderr, "no model space for solids fixture\n");
           return 1;
         }
+      pin_timestamps (d2);
       p1.x = 0.0; p1.y = 0.0; p1.z = 0.0;
       p2.x = 50.0; p2.y = 0.0; p2.z = 0.0;
       dwg_add_LINE (h2, &p1, &p2);
-      origin.x = 0.0; origin.y = 0.0; origin.z = 0.0;
-      normal.x = 0.0; normal.y = 0.0; normal.z = 1.0;
-      /* 3D 实体（ACIS box）：viewer 无 ACIS 内核 → 不渲染，只应触发提示 */
-      solid = dwg_add_BOX (h2, &origin, &normal, 10.0, 20.0, 30.0);
+      /* 3D 实体（ACIS）：viewer 无 ACIS 内核 → 不渲染，只应触发「3D 实体模型」提示。
+       * 用 dwg_add_3DSOLID + **固定 SAT 文本**，而不是 dwg_add_BOX：后者生成的 SAT 头里带
+       * 当前时间，会让每次生成的 fixture 差几个字节（git 里表现为无意义 diff）。
+       * 文本本身不参与渲染，只要写出后 DXF 里出现 3DSOLID（parseDXF 记入 skipped）即可。 */
+      solid = dwg_add_3DSOLID (h2, FIXED_SAT);
       if (!solid)
         {
-          fprintf (stderr, "dwg_add_BOX failed\n");
+          fprintf (stderr, "dwg_add_3DSOLID failed\n");
           return 1;
         }
       d2->header.version = R_2000;

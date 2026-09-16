@@ -121,6 +121,23 @@ miniprogram/                 # 产品工程（唯一可写处）
 
 ## 5. 常用命令
 
+### WSL 目录约定（必须遵守）
+
+本项目在 WSL 侧产生的一切目录**必须放在 `~/dev/minicad-viewer/`**（可用 `MINICAD_WSL_ROOT` 覆盖），
+**不要再写进用户根目录 `~/`**。现有布局（脚本默认值已指向这里）：
+
+| 目录 | 内容 |
+|---|---|
+| `~/dev/minicad-viewer/libredwg-src` | LibreDWG 源码（由 `build.sh` clone 并钉在固定 commit，**不入库**） |
+| `~/dev/minicad-viewer/libredwg-build-wasm` / `libredwg-build-native` | wasm / 本机构建目录（可再生，删除即重建） |
+| `~/dev/minicad-viewer/dwg-wasm-out` | wasm 产物（再复制进 `miniprogram/pkg-dwg` 与 `workers/lib`） |
+| `~/dev/minicad-viewer/dwg-fixture` / `dwg-corpus` / `scratch` | 测试件生成器、语料、临时文件 |
+| `~/dev/minicad-viewer/emsdk` | Emscripten 5.0.3 工具链 |
+| `~/dev/minicad-viewer/poc-occt` | POC 阶段的 OCCT 构建产物（`mvp-occt-build` / `p05-split` / `nametest*`） |
+
+例外：`~/emsdk`、`~/mvp-occt-build`、`~/p05-split` 等在原位保留**符号链接**，因为
+`mvp/`（只读归档）里的脚本仍按旧路径引用它们。新增脚本一律使用新路径。
+
 ```powershell
 # 体积守卫（pkg-cad ≤2MB / wasm.br ≤1.9MB）
 node mvp\tools\size-guard.mjs
