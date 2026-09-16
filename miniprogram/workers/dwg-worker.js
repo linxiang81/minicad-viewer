@@ -136,6 +136,11 @@ function runConvert(task) {
   let rc;
   let errText = '';
   const ptr = Module._malloc(bytes.length);
+  if (!ptr) {
+    // _malloc 失败返回 0：此时 HEAPU8.set(bytes, 0) 会写穿 wasm 堆起始地址，破坏运行时
+    post({ type: 'error', id, message: 'DWG_CONVERT_FAILED: 内存不足，无法分配 ' + Math.round(bytes.length / 1048576) + 'MB 转换缓冲' });
+    return;
+  }
   try {
     Module.HEAPU8.set(bytes, ptr);
     rc = Module._dwg_to_dxf(ptr, bytes.length, Module._dwg_version_code(VERSION_KEEP_SOURCE));
