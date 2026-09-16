@@ -170,11 +170,19 @@ function runConvert(task) {
     post({ type: 'error', id, message: 'DWG_OUTPUT_TOO_LARGE: 转换结果 ' + Math.round(outLen / 1048576) + 'MB' });
     return;
   }
+  const wire = task.wire || 'typed';
+  // plain 通道回传用 Array.from → 12MB 输出会产生 ~96MB 的 JS 数组（每元素 8 字节），
+  // 在降级通道（模拟器极端情况）下给一个更紧的上限，宁可报错也不 OOM
+  const PLAIN_MAX_OUTPUT = 4 * 1024 * 1024;
+  if (wire === 'plain' && outLen > PLAIN_MAX_OUTPUT) {
+    try { Module._dwg_out_free(); } catch (_) {}
+    post({ type: 'error', id, message: 'DWG_OUTPUT_TOO_LARGE: 转换结果 ' + Math.round(outLen / 1048576) + 'MB（当前传输通道受限，上限 4MB）' });
+    return;
+  }
   // 先拷贝再释放（subarray 是 wasm 堆视图）
   const dxf = new Uint8Array(Module.HEAPU8.subarray(outPtr, outPtr + outLen));
   try { Module._dwg_out_free(); } catch (_) {}
 
-  const wire = task.wire || 'typed';
   const pack = (arr) => {
     if (wire === 'plain') return Array.from(arr);
     if (wire === 'buffer') return arr.buffer;
