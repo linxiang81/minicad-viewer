@@ -187,9 +187,9 @@ function createDwgBridge() {
           msg.b64 = toBase64(bytes);
           worker.postMessage(msg);
         } else {
-          const buf = bytes.buffer && bytes.byteLength === bytes.buffer.byteLength
-            ? bytes.buffer
-            : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+          // 始终用 slice 副本再 transfer：直接传 bytes.buffer 会把 readFileBuffer 的
+          // 原始 ArrayBuffer 分离（detached），后续如果需要重试/诊断就不可用了
+          const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
           msg.buf = buf;
           worker.postMessage(msg, [buf]);
         }
