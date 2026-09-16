@@ -128,6 +128,38 @@ const { createDiag, markRunStart, readUnfinishedRun } = require(path.join(ROOT, 
   ok('无 wx 时退出标记安全', readUnfinishedRun() === null);
 }
 
+// ── diag 持久化轨迹 + 设备信息（plan-IOS A3）──
+{
+  const store = new Map();
+  global.wx = {
+    getStorageSync: (k) => (store.has(k) ? store.get(k) : ''),
+    setStorageSync: (k, v) => { store.set(k, v); },
+    removeStorageSync: (k) => { store.delete(k); },
+    getDeviceInfo: () => ({ model: 'iPhone 13 mini', system: 'iOS 17.0', platform: 'ios', benchmarkLevel: 50, memorySize: 4096 }),
+    getAppBaseInfo: () => ({ version: '8.0.49', SDKVersion: '2.27.3' }),
+    getAccountInfoSync: () => ({ miniProgram: { envVersion: 'develop' } }),
+  };
+  const diag2 = require(path.join(ROOT, 'core/diag.js'));
+  diag2.clearTrail();
+  ok('trail 初始为空', diag2.readTrail().length === 0);
+  for (let i = 0; i < 80; i++) diag2.persistTrail({ kind: 'stage', stage: 's' + i, phase: 'enter' });
+  const trail = diag2.readTrail();
+  ok('trail 有界（≤64）', trail.length === 64, trail.length);
+  ok('trail 保留最新条目', trail[trail.length - 1].stage === 's79' && trail[0].stage === 's16');
+  diag2.persistWarning(3);
+  const dev = diag2.createDiag({ scope: 'main' }).toJSON().device;
+  ok('safeDevice 使用设备/应用专用接口', !!dev && dev.model === 'iPhone 13 mini' && dev.wechat === '8.0.49' && dev.env === 'develop', dev);
+  const lastTrail = diag2.readTrail();
+  ok('告警进入 trail 且 device.memoryWarnings 可见',
+    lastTrail[lastTrail.length - 1].kind === 'warning' && lastTrail[lastTrail.length - 1].level === 3
+    && dev.memoryWarnings.length === 1);
+  diag2.persistTrail({ kind: 'error', message: 'x'.repeat(500) });
+  ok('trail 长消息截断', diag2.readTrail().slice(-1)[0].message.length === 200);
+  diag2.clearTrail();
+  ok('clearTrail 清空', diag2.readTrail().length === 0);
+  delete global.wx;
+}
+
 // ── store ──
 const { createStore } = require(path.join(ROOT, 'core/store.js'));
 {

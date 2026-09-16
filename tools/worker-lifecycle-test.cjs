@@ -103,7 +103,15 @@ const messages = [];
 let workerOnMessage = null;
 global.worker = {
   onMessage(fn) { workerOnMessage = fn; },
-  postMessage(o) { messages.push(o); },
+  postMessage(o) {
+    messages.push(o);
+    // 模拟主线程的护栏回执：收到 stage-guard 立即 ack（避免测试等待 1.5s 兜底）
+    if (o && o.type === 'stage-guard') {
+      setTimeout(() => {
+        if (workerOnMessage) workerOnMessage({ type: 'stage-guard-ack', id: o.id, stage: o.stage });
+      }, 0);
+    }
+  },
 };
 global.WXWebAssembly = {
   Global: function Global(desc, val) { this.value = val; },
@@ -132,7 +140,11 @@ global.WXWebAssembly = {
   await waitFor(() => messages.find((m) => m.type === 'ready'));
   ok('init 完成并 ready', !!messages.find((m) => m.type === 'ready'));
 
-  function sendParse(id) { workerOnMessage({ type: 'parse', id, method: 'fromBREP', text: 'ISO-10303-21;', wire: 'typed', linearDeflection: 0.1, angularDeflection: 0.5 }); }
+  function sendParse(id, extra) {
+    const task = { type: 'parse', id, method: 'fromBREP', text: 'ISO-10303-21;', wire: 'typed', linearDeflection: 0.1, angularDeflection: 0.5 };
+    if (extra) Object.assign(task, extra);
+    workerOnMessage(task);
+  }
   function reset() { messages.length = 0; }
 
   // 成功路径
@@ -155,6 +167,31 @@ global.WXWebAssembly = {
     const live = Object.values(d.objects.live).reduce((a, b) => a + b, 0);
     return live === 0;
   })(), result.diagnostics && result.diagnostics.objects);
+  ok('诊断含样本哈希', typeof result.diagnostics.geometry.sampleHash === 'string'
+    && result.diagnostics.geometry.sampleHash.indexOf('fnv1a-') === 0, result.diagnostics.geometry);
+  ok('诊断含跳板计数', result.diagnostics.geometry.placeholderCalls === 0, result.diagnostics.geometry);
+  ok('护栏覆盖全部同步 OCCT 阶段', (() => {
+    const guards = messages.filter((m) => m.type === 'stage-guard').map((m) => m.stage);
+    return ['import', 'measure', 'edges', 'faces', 'tessellate'].every((s) => guards.indexOf(s) >= 0);
+  })(), messages.filter((m) => m.type === 'stage-guard'));
+
+  // stopAfter 提前收尾（诊断实验 B2）
+  reset();
+  sendParse(11, { stopAfter: 'import' });
+  const early = await waitFor(() => messages.find((m) => m.type === 'stage-result'));
+  ok('stopAfter=import → stage-result', early.stage === 'import' && !!early.stats, early.stage);
+  ok('stopAfter 后拥有对象全部释放', KERNEL.state.created.length === KERNEL.state.deleted.length, {
+    created: KERNEL.state.created.length, deleted: KERNEL.state.deleted.length,
+  });
+
+  // statsOnly（诊断实验 B4）：只回统计，不传大数组
+  reset();
+  sendParse(12, { statsOnly: true });
+  const statsResult = await waitFor(() => messages.find((m) => m.type === 'result'));
+  ok('statsOnly 结果不带大数组', statsResult.statsOnly === true
+    && statsResult.mesh.positionBytes === 36 && statsResult.mesh.indexBytes === 12
+    && statsResult.mesh.positions === undefined && statsResult.edges === null, statsResult.mesh);
+  ok('statsOnly 拥有对象全部释放', KERNEL.state.created.length === KERNEL.state.deleted.length);
 
   // 异常/重网格化/拷贝失败用例：重建 worker，用记录全部实例的 glue 替身
   const kernels = [];
@@ -223,6 +260,28 @@ global.WXWebAssembly = {
     created: K.state.created.length, deleted: K.state.deleted.length,
   });
   K.state.badPosPtr = false;
+
+  // churn 探针（D3）：小形状上循环分配/释放
+  reset();
+  workerOnMessage({ type: 'churn-probe', id: 31, text: 'ISO-10303-21;', iterations: 2000 });
+  const churnRes = await waitFor(() => messages.find((m) => m.type === 'stage-result' || (m.type === 'error' && m.stage === 'churn-probe')));
+  ok('churn-probe → churn-ok', churnRes.type === 'stage-result' && churnRes.stage === 'churn-ok' && churnRes.stats.iterations === 2000, churnRes);
+  ok('churn 进度上报', messages.some((m) => m.type === 'progress' && /^churn:\d+$/.test(m.stage)),
+    messages.filter((m) => m.type === 'progress').map((m) => m.stage).slice(-3));
+
+  // spin 探针（G3）：纯计算持续 N 秒
+  reset();
+  workerOnMessage({ type: 'spin-probe', id: 32, text: 'ISO-10303-21;', seconds: 1 });
+  const spinRes = await waitFor(() => messages.find((m) => m.type === 'stage-result' || (m.type === 'error' && m.stage === 'spin-probe')), 10000);
+  ok('spin-probe → spin-ok', spinRes.type === 'stage-result' && spinRes.stage === 'spin-ok' && spinRes.stats.iterations > 0, spinRes);
+
+  // grow 探针（D1）：绕过 OCCT 直接增长线性内存
+  reset();
+  workerOnMessage({ type: 'grow-probe', id: 30, targetMB: 1 });
+  const growRes = await waitFor(() => messages.find((m) => m.type === 'stage-result' || (m.type === 'error' && m.stage === 'grow-probe')));
+  ok('grow-probe → grow-ok', growRes.type === 'stage-result' && growRes.stage === 'grow-ok' && growRes.stats.mb >= 48, growRes);
+  ok('grow 进度逐级上报', messages.some((m) => m.type === 'progress' && /^grow:\d+MB$/.test(m.stage)),
+    messages.filter((m) => m.type === 'progress').map((m) => m.stage));
 
   // dispose 回执
   reset();
@@ -346,6 +405,125 @@ global.WXWebAssembly = {
     try { await bridge.ensureReady(); } catch (e) { rejected = e; }
     ok('fatal → 拒绝初始化并归类', !!rejected && rejected.category === 'missing_import', rejected && rejected.category);
     ok('fatal 后 Worker 终止', fw.terminated);
+  }
+
+  // 阶段护栏：桥必须回执 ack（持久化失败也不能阻塞 Worker）
+  {
+    const fw = makeFakeWorker();
+    fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
+    global.wx = { createWorker: () => fw };
+    const bridge = createBridge();
+    await bridge.ensureReady();
+    fw.emit({ type: 'stage-guard', id: 1, stage: 'import', wasmBytes: 123 });
+    await new Promise((r) => setTimeout(r, 10));
+    const ack = fw.posted.find((m) => m.type === 'stage-guard-ack');
+    ok('stage-guard 回执 ack', !!ack && ack.id === 1 && ack.stage === 'import', ack);
+    await bridge.close();
+  }
+
+  // stage-result（诊断实验提前收尾）按结果完成解析任务
+  {
+    const fw = makeFakeWorker();
+    fw.autoRespond = (msg, w) => {
+      if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
+      if (msg.type === 'parse') setTimeout(() => w.emit({ type: 'stage-result', id: msg.id, stage: 'import', stats: { sampleHash: 'x' } }), 1);
+    };
+    global.wx = { createWorker: () => fw };
+    const bridge = createBridge();
+    await bridge.ensureReady();
+    const r = await bridge.parse({ method: 'fromBREP', text: 'x', stopAfter: 'import' });
+    ok('stage-result 完成解析任务', r.type === 'stage-result' && r.stage === 'import', r && r.type);
+    await bridge.close();
+  }
+
+  // growProbe（D1）：桥发送探针并解析 stage-result
+  {
+    const fw = makeFakeWorker();
+    fw.autoRespond = (msg, w) => {
+      if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
+      if (msg.type === 'grow-probe') setTimeout(() => {
+        w.emit({ type: 'progress', id: msg.id, stage: 'grow:64MB' });
+        w.emit({ type: 'stage-result', id: msg.id, stage: 'grow-ok', stats: { mb: 64 } });
+      }, 1);
+    };
+    global.wx = { createWorker: () => fw };
+    const bridge = createBridge();
+    await bridge.ensureReady();
+    const r = await bridge.growProbe(256);
+    const sent = fw.posted.find((m) => m.type === 'grow-probe');
+    ok('growProbe 发送目标容量', !!sent && sent.targetMB === 256, sent);
+    ok('growProbe 完成', r.stage === 'grow-ok' && r.stats && r.stats.mb === 64, r);
+    await bridge.close();
+  }
+
+  // 错误轨迹携带 wasm 容量（真机进程死亡前的唯一内存证据）
+  {
+    const store = new Map();
+    const fw = makeFakeWorker();
+    fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
+    global.wx = {
+      createWorker: () => fw,
+      getStorageSync: (k) => (store.has(k) ? store.get(k) : ''),
+      setStorageSync: (k, v) => { store.set(k, v); },
+      removeStorageSync: (k) => { store.delete(k); },
+    };
+    const diagCore = require(path.join(MP, 'core/diag.js'));
+    diagCore.clearTrail();
+    const bridge = createBridge();
+    await bridge.ensureReady();
+    const pr = bridge.parse({ method: 'fromBREP', text: 'x' });
+    pr.catch(() => {});
+    fw.emit({ type: 'error', id: 1, stage: 'import', message: 'boom', diagnostics: { memory: { bytes: 123456 }, geometry: { placeholderCalls: 7654321 } } });
+    let rejected = null;
+    try { await pr; } catch (e) { rejected = e.message; }
+    await bridge.close();
+    const trail2 = diagCore.readTrail();
+    const hit = trail2.find((x) => x.kind === 'error' && x.wasmBytes === 123456);
+    const hit2 = trail2.find((x) => x.kind === 'error' && x.placeholderCalls === 7654321);
+    ok('错误轨迹携带 wasm 容量', !!hit && rejected === 'boom', { hit, rejected });
+    ok('错误轨迹携带跳板计数', !!hit2, hit2);
+    diagCore.clearTrail();
+    delete global.wx;
+  }
+
+  // churnProbe（D3）：桥发送探针并解析 stage-result
+  {
+    const fw = makeFakeWorker();
+    fw.autoRespond = (msg, w) => {
+      if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
+      if (msg.type === 'churn-probe') setTimeout(() => {
+        w.emit({ type: 'progress', id: msg.id, stage: 'churn:1000' });
+        w.emit({ type: 'stage-result', id: msg.id, stage: 'churn-ok', stats: { iterations: msg.iterations } });
+      }, 1);
+    };
+    global.wx = { createWorker: () => fw };
+    const bridge = createBridge();
+    await bridge.ensureReady();
+    const r = await bridge.churnProbe('x', 5000);
+    const sent = fw.posted.find((m) => m.type === 'churn-probe');
+    ok('churnProbe 发送参数', !!sent && sent.iterations === 5000, sent);
+    ok('churnProbe 完成', r.stage === 'churn-ok' && r.stats.iterations === 5000, r);
+    await bridge.close();
+  }
+
+  // spinProbe（G3）：桥发送探针并解析 stage-result
+  {
+    const fw = makeFakeWorker();
+    fw.autoRespond = (msg, w) => {
+      if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
+      if (msg.type === 'spin-probe') setTimeout(() => {
+        w.emit({ type: 'progress', id: msg.id, stage: 'spin:2s' });
+        w.emit({ type: 'stage-result', id: msg.id, stage: 'spin-ok', stats: { seconds: msg.seconds, iterations: 42 } });
+      }, 1);
+    };
+    global.wx = { createWorker: () => fw };
+    const bridge = createBridge();
+    await bridge.ensureReady();
+    const r = await bridge.spinProbe('x', 3);
+    const sent = fw.posted.find((m) => m.type === 'spin-probe');
+    ok('spinProbe 发送参数', !!sent && sent.seconds === 3, sent);
+    ok('spinProbe 完成', r.stage === 'spin-ok' && r.stats.iterations === 42, r);
+    await bridge.close();
   }
 
   console.log(`\nLIFECYCLE ${pass} passed, ${fail} failed`);

@@ -1,0 +1,401 @@
+{
+  "at": "2026-09-16T05:36:20.272Z",
+  "summary": {
+    "pass": 27,
+    "fail": 0
+  },
+  "results": {
+    "B0": {
+      "at": "2026-09-16T05:34:59.331Z",
+      "experiment": "B0",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B0",
+          "seq": 1,
+          "at": 1789536899331,
+          "viewerExisted": true,
+          "ok": true,
+          "note": "环境基线：不创建 Worker、不创建 WebGL",
+          "totalMs": 0
+        }
+      ]
+    },
+    "B1": {
+      "at": "2026-09-16T05:35:01.342Z",
+      "experiment": "B1",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B1",
+          "seq": 1,
+          "at": 1789536899333,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 6,
+          "initMs": 2002,
+          "wire": "buffer",
+          "ok": true,
+          "parseMs": 0,
+          "closeMs": 1,
+          "wasmBytes": 33554432,
+          "totalMs": 2009
+        }
+      ]
+    },
+    "B2": {
+      "at": "2026-09-16T05:35:15.455Z",
+      "experiment": "B2",
+      "total": 3,
+      "pass": 3,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B2",
+          "seq": 1,
+          "at": 1789536909123,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 14,
+          "initMs": 1828,
+          "wire": "buffer",
+          "stage": "import",
+          "stats": {
+            "sampleHash": "fnv1a-2993e8d8-fbe80618"
+          },
+          "ok": true,
+          "parseMs": 195,
+          "closeMs": 0,
+          "wasmBytes": 33554432,
+          "totalMs": 2037
+        },
+        {
+          "experiment": "B2",
+          "seq": 2,
+          "at": 1789536911160,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 7,
+          "initMs": 1969,
+          "wire": "buffer",
+          "stage": "import",
+          "stats": {
+            "sampleHash": "fnv1a-2993e8d8-fbe80618"
+          },
+          "ok": true,
+          "parseMs": 195,
+          "closeMs": 1,
+          "wasmBytes": 33554432,
+          "totalMs": 2172
+        },
+        {
+          "experiment": "B2",
+          "seq": 3,
+          "at": 1789536913332,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 8,
+          "initMs": 1919,
+          "wire": "buffer",
+          "stage": "import",
+          "stats": {
+            "sampleHash": "fnv1a-2993e8d8-fbe80618"
+          },
+          "ok": true,
+          "parseMs": 195,
+          "closeMs": 1,
+          "wasmBytes": 33554432,
+          "totalMs": 2123
+        }
+      ]
+    },
+    "B3": {
+      "at": "2026-09-16T05:35:05.727Z",
+      "experiment": "B3",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B3",
+          "seq": 1,
+          "at": 1789536903571,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 7,
+          "initMs": 1918,
+          "wire": "buffer",
+          "stage": "faces",
+          "stats": {
+            "edgeCount": 12,
+            "faceCount": 6,
+            "sampleHash": "fnv1a-2993e8d8-fbe80618"
+          },
+          "ok": true,
+          "parseMs": 230,
+          "closeMs": 1,
+          "wasmBytes": 33554432,
+          "totalMs": 2156
+        }
+      ]
+    },
+    "B4": {
+      "at": "2026-09-16T05:35:07.895Z",
+      "experiment": "B4",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B4",
+          "seq": 1,
+          "at": 1789536905730,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 10,
+          "initMs": 1972,
+          "wire": "buffer",
+          "measures": {
+            "shapeType": "solid",
+            "volume": 6000,
+            "area": 2200,
+            "length": 480,
+            "edgeCount": 12,
+            "triangleCount": 12,
+            "positionCount": 24,
+            "surfaceArea": 2200
+          },
+          "mesh": {
+            "positionBytes": 288,
+            "normalBytes": 288,
+            "indexBytes": 144
+          },
+          "ok": true,
+          "parseMs": 183,
+          "closeMs": 0,
+          "wasmBytes": 33554432,
+          "totalMs": 2165
+        }
+      ]
+    },
+    "B5": {
+      "at": "2026-09-16T05:35:09.121Z",
+      "experiment": "B5",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B5",
+          "seq": 1,
+          "at": 1789536907898,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 5,
+          "initMs": 1084,
+          "wire": "buffer",
+          "ok": true,
+          "tri": 12,
+          "resultBytes": 1368,
+          "parseMs": 133,
+          "closeMs": 1,
+          "wasmBytes": 33554432,
+          "totalMs": 1223
+        }
+      ]
+    },
+    "B6": {
+      "at": "2026-09-16T05:35:17.640Z",
+      "experiment": "B6",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B6",
+          "seq": 1,
+          "at": 1789536915458,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 7,
+          "initMs": 1914,
+          "wire": "buffer",
+          "parseMs": 258,
+          "ok": true,
+          "closeMs": 1,
+          "rendered": true,
+          "wasmBytes": 33554432,
+          "totalMs": 2182
+        }
+      ]
+    },
+    "B7": {
+      "at": "2026-09-16T05:35:17.643Z",
+      "experiment": "B7",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B7",
+          "seq": 1,
+          "at": 1789536917642,
+          "viewerExisted": true,
+          "ok": true,
+          "rendered": true,
+          "tri": 12,
+          "totalMs": 1
+        }
+      ]
+    },
+    "G1": {
+      "at": "2026-09-16T05:35:19.728Z",
+      "experiment": "G1",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "G1",
+          "seq": 1,
+          "at": 1789536917645,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 8,
+          "initMs": 2059,
+          "wire": "buffer",
+          "grow": {
+            "mb": 288
+          },
+          "parseMs": 15,
+          "ok": true,
+          "closeMs": 1,
+          "wasmBytes": 301989888,
+          "totalMs": 2083
+        }
+      ]
+    },
+    "G2": {
+      "at": "2026-09-16T05:35:25.819Z",
+      "experiment": "G2",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "G2",
+          "seq": 1,
+          "at": 1789536919731,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 7,
+          "initMs": 1847,
+          "wire": "buffer",
+          "churn": {
+            "iterations": 200000,
+            "ms": 4032
+          },
+          "parseMs": 4233,
+          "ok": true,
+          "closeMs": 1,
+          "wasmBytes": 301989888,
+          "totalMs": 6088
+        }
+      ]
+    },
+    "G3Q": {
+      "at": "2026-09-16T05:35:33.066Z",
+      "experiment": "G3Q",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "G3Q",
+          "seq": 1,
+          "at": 1789536925822,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 9,
+          "initMs": 2036,
+          "wire": "buffer",
+          "spin": {
+            "seconds": 5,
+            "iterations": 2642,
+            "ms": 5000
+          },
+          "parseMs": 5198,
+          "ok": true,
+          "closeMs": 1,
+          "wasmBytes": 301989888,
+          "totalMs": 7244
+        }
+      ]
+    },
+    "T1": {
+      "at": "2026-09-16T05:35:37.178Z",
+      "experiment": "T1",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "T1",
+          "seq": 1,
+          "at": 1789536933069,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 7,
+          "initMs": 1925,
+          "wire": "buffer",
+          "sweep": [
+            {
+              "kb": 15,
+              "full": true,
+              "initMs": 1978,
+              "ok": true,
+              "stage": "import",
+              "stats": {
+                "sampleHash": "fnv1a-2993e8d8-fbe80618"
+              },
+              "wasmBytes": 33554432,
+              "placeholderCalls": 0
+            }
+          ],
+          "ok": true,
+          "parseMs": 2177,
+          "closeMs": 0,
+          "wasmBytes": 33554432,
+          "totalMs": 4109
+        }
+      ]
+    }
+  },
+  "logs": [
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer"
+  ]
+}
