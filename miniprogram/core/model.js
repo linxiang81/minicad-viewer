@@ -1,7 +1,7 @@
 // model.js — 统一模型加载入口：读文件 → 路由(STL 主线程 / STEP·BREP 走 Worker) → 产出 ParsedModel。
 // 产出形状（与 PRD §9 一致）：
 //   { metadata, mesh:{positions,normals,indices}, edges, edgePoints, edgeGroups, bbox, measures }
-const { readFileBuffer, readFileText } = require('./file-intake');
+const { readFileBuffer, bytesToText } = require('./file-intake');
 const { parseSTL } = require('./stl-parser');
 const { parseDXF } = require('./dxf-parser');
 const { parseGLTF } = require('./gltf-parser');
@@ -155,10 +155,16 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
     }
   }
 
-  // STEP/BREP：读成字符串直接传给 Worker（与 POC 一致，不依赖跨线程 ArrayBuffer transfer）
+  // STEP/BREP：读字节流 + 纯 JS 宽松 UTF-8 解码后传给 Worker。
+  // 不用 readFile(encoding:'utf8')：iOS 真机原生解码遇 GBK 等非法 UTF-8 字节
+  // 可能返回空串/截断 → OCCT 报「文件损坏」（Android/DevTools 宽松解码故正常）。
   const tRead = Date.now();
-  const text = await readFileText(savedPath);
+  const buf = await readFileBuffer(savedPath);
   const readMs = Date.now() - tRead;
+  const text = bytesToText(buf);
+  if (!text || !text.length) {
+    throw new Error('STEP_READ_EMPTY: 文件内容为空或读取异常');
+  }
   const method = format === 'brep' ? 'fromBREP' : 'importStep';
   if (!bridge.isReady()) {
     await bridge.ensureReady();

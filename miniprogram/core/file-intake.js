@@ -128,6 +128,70 @@ function writeBufferToUserData(buffer, name, format) {
   });
 }
 
+// ArrayBuffer → JS 字符串（纯 JS 宽松 UTF-8 解码，非法字节 → U+FFFD）。
+// 为什么不用 readFile(encoding:'utf8')：iOS 真机原生解码遇非 UTF-8 字节（如 CAD 导出的
+// GBK 头部）可能返回空串/截断，导致 OCCT 报「文件损坏」；手动解码全平台行为一致。
+function bytesToText(buf) {
+  const bytes = new Uint8Array(buf);
+  const n = bytes.length;
+  let s = '';
+  let i = 0;
+  while (i < n) {
+    const b = bytes[i];
+    if (b < 0x80) {
+      // ASCII 快路径：整段直转（封顶 0x8000，避免 apply 参数溢栈）
+      let j = i + 1;
+      const cap = Math.min(n, i + 0x8000);
+      while (j < cap && bytes[j] < 0x80) j++;
+      s += String.fromCharCode.apply(null, bytes.subarray(i, j));
+      i = j;
+      continue;
+    }
+    let cp = -1, extra = 0, b2min = 0x80, b2max = 0xbf;
+    // WHATWG 边界：E0/ED/F0/F4 特判首续字节，排除超长编码与代理区（其余首字节非法）
+    if (b >= 0xc2 && b <= 0xdf) { cp = b & 0x1f; extra = 1; }
+    else if (b >= 0xe0 && b <= 0xef) {
+      cp = b & 0x0f; extra = 2;
+      if (b === 0xe0) b2min = 0xa0;
+      else if (b === 0xed) b2max = 0x9f;
+    }
+    else if (b >= 0xf0 && b <= 0xf4) {
+      cp = b & 0x07; extra = 3;
+      if (b === 0xf0) b2min = 0x90;
+      else if (b === 0xf4) b2max = 0x8f;
+    }
+    if (cp < 0) {
+      // 非法首字节（含孤立续字节）：1 个 FFFD，前进 1 字节
+      s += '\uFFFD'; i += 1;
+      continue;
+    }
+    let k = 1;
+    while (k <= extra && i + k < n) {
+      const b2 = bytes[i + k];
+      const lo = k === 1 ? b2min : 0x80;
+      const hi = k === 1 ? b2max : 0xbf;
+      if (b2 < lo || b2 > hi) break;
+      cp = (cp << 6) | (b2 & 0x3f);
+      k++;
+    }
+    if (k <= extra) {
+      // 序列中断（非法续字节或 EOF）：只消费已匹配部分，1 个 FFFD（同 WHATWG 重同步）
+      i += k;
+      s += '\uFFFD';
+      continue;
+    }
+    i += extra + 1;
+    // 边界已保证 cp 合法（无超长/代理区/越界），无需再校正
+    if (cp >= 0x10000) {
+      cp -= 0x10000;
+      s += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    } else {
+      s += String.fromCharCode(cp);
+    }
+  }
+  return s;
+}
+
 // 读取本地文件为 UTF-8 文本（STEP/BREP 为 ASCII），带超时兜底（约束 #5）。
 // 与 POC 一致：直接把字符串交给 worker，避免依赖 ArrayBuffer 跨线程 transfer。
 function readFileText(filePath, timeoutMs) {
@@ -145,7 +209,12 @@ function readFileText(filePath, timeoutMs) {
         encoding: 'utf8',
         success: (res) => {
           if (done) return; done = true; clearTimeout(timer);
-          resolve(typeof res.data === 'string' ? res.data : '');
+          // 不再静默吞掉非字符串结果（iOS 编码异常时返回空文本会把问题藏到 OCCT 层）
+          if (typeof res.data !== 'string') {
+            reject(new Error('STEP_READ_EMPTY: readFile 未返回文本（平台编码异常）'));
+            return;
+          }
+          resolve(res.data);
         },
         fail: (e) => {
           if (done) return; done = true; clearTimeout(timer);
@@ -159,4 +228,4 @@ function readFileText(filePath, timeoutMs) {
   });
 }
 
-module.exports = { pickFile, saveToUserData, writeBufferToUserData, readFileBuffer, readFileText, detectFormat, UnsupportedError };
+module.exports = { pickFile, saveToUserData, writeBufferToUserData, readFileBuffer, readFileText, bytesToText, detectFormat, UnsupportedError };

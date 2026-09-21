@@ -50,6 +50,7 @@ function unsupportedFormat(name) {
 
 // 解析器内部错误码 → 中文
 const CODES = {
+  STEP_READ_EMPTY: '文件内容为空或读取失败，请重新发送/选择文件后重试',
   DXF_BINARY_UNSUPPORTED: '暂不支持二进制 DXF，请另存为 ASCII DXF 后重试',
   DXF_NO_GEOMETRY: 'DXF 中没有可显示的几何实体（LINE/CIRCLE/ARC/POLYLINE 等）',
   GLTF_BAD_MAGIC: '不是有效的 GLB 文件',
