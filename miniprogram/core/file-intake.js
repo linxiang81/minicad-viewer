@@ -24,7 +24,13 @@ function pickFile() {
     wx.chooseMessageFile({
       count: 1,
       type: 'file',
-      extension: ['step', 'stp', 'stl', 'brep', 'dxf', 'dwg', 'gltf', 'glb'],
+      // extension 过滤无忽略大小写选项，各端按字面精确匹配（Android/PC 实测）
+      // → 小写/全大写/首字母大写三种变体都列出，否则 .STEP / .Step 选不到
+      extension: [
+        'step', 'stp', 'stl', 'brep', 'dxf', 'dwg', 'gltf', 'glb',
+        'STEP', 'STP', 'STL', 'BREP', 'DXF', 'DWG', 'GLTF', 'GLB',
+        'Step', 'Stp', 'Stl', 'Brep', 'Dxf', 'Dwg', 'Gltf', 'Glb',
+      ],
       success: (res) => {
         const f = res.tempFiles && res.tempFiles[0];
         if (!f) return reject(new Error('未选择文件'));
