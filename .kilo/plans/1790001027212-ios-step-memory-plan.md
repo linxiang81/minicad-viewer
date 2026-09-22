@@ -1,88 +1,87 @@
-# iOS STEP 解析内存不足：排查与缓解计划
+# iOS STEP 解析「内存不足/微信退出」：排查与修复计划（基于 bugfix/oom 分支成果去重后重写）
 
-## 背景与症状
+## 0. 本计划与 bugfix/oom 分支的关系（已去除的重叠）
 
-- iOS 真机：1.36MB STEP → 内存不足解析失败或**微信整个退出**；67KB STEP 正常。
-- Android 真机 / DevTools 模拟器：同文件均正常。
-- 已修复的相邻问题（commit 36a43b7）：iOS 原生 utf8 解码 GBK 字节返回空文本导致 `importStep: failed to read STEP data`；本计划处理的是另一类症状（OOM / 进程被杀）。
-- 根因假设：STEP 文本 → OCCT 接口模型放大 30~100 倍，加上 TopoDS 几何（×2~4）与 BRepMesh 三角化，峰值达数百 MB；iOS 进程内存上限（jetsam 杀微信）与 wasm `memory.grow` 实用上限远低于 Android。1.36MB ≈ 1.2~2 万实体行，67KB 峰值仅数 MB——与症状曲线吻合。
-- 峰值位置待实测确认：`parse`（ReadFile/TransferRoots，接口模型主导）还是 `tessellate`（网格主导）。
+bugfix/oom 分支已完成大量探索与验证，以下内容**不再重复执行**，直接作为既成事实引用：
 
-## 已核实的代码锚点
-
-| 位置 | 现状 |
+| 分支已交付 | 证据/位置 |
 |---|---|
-| `miniprogram/workers/parse-worker.js` | `wasmMemory` 引用已有（initKernel）；`progress(stage, percent, detail)` L23；runParse L168：`deflect=0.003`、`MAX_TRIS=400000`、`EDGE_POINT_BUDGET=150000`、`useRelative` 当 `diag>500`（L263-278）；解析后 `kernel.releaseAll()` |
-| `miniprogram/core/worker-bridge.js` | `parse()` 文本直传**无 transfer**（L136-146）；task 已带 `linearDeflection/angularDeflection`（L133-134）；返回路径 wire=buffer 因模拟器 quirk 禁用 transfer（L338-340 注释，不得回退） |
-| `miniprogram/pages/viewer/index.js` | `onWorkerProgress` L423、`passedStages` L427、`load.ok` L339、`load.fail` L382（detail 拼装）、`kernel.milestone` L389 |
-| `miniprogram/core/log.js` | 字段白名单 `ALLOW` L15（**无内存字段**）；`sizeBucket` L52；worker 内禁止 wx/log（AGENTS §3.3），只能靠 progress 消息带数据 |
-| `miniprogram/core/model.js` | STEP/BREP 已走 `readFileBuffer + bytesToText`（36a43b7） |
-| 平台检测 | core/ 中无现成 platform 工具，需新增（`wx.getDeviceInfo().platform`，基础库 2.20.1+，回退 `getSystemInfoSync`） |
+| 诊断管线：`core/diag.js`+`workers/lib/diag.js` 持久化阶段轨迹（stage-guard 握手+wasmBytes）、B0–B7/G1/G2/G3/T1 探针、`diag=1` 入口、崩溃横幅、`stopAfter/statsOnly` | `doc/plan-IOS-memory-optimize.md` 阶段 A/B/C；round2 §1 |
+| Embind 所有权修复：逐采样点 `VectorDouble` 泄漏已修，统一收尾释放；wasm-leak 3M 次 delete 0B | `doc/memory-optimize-results.md` §1–2；`tools/wasm-leak-test.mjs` 6/6 |
+| 生命周期/渲染修复：Worker 单次解析后关闭、延迟建 renderer、边线延迟+坐标共享、错误分类 `classify()` | round2 §1；`doc/PLAN_memory_optimize.md` §4–5 |
+| Node 侧直跑产品 Worker 的审计工具 | `tools/ios-memory-audit.cjs`、`tools/large-step-node-test.mjs` |
+| 本地全绿基线 | unit 53/53、lifecycle 58/58、EXP 28/28、automator 8/8、size guard、p05 |
 
-## Phase 1 — 内存埋点定位（纯 JS，无风险，先做）
+**分支真机证据已定案（iPhone 13 mini / iOS 26.6.2 / 微信 8.0.76）：**
+- 06L（5.66MB 纯 ASCII，70,405 实体）6/6 次死在 `importStep`，从未到达 tessellate；Jetsam `per-process-limit @2355MB` 实锤（死时 wasm 堆仅 55MB）。
+- G1：`memory.grow` 到 288MB 无恙 → **grow 病理已排除**。
+- G3：25s 纯计算无恙 → **时长/Watchdog 已排除**（watchdog 击杀是退出路径的次生现象）。
+- G2：分配/释放 churn ~5–8.5 万次即死（361µs/次，Node 7µs，52x），死时堆 32→55MB → **杀手是 wasm 分配次数在原生侧的累积，预算 ≈5–10 万次，随微信占用浮动**。
+- 量化：06L import ≈18 万次 + 边采样 ≈3.3 万次 ≈ **21 万次** → **候选方案 2 验收目标：降到 ≤5 万（≥4x，≤0.7 次/实体）**，属 OCCT/reader 分配策略改造（pooling/arena/批量容器）。
+- 证据文档：`doc/ios-memory-optimize-round2.md` §7–8、`doc/ios-memory-audit-round3.md`。
 
-**目标**：拿到 iOS 上 67K / 1.36M 两个文件的「阶段 → wasm 堆字节」轨迹，确定峰值死点。
+**据此从旧计划中剔除**：重做内存埋点；`INITIAL_MEMORY` 预分配（G1 证伪）；`ClearModel` 削峰（死因是分配次数而非堆容量）；iOS 网格参数降级（违反「不降画质」约束，且死点在 importStep，早于 tessellate）；输入路径 transfer 优化（对分配次数问题无边际价值）。
 
-1. **worker 侧堆探针**（`parse-worker.js`）：
-   - `progress()` 的 detail 增加 `memMB = Math.round(wasmMemory.buffer.byteLength / 1048576 * 10) / 10`（wasmMemory 为空时省略）；
-   - 在 `initKernel` 各里程碑与 `runParse` 的 decode/parse/measure/edges/faces/tessellate/done 处均经 `progress()` 带出。
-2. **主线程白名单与事件**（`core/log.js`、`pages/viewer/index.js`）：
-   - `ALLOW` 增加 `memMB: 1`、`peakMemMB: 1`（数字字段，不涉隐私）；
-   - viewer `onWorkerProgress` 维护 `this._peakMemMB`；`load.ok` / `load.fail` / `kernel.milestone` 附带 `peakMemMB`；
-   - 关键节点（tessellate 前、done）用 `console.warn` 双写——微信被 jetsam 杀掉时实时日志可能丢失，本地 ring 也随进程消失，console（真机调试 vConsole）是唯一可回收渠道。
-3. **真机采集矩阵**：
-   - iOS：67K、1.36M（另备一个 3~5M 若可得）；Android：同文件对照；DevTools：同文件。
-   - 记录：每阶段 memMB、失败时 stage 与 fatal 原文、是否整进程退出。
-4. **判定表**（写进采集结论）：
-   - 死在 `parse` 且 memMB 飙升 → 接口模型/TransferRoots 主导 → Phase 3 门槛命中；
-   - 死在 `tessellate` → 网格主导 → Phase 2 参数下调大概率足够；
-   - memMB 不高但微信退出 → JS 堆/进程级 jetsam → 看文本克隆与 mesh 返回拷贝。
+## Phase 0 — 合并 bugfix/oom 进 dev（用户已确认策略）
 
-## Phase 2 — JS 层缓解（低风险，可独立发布）
+1. `git merge bugfix/oom` 进 dev。预期冲突文件：`core/worker-bridge.js`、`workers/parse-worker.js`、`pages/viewer/index.js`、`core/model.js`、`core/errors.js`、`app.js`、`pages/welcome/*`。
+   - 调和原则：生命周期/诊断以**分支版本为准**；dev 侧增量重新并回——viewer 的 DWG 桥集成、probeRender 缓存、solid notice；model.js 的 `readFileBuffer+bytesToText`（36a43b7）与分支的 `text=null` 释放共存；errors.js 两侧 CODES 合并。
+2. 合并后在本机重跑分支全套测试，全绿才算合并完成：
+   `node tools/unit-test.cjs`、`node tools/worker-lifecycle-test.cjs`、`node tools/product-experiments.cjs`、`node tools/wasm-leak-test.mjs`、`node tools/product-automator.cjs`、`node tools/product-size.mjs`、`node mvp/tools/p05-node-test.mjs`。
+3. DevTools 冒烟：DWG 链路与 STEP 链路各开一次（注意已记录的平台坑：主线程不可 require `workers/` 文件）。
 
-1. **iOS/大文件参数分级**：
-   - 新增平台/规格判定（core 内小工具函数即可，不引依赖）：`platform==='ios'` + `sizeBucket(p.size)`；
-   - 参数表：默认维持现状（Android、小文件不受影响）；**iOS 且 size ≥ ~500K**：初始 `deflect` 放粗（0.006~0.01 档）、`MAX_TRIS` 降到 200000、`EDGE_POINT_BUDGET` 降到 80000；
-   - 传递：`linearDeflection/angularDeflection` 走现有 task 字段；`MAX_TRIS`/`EDGE_POINT_BUDGET` 在 task 上新增可选字段 `maxTris`/`edgeBudget`，worker 侧读不到时用现默认值（向后兼容）。
-2. **输入路径 transfer 优化**（`worker-bridge.parse`）：
-   - 文本路径改为 `readFileBuffer` 的 ArrayBuffer + transfer list（zero-copy）；worker `runParse` 已兼容 `data`→`abToString`（latin1 逐字节映射，STEP/BREP 纯 ASCII 场景安全）；
-   - 返回路径（worker→main）**不动**，保持 wire=buffer 无 transfer（模拟器 quirk，勿回退）。
-3. **及时释放**：
-   - `runParse` 中 embind 调用完成后 `task.text = null; task.data = null`；
-   - `core/model.js` 主线程 `bytesToText` 后不再持有 buf/text 引用。
-4. **OOM 体验兜底**：
-   - 确认 `Cannot enlarge memory` / `abort(...)` 类原文命中 errors.js 既有 `/memory|OOM|allocation/i` 映射（已覆盖，补一条针对性测试）；
-   - iOS 大文件失败页文案追加引导：「建议在 CAD 中简化模型或导出 STL」。
+## Phase 1 — 用新样本重定位（复用现有诊断管线，不新写探针）
 
-**验证**（AGENTS §6 对应行）：DevTools 模拟器回归 + Android 真机回归（67K/1.36M 均须与改动前行为一致）+ iOS 真机（目标：1.36M 不崩微信——要么成功出模型，要么清晰 OOM 提示）。不改 wasm，无体积影响。
+用户最新复现：**1.36MB STEP 在 iOS 内存不足失败或微信退出，67KB 正常**（与分支预算模型吻合：1.36MB ≈ 数万次 import 分配，正撞 5–10 万浮动预算）。
 
-## Phase 3 — wasm 重建（**门槛执行**：仅当 Phase 1 判定「parse 阶段接口模型主导」且 Phase 2 后 iOS 1.36M 仍失败）
+1. 样本登记：1.36MB 文件与 67KB 对照，记录 SHA-256（样本只留本机，不入库，同 06L 约定）。
+2. 真机（不连调试器）：`diag=1` 跑 B0/B1/G1/T1 阶梯（含该文件），确认死点是否同为 `importStep`、wasmBytes 轨迹与 Jetsam 时间窗。
+3. 产出：1.36MB 的阶段-分配规模结论，写入测试记录（补充 round3 文档），作为 Phase 2 改造的第二验收样本。
 
-1. **内核改动**（在 WSL 侧 `~/dev/minicad-viewer` 的工作树改内核源码；**遵守 R1/R4：不向 `mvp/` 写入任何文件、不动已交付 wasm 产物**）：
-   - `importStep`：`reader.OneShape()` 取得形状后、返回前调用 `reader.ClearModel()`（或等价接口模型释放），削减接口模型与拓扑共存的峰值；
-   - 链接参数：提高 `-sINITIAL_MEMORY` 预分配（避免 grow 时新旧 buffer 双倍瞬时峰值），配合 `ALLOW_MEMORY_GROWTH`。
-2. **重建流程**（AGENTS §5）：`wsl-setup` → `apply-trim.py` → `p05-build-g`（带 name 段）→ 拆分 → 产物复制进 `miniprogram/pkg-cad/`、`miniprogram/pkg-step/`。
-3. **§6 全套验证（全部必过，缺一不可）**：
-   - `node mvp\tools\size-guard.mjs`（pkg-cad ≤2MB、wasm.br ≤1.9MB——预分配可能顶爆体积预算，若超需重调拆分）；
-   - `node mvp\tools\p05-node-test.mjs`（两阶段实例化 + golden 误差须为 0）；
-   - `node mvp\tools\automator-full.cjs --suite split`；
-   - 双端真机 + iOS 1.36M 实测（成功/清晰报错，不崩微信）。
-4. **回滚**：旧 wasm 产物在 git 历史中，直接还原两分包文件即可，无迁移成本。
-5. **风险**：`ClearModel` 时机不当会使形状引用失效（OneShape 返回独立 TopoDS 后应安全，须先过 node 级 golden 再上真机）；体积预算顶满需重新评估拆分。
+## Phase 2 — 候选方案 2：内核分配次数削减（核心工作）
 
-## Phase 4 — 产品策略（小改动）
+前置条件已满足（分支 §7.3/§8.20：全新 Worker 仅 `importStep` 稳定失败）。
 
-- welcome 选文件 / viewer 加载前：iOS 且 `sizeBucket(p.size)` 落在 `1-5M` 及以上 → 可取消的提示「文件较大，部分设备可能内存不足」（参考现有 `showSolidNotice` 的可关闭提示模式）。
+1. **分配计数插桩构建**（隔离构建，在 WSL `~/dev/minicad-viewer` 工作树；**不改 `mvp/`、不动已交付 wasm**，R1/R4）：
+   - malloc 包装计数器 + 按组件分桶（STEP reader / NCollection / 字符串 / 拓扑构造 / Embind），导出 `__alloc_count()`；
+   - 现有 `mvp/occt-trim/scripts/p05-instrument.sh` 仅覆盖率插桩，不含分配计数，需新增脚本（放产品侧 `tools/` 或 WSL 构建目录）。
+2. **Node 热点画像**：用 `tools/ios-memory-audit.cjs` 跑 06L 全量 import + 边采样，输出各桶次数/字节的排序表，锁定前 3 个热点。
+3. **按热点改造**（每项独立提交，逐项验证）：
+   - reader/容器层：pooling/arena/批量容器，目标 ≤0.7 次分配/实体；
+   - 边采样批量 API：内核新增一次调用返回打包坐标（替代逐点 `curvePointAtParam` 的 VectorDouble 分配）；JS 侧已是单 Float32Array 填充，只换数据来源；
+   - 任何影响拓扑/数值的选项必须过 Golden。
+4. **验收指标**：插桩构建下 import+边采样总分配 **≤5 万次**（保守留量，预算随微信占用浮动）；06L 与 1.36MB 样本在插桩构建下 Node 全流程通过。
+5. **产品构建回归**（§6 全套，缺一不可）：
+   - `node mvp\tools\size-guard.mjs`（插桩代码不得进产品产物）；
+   - Golden：体积/面积/长度/边数/三角形数误差 0，测量精确值 <1e-9；
+   - `node mvp\tools\p05-node-test.mjs` + `node mvp\tools\automator-full.cjs --suite split`；
+   - 双端真机：06L 与 1.36MB 反复加载（判定见 Phase 3 矩阵）。
 
-## 验收标准
+## Phase 3 — 真机矩阵与预算基准（分支计划 §6.4 落地）
 
-- Phase 1：产出两文件的阶段-内存轨迹与峰值死点结论（写入 `tools/` 下结果笔记或 PR 描述）。
-- Phase 2：iOS 1.36M 不再崩微信；Android/DevTools 行为零回归；`load.ok/load.fail` 带 `peakMemMB`。
-- Phase 3（若触发）：golden 0 误差 + size-guard 通过 + iOS 1.36M 成功解析。
-- 全程遵守：不改 `mvp/`（R1/R4）、无新增依赖（R3）、真机验证不可省略（§6）。
+1. iPhone 13 mini：06L 冷启动 ×5、打开/交互/返回/重开 ×10 轮、加载中退出 ×5；Android 真机同矩阵；两端小型样本（STEP/BREP/STL/DXF/glTF/GLB）全功能回归。
+2. 每次成功后覆盖：四种显示模式、选边/选面/清除高亮、两点测距、前后台切换。
+3. **G2 预算基准横测**（低成本并行）：同一 G2 探针在其它 iOS/微信版本上跑，判断 5–10 万预算是否版本回归所致（DevTools 可跑满 20 万）。
+4. 产品策略（最小化）：大文件失败页文案沿用「内存不足，模型过大…」并建议导出 STL/简化模型；不承诺文件大小阈值（文件大小不是可靠复杂度指标）。
 
-## 开放问题 / 风险
+## 明确不做（证据驱动否决）
 
-- **轨迹可回收性**：微信被杀时本地日志随之丢失——依赖 Phase 1 的 console 双写 + 实时日志；若两者都拿不到，只能降级用「是否整进程退出」这一粗信号定位。
-- **iOS 画质影响面**：参数分级按 sizeBucket 收敛（<500K 不变），把画质损失限制在大文件场景。
-- **1.36M 峰值估算（300~500MB）为理论值**，以 Phase 1 实测为准校准 Phase 3 的预分配值。
+- `INITIAL_MEMORY` 预分配 / 模块上限调整（G1 证伪 grow 病理）。
+- `ClearModel`/削峰类容量优化（死时堆仅 55MB，容量非杀手）。
+- iOS 网格精度/采样降级（违反「不降画质不砍功能」硬约束）。
+- 输入路径 transfer / 分块协议（对分配次数无收益，分支计划 §5.6 已排除）。
+- 云端解析/桌面预处理（架构替代，仅当 Phase 2 后真机仍失败才按分支 §6.3 升级讨论）。
+
+## 风险与开放问题
+
+1. **机制未 100% 钉死**：round3 显示完全无泄漏的 churn 在 32MiB 下仍被杀——「分配次数累积」是唯一能解释全部观测的工作模型，但原生侧确切累积物（碎片 vs 运行时记账）未定；若 Phase 2 把分配降到目标后真机仍死，升级路径是平台/运行时专项（携带 T1/G2 数据），不是回退应用层。
+2. **预算浮动**：验收目标取 ≤5 万（预算下沿以下）以留安全边际；不能贴着一次测得的死亡值运行。
+3. **插桩产物混入**：诊断构建与产品构建严格分离，size-guard + 产物哈希双检。
+4. **合并回归**：Phase 0 后 DWG/STEP 双链路必须全绿后才开 Phase 2；两侧 errors.js 分类语义（`classify()` vs dev 新增 CODES）需人工核对不互相遮蔽。
+5. 1.36MB 死点若**不是** importStep（Phase 1 例外情况）：按分支判别表走——死在 tessellate → 先做「重网格化先删旧网格」核对与插桩复验；死在 measure → 评估测量调用拆分；死在传输/渲染 → 走 B5/B6 判别，另立小方案。
+
+## 验证清单（汇总）
+
+- 本机：unit / lifecycle / product-experiments / wasm-leak / large-step-node-test（06L+1.36MB）/ ios-memory-audit / product-size / product-automator / p05-node-test / automator-full --suite split / size-guard。
+- 真机（每次结果回传 JSON 存档，模拟器不可替代）：Phase 1 死点确认 → Phase 2 双样本反复加载 → Phase 3 完整矩阵。
+- 证据链延续：结论追加进 `doc/ios-memory-audit-round3.md` 后续轮次记录。
