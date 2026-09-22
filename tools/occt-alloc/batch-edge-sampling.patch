@@ -1,0 +1,61 @@
+diff --git a/facade/generated/bindings.cpp b/facade/generated/bindings.cpp
+index b4554ae..888972b 100644
+--- a/facade/generated/bindings.cpp
++++ b/facade/generated/bindings.cpp
+@@ -98,6 +98,7 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
+         // curve
+         .function("curveType", &OcctKernel::curveType)
+         .function("curvePointAtParam", &OcctKernel::curvePointAtParam)
++        .function("curvePointsBatch", &OcctKernel::curvePointsBatch)
+         .function("curveParameters", &OcctKernel::curveParameters)
+         .function("curveIsClosed", &OcctKernel::curveIsClosed)
+         .function("curveLength", &OcctKernel::curveLength)
+diff --git a/facade/generated/kernel.cpp b/facade/generated/kernel.cpp
+index 21c46ae..ef35182 100644
+--- a/facade/generated/kernel.cpp
++++ b/facade/generated/kernel.cpp
+@@ -539,6 +539,32 @@ std::vector<double> OcctKernel::curvePointAtParam(uint32_t id, double param) {
+     }
+ }
+ 
++std::vector<double> OcctKernel::curvePointsBatch(uint32_t id, double first, double last, int segs) {
++    try {
++        const auto& shape = get(id);
++        std::vector<double> out;
++        out.reserve((size_t)(segs + 1) * 3);
++        if (shape.ShapeType() == TopAbs_WIRE) {
++            BRepAdaptor_CompCurve comp(TopoDS::Wire(shape));
++            for (int i = 0; i <= segs; i++) {
++                double t = first + (last - first) * (double)i / (double)segs;
++                gp_Pnt pt = comp.Value(t);
++                out.push_back(pt.X()); out.push_back(pt.Y()); out.push_back(pt.Z());
++            }
++        } else {
++            BRepAdaptor_Curve curve(TopoDS::Edge(shape));
++            for (int i = 0; i <= segs; i++) {
++                double t = first + (last - first) * (double)i / (double)segs;
++                gp_Pnt pt = curve.Value(t);
++                out.push_back(pt.X()); out.push_back(pt.Y()); out.push_back(pt.Z());
++            }
++        }
++        return out;
++    } catch (const Standard_Failure& e) {
++        throw std::runtime_error(std::string("curvePointsBatch: ") + e.what());
++    }
++}
++
+ std::vector<double> OcctKernel::curveParameters(uint32_t id) {
+     try {
+         const auto& shape = get(id);
+diff --git a/facade/include/occt_kernel.h b/facade/include/occt_kernel.h
+index 3de222f..d92d8b2 100644
+--- a/facade/include/occt_kernel.h
++++ b/facade/include/occt_kernel.h
+@@ -146,6 +146,7 @@ class OcctKernel {
+     // --- Curve ops ---
+     std::string curveType(uint32_t edgeId);
+     std::vector<double> curvePointAtParam(uint32_t edgeId, double param);
++    std::vector<double> curvePointsBatch(uint32_t edgeId, double first, double last, int segs);
+     std::vector<double> curveParameters(uint32_t edgeId);
+     bool curveIsClosed(uint32_t edgeId);
+     double curveLength(uint32_t edgeId);

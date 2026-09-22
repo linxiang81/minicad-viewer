@@ -329,37 +329,49 @@ async function runParse(task) {
       const e = edgesInfo[i];
       const segs = e.finalSegs;
       const start = ptCursor;
-      for (let s = 0; s <= segs; s++) {
-        const t = e.first + (e.last - e.first) * s / segs;
-        // 采样失败必须上抛（不静默补零，否则几何被悄悄破坏）
-        const p = kernel.curvePointAtParam(e.eid, t);
+      let v0 = null, v1 = null;
+      // 批量采样：一次 curvePointsBatch 返回打包坐标（1 VectorDouble + 1 BRepAdaptor_Curve），
+      // 替代逐点 curvePointAtParam（N VectorDouble + N BRepAdaptor_Curve）。
+      // 旧 wasm 产物无 curvePointsBatch → 降级逐点。
+      if (typeof kernel.curvePointsBatch === 'function') {
+        const pts = kernel.curvePointsBatch(e.eid, e.first, e.last, segs);
         trackObj(diag);
         try {
-          edgePos[ptCursor * 3] = p.get(0);
-          edgePos[ptCursor * 3 + 1] = p.get(1);
-          edgePos[ptCursor * 3 + 2] = p.get(2);
-        } finally { deleteObj(p, diag); }
-        ptCursor++;
+          for (let s = 0; s <= segs; s++) {
+            const k = s * 3;
+            edgePos[ptCursor * 3] = pts.get(k);
+            edgePos[ptCursor * 3 + 1] = pts.get(k + 1);
+            edgePos[ptCursor * 3 + 2] = pts.get(k + 2);
+            ptCursor++;
+          }
+          v0 = [pts.get(0), pts.get(1), pts.get(2)];
+          v1 = [pts.get(segs * 3), pts.get(segs * 3 + 1), pts.get(segs * 3 + 2)];
+        } finally { deleteObj(pts, diag); }
+      } else {
+        for (let s = 0; s <= segs; s++) {
+          const t = e.first + (e.last - e.first) * s / segs;
+          const p = kernel.curvePointAtParam(e.eid, t);
+          trackObj(diag);
+          try {
+            edgePos[ptCursor * 3] = p.get(0);
+            edgePos[ptCursor * 3 + 1] = p.get(1);
+            edgePos[ptCursor * 3 + 2] = p.get(2);
+          } finally { deleteObj(p, diag); }
+          ptCursor++;
+        }
+        const pStart = safe(() => kernel.curvePointAtParam(e.eid, e.first), null);
+        if (pStart) { trackObj(diag); try { v0 = [pStart.get(0), pStart.get(1), pStart.get(2)]; } finally { deleteObj(pStart, diag); } }
+        const pEnd = safe(() => kernel.curvePointAtParam(e.eid, e.last), null);
+        if (pEnd) { trackObj(diag); try { v1 = [pEnd.get(0), pEnd.get(1), pEnd.get(2)]; } finally { deleteObj(pEnd, diag); } }
       }
       // 闭合曲线：补回首点
       if (e.closed) {
-        const p0 = kernel.curvePointAtParam(e.eid, e.first);
-        trackObj(diag);
-        try {
-          edgePos[ptCursor * 3] = p0.get(0);
-          edgePos[ptCursor * 3 + 1] = p0.get(1);
-          edgePos[ptCursor * 3 + 2] = p0.get(2);
-        } finally { deleteObj(p0, diag); }
+        edgePos[ptCursor * 3] = edgePos[start * 3];
+        edgePos[ptCursor * 3 + 1] = edgePos[start * 3 + 1];
+        edgePos[ptCursor * 3 + 2] = edgePos[start * 3 + 2];
         ptCursor++;
       }
       const count = ptCursor - start;
-
-      // 端点
-      let v0 = null, v1 = null;
-      const pStart = safe(() => kernel.curvePointAtParam(e.eid, e.first), null);
-      if (pStart) { trackObj(diag); try { v0 = [pStart.get(0), pStart.get(1), pStart.get(2)]; } finally { deleteObj(pStart, diag); } }
-      const pEnd = safe(() => kernel.curvePointAtParam(e.eid, e.last), null);
-      if (pEnd) { trackObj(diag); try { v1 = [pEnd.get(0), pEnd.get(1), pEnd.get(2)]; } finally { deleteObj(pEnd, diag); } }
 
       edgeMeta.push({ index: i, id: e.eid, type: e.type, length: e.len, closed: e.closed, vertices: [v0, v1], range: [start, count] });
       edgeGrp[i * 3] = start; edgeGrp[i * 3 + 1] = count; edgeGrp[i * 3 + 2] = e.eid;

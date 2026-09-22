@@ -254,16 +254,24 @@ let shapeId = 0;
   const scale = desired > EDGE_POINT_BUDGET ? EDGE_POINT_BUDGET / desired : 1;
   let points = 0;
   for (const e of infos) { e.finalSegs = Math.max(2, Math.floor(e.segs * scale)); points += e.finalSegs + 1 + (e.closed ? 1 : 0); }
+  // 批量采样：每条边一次 curvePointsBatch 调用（1 vector + 1 BRepAdaptor_Curve），
+  // 替代逐点 curvePointAtParam（N vectors + N BRepAdaptor_Curve）
+  const useBatch = typeof kernel.curvePointsBatch === 'function';
   for (const e of infos) {
-    for (let s = 0; s <= e.finalSegs; s++) {
-      const tt = e.first + (e.last - e.first) * s / e.finalSegs;
-      const p = kernel.curvePointAtParam(e.eid, tt);
-      try { p.get(0); } finally { release(p); }
+    if (useBatch) {
+      const pts = kernel.curvePointsBatch(e.eid, e.first, e.last, e.finalSegs);
+      void pts;
+    } else {
+      for (let s = 0; s <= e.finalSegs; s++) {
+        const tt = e.first + (e.last - e.first) * s / e.finalSegs;
+        const p = kernel.curvePointAtParam(e.eid, tt);
+        try { p.get(0); } finally { release(p); }
+      }
     }
     if (e.closed) { const p = kernel.curvePointAtParam(e.eid, e.first); try { p.get(0); } finally { release(p); } }
   }
   release(ev);
-  console.log(`\n[D-edges] ${Date.now() - t}ms edges=${n} 采样点=${points} scale=${scale.toFixed(3)}`);
+  console.log(`\n[D-edges] ${Date.now() - t}ms edges=${n} 采样点=${points} scale=${scale.toFixed(3)} batch=${useBatch}`);
   snap = snapshot('D-edges');
   report.stages.push({ stage: 'D-edges', total: snap.total, std: snap.std, samples: snap.samples, edgeCount: n, points, ...printStage(snap) });
 }

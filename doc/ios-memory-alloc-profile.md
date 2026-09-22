@@ -102,11 +102,23 @@ GL13035 仅 15 万。大文件时 text 传参的 std::string 构造是主因。
 
 ## 验收状态
 
-| 指标 | 当前值 | 目标 | 差距 |
-|---|---:|---:|---:|
-| 06L import+边采样 | 11,062,963 | ≤ 50,000 | 221× |
-| GL13035 import+边采样 | 3,064,576 | ≤ 50,000 | 61× |
+| 指标 | 改造前 | 边采样批量 API 后 | 目标 | 差距 |
+|---|---:|---:|---:|---:|
+| 06L import+边采样 | 11,062,963 | 10,953,304 | ≤ 50,000 | 219× |
+| GL13035 import+边采样 | 3,064,576 | 2,825,458 | ≤ 50,000 | 57× |
+
+边采样批量 API（`curvePointsBatch`）已落地：
+- 06L 边采样 153,816 → 44,157（3.5×）；GL13035 279,302 → 40,184（7×）。
+- 每条边一次 VectorDouble + 一次 BRepAdaptor_Curve，替代逐点 N 次。
+- 产物：`tools/occt-alloc/batch-edge-sampling.patch`（facade 三文件 diff）+ parse-worker.js 批量路径（fallback 兼容旧 wasm）。
+- 本机验证：unit 118/118、lifecycle 58/58、EXP 28/28、automator 10/10、size guard 全绿（fallback 路径）。
 
 主要杀手是 NCollection arena（需 OCCT 内部改造）+ pcurve 拷贝链（需 StepToTopoDS 改造）。
-边采样批量 API 可独立落地，对 GL13035 减 ~28 万次（-9%），对 06L 减 ~15 万次（-1.4%）。
 NCollection arena 若落地，预期把 600 万→数千（>1000×），仅此一项即达标。
+
+## 下一步（需产品 wasm 重建）
+
+1. 应用 `batch-edge-sampling.patch` 到 WSL 构建树 → 全量产品构建（relink → wasm-opt → wasm-split → brotli → 复制进 miniprogram/pkg-cad + pkg-step）。
+2. §6 全套验证：size-guard + Golden（体积/面积/长度/边数/三角形数误差 0）+ p05-node-test + automator-full --suite split + 双端真机。
+3. 插桩构建复跑 alloc-profile，确认边采样分配 ≤ 5 万。
+4. NCollection arena 改造（Phase 2 #1 杠杆）：StepToTopoDS / BRep builder 改用 `NCollection_IncAllocator`，预期 import 分配 600 万→数千。
