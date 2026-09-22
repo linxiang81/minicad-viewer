@@ -10,7 +10,8 @@ mvp/occt-trim/*.wasm.br
 mvp/tools/node_modules/
 
 # Kilo 会话/工具状态
-.kilo/
+.kilo/worktrees
+.kilo/kilo.jsonc
 
 # 编辑器个人设置
 .vscode/
