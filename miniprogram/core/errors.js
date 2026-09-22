@@ -1,54 +1,7 @@
 // errors.js — 把 OCCT/Emscripten/平台异常翻译为中文用户可读信息。
 // 不直接暴露英文内部异常给用户（AGENTS.md §4）。
+// 关键：内存越界（wasm trap）与分配失败（OOM）必须区分，不能把 /memory/ 一律当成 OOM。
 
-const PHRASES = [
-  { re: /Invalid shape ID/i, zh: '几何对象已失效（可能已被释放）' },
-  { re: /tessellate[: ]*meshing failed/i, zh: '曲面网格化失败：模型可能包含非流形几何' },
-  { re: /step.*read|reader|StepData|StepFile/i, zh: 'STEP 文件解析失败：文件损坏或非标准 STEP' },
-  { re: /BRep|fromBREP/i, zh: 'BREP 文件解析失败：文件损坏或非标准 BREP' },
-  { re: /out of memory|memory|OOM|allocation/i, zh: '内存不足，模型过大或设备内存受限' },
-  { re: /missing import (function|global)/i, zh: 'WASM 组件缺失（分包未就绪），请重试或重装小程序' },
-  { re: /TextDecoder is not defined/i, zh: '运行环境缺少 TextDecoder（构建配置错误）' },
-  { re: /instantiat|compile|LinkError|TypeError/i, zh: '3D 内核初始化失败' },
-  { re: /aborted|runtime_error|std::exception/i, zh: '内核运行时异常' },
-];
-
-function decodeRaw(e) {
-  if (e == null) return '';
-  if (typeof e === 'string') return e;
-  if (e.message) return (e.name ? e.name + ': ' : '') + e.message;
-  try { return JSON.stringify(e); } catch (_) { return String(e); }
-}
-
-// 把内部异常归约为 {zh, raw} 供 UI 展示 zh、日志记 raw
-function translate(e) {
-  const raw = decodeRaw(e);
-  // 解析器错误码精确匹配
-  for (const code in CODES) {
-    if (raw.indexOf(code) >= 0) return { zh: CODES[code], raw };
-  }
-  for (const p of PHRASES) {
-    if (p.re.test(raw)) return { zh: p.zh, raw };
-  }
-  if (/STEP|step/i.test(raw) && /fail|error/i.test(raw)) return { zh: 'STEP 文件解析失败', raw };
-  if (/timeout|超时|既不回调/i.test(raw)) return { zh: '文件读取超时，请重试', raw };
-  return { zh: '处理模型时出错，请重试或更换文件', raw };
-}
-
-// 文件类型不支持的友好引导（F1.6）
-function unsupportedFormat(name) {
-  const lower = (name || '').toLowerCase();
-  const m = lower.match(/\.(dwg|dxf|iges|igs|obj|f3d|sldprt|ipt|x_t|x_b|step|stp|stl|brep|gltf|glb)$/);
-  const ext = m ? m[1] : '';
-  if (ext === 'dwg') return 'DWG 打开失败：可尝试在 CAD 中另存为 DXF/STEP 后重试。';
-  if (ext === 'iges' || ext === 'igs') return 'IGES 暂不支持，建议导出为 STEP。';
-  if (ext === 'obj') return 'OBJ 暂不支持，建议导出为 STL/glTF/STEP。';
-  if (ext === 'dxf') return 'DXF 解析失败：暂不支持二进制 DXF，请另存为 ASCII DXF（R12 及以上）。';
-  if (ext === 'gltf' || ext === 'glb') return 'glTF 解析失败：仅支持自包含文件（.glb 或内嵌数据的 .gltf），不支持引用外部 .bin/贴图。';
-  return '该格式暂不支持，建议导出为 STEP/STL/BREP/DXF/glTF 后查看。';
-}
-
-// 解析器内部错误码 → 中文
 const CODES = {
   STEP_READ_EMPTY: '文件内容为空或读取失败，请重新发送/选择文件后重试',
   DXF_BINARY_UNSUPPORTED: '暂不支持二进制 DXF，请另存为 ASCII DXF 后重试',
@@ -70,4 +23,69 @@ const CODES = {
   DWG_SOLID_MODEL: '该图纸为3D实体模型，当前支持不完整，建议预先导出STEP/STL格式',
 };
 
-module.exports = { translate, decodeRaw, unsupportedFormat };
+// ── 分类规则（顺序敏感）──
+// wasm 内存越界/trap 必须排在 OOM 之前：其文本含 "memory"，否则会被误报为内存不足。
+const RULES = [
+  { category: 'cancelled', re: /cancel|abort by user|用户取消|已取消/i, zh: null },
+  {
+    category: 'wasm_bounds',
+    re: /memory access out of bounds|out[-\s]of[-\s]bounds|RuntimeError:\s*memory|unreachable executed|table index is out of bounds/i,
+    zh: '内核内存访问越界，模型或几何数据异常',
+  },
+  {
+    category: 'oom',
+    re: /out of memory|\bOOM\b|Cannot enlarge memory|abort\(OOM\)|failed to allocate|allocation failed|std::bad_alloc|Array buffer allocation failed|Invalid array length/i,
+    zh: '内存不足，模型过大或设备内存受限',
+  },
+  { category: 'timeout', re: /timeout|超时|既不回调/i, zh: '处理超时，请重试或更换更小的模型' },
+  { category: 'missing_import', re: /missing import (function|global)/i, zh: 'WASM 组件缺失（分包未就绪），请重试或重装小程序' },
+  { category: 'textdecoder', re: /TextDecoder is not defined/i, zh: '运行环境缺少 TextDecoder（构建配置错误）' },
+  { category: 'parse', re: /step.*read|reader|StepData|StepFile/i, zh: 'STEP 文件解析失败：文件损坏或非标准 STEP' },
+  { category: 'parse', re: /BRep|fromBREP/i, zh: 'BREP 文件解析失败：文件损坏或非标准 BREP' },
+  { category: 'tessellate', re: /tessellate[: ]*meshing failed/i, zh: '曲面网格化失败：模型可能包含非流形几何' },
+  { category: 'stale_shape', re: /Invalid shape ID/i, zh: '几何对象已失效（可能已被释放）' },
+  { category: 'init', re: /instantiat|compile|LinkError|TypeError/i, zh: '3D 内核初始化失败' },
+  { category: 'runtime', re: /aborted|runtime_error|std::exception/i, zh: '内核运行时异常' },
+];
+
+function decodeRaw(e) {
+  if (e == null) return '';
+  if (typeof e === 'string') return e;
+  if (e.message) return (e.name ? e.name + ': ' : '') + e.message;
+  try { return JSON.stringify(e); } catch (_) { return String(e); }
+}
+
+// 归约为 { category, zh, raw }：zh 供 UI，raw 供日志/诊断。
+// category 供调用方决定是提示还是静默（如用户取消）。
+function classify(e) {
+  const raw = decodeRaw(e);
+  for (const code in CODES) {
+    if (raw.indexOf(code) >= 0) return { category: 'parse', zh: CODES[code], raw };
+  }
+  for (const r of RULES) {
+    if (r.re.test(raw)) return { category: r.category, zh: r.zh, raw };
+  }
+  if (/STEP|step/i.test(raw) && /fail|error/i.test(raw)) return { category: 'parse', zh: 'STEP 文件解析失败', raw };
+  return { category: 'unknown', zh: '处理模型时出错，请重试或更换文件', raw };
+}
+
+// 兼容既有调用点：仅需中文提示时使用
+function translate(e) {
+  const c = classify(e);
+  return { zh: c.zh || '处理模型时出错，请重试或更换文件', raw: c.raw };
+}
+
+// 文件类型不支持的友好引导（F1.6）
+function unsupportedFormat(name) {
+  const lower = (name || '').toLowerCase();
+  const m = lower.match(/\.(dwg|dxf|iges|igs|obj|f3d|sldprt|ipt|x_t|x_b|step|stp|stl|brep|gltf|glb)$/);
+  const ext = m ? m[1] : '';
+  if (ext === 'dwg') return 'DWG 打开失败：可尝试在 CAD 中另存为 DXF/STEP 后重试。';
+  if (ext === 'iges' || ext === 'igs') return 'IGES 暂不支持，建议导出为 STEP。';
+  if (ext === 'obj') return 'OBJ 暂不支持，建议导出为 STL/glTF/STEP。';
+  if (ext === 'dxf') return 'DXF 解析失败：暂不支持二进制 DXF，请另存为 ASCII DXF（R12 及以上）。';
+  if (ext === 'gltf' || ext === 'glb') return 'glTF 解析失败：仅支持自包含文件（.glb 或内嵌数据的 .gltf），不支持引用外部 .bin/贴图。';
+  return '该格式暂不支持，建议导出为 STEP/STL/BREP/DXF/glTF 后查看。';
+}
+
+module.exports = { translate, classify, decodeRaw, unsupportedFormat };

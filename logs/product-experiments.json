@@ -1,0 +1,592 @@
+{
+  "at": "2026-09-16T12:31:43.684Z",
+  "summary": {
+    "pass": 28,
+    "fail": 0
+  },
+  "results": {
+    "B0": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:30:49.111Z",
+      "experiment": "B0",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B0",
+          "seq": 1,
+          "at": 1789561849111,
+          "viewerExisted": true,
+          "ok": true,
+          "note": "环境基线：不创建 Worker、不创建 WebGL",
+          "totalMs": 0
+        }
+      ]
+    },
+    "B1": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:30:51.189Z",
+      "experiment": "B1",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B1",
+          "seq": 1,
+          "at": 1789561849113,
+          "viewerExisted": true,
+          "fileBytes": 0,
+          "readMs": 0,
+          "initMs": 2074,
+          "wire": "buffer",
+          "ok": true,
+          "parseMs": 0,
+          "closeMs": 1,
+          "wasmBytes": null,
+          "totalMs": 2075
+        }
+      ]
+    },
+    "B2": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:31:06.913Z",
+      "experiment": "B2",
+      "total": 3,
+      "pass": 3,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B2",
+          "seq": 1,
+          "at": 1789561860127,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 8,
+          "initMs": 1970,
+          "wire": "buffer",
+          "stage": "import",
+          "stats": {
+            "sampleHash": "fnv1a-2993e8d8-fbe80618"
+          },
+          "ok": true,
+          "parseMs": 218,
+          "closeMs": 1,
+          "wasmBytes": 33554432,
+          "totalMs": 2197
+        },
+        {
+          "experiment": "B2",
+          "seq": 2,
+          "at": 1789561862324,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 8,
+          "initMs": 2161,
+          "wire": "buffer",
+          "stage": "import",
+          "stats": {
+            "sampleHash": "fnv1a-2993e8d8-fbe80618"
+          },
+          "ok": true,
+          "parseMs": 196,
+          "closeMs": 1,
+          "wasmBytes": 33554432,
+          "totalMs": 2366
+        },
+        {
+          "experiment": "B2",
+          "seq": 3,
+          "at": 1789561864690,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 9,
+          "initMs": 2014,
+          "wire": "buffer",
+          "stage": "import",
+          "stats": {
+            "sampleHash": "fnv1a-2993e8d8-fbe80618"
+          },
+          "ok": true,
+          "parseMs": 200,
+          "closeMs": 0,
+          "wasmBytes": 33554432,
+          "totalMs": 2223
+        }
+      ]
+    },
+    "B3": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:30:55.647Z",
+      "experiment": "B3",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B3",
+          "seq": 1,
+          "at": 1789561853382,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 8,
+          "initMs": 2027,
+          "wire": "buffer",
+          "stage": "faces",
+          "stats": {
+            "edgeCount": 12,
+            "faceCount": 6,
+            "sampleHash": "fnv1a-2993e8d8-fbe80618"
+          },
+          "ok": true,
+          "parseMs": 228,
+          "closeMs": 1,
+          "wasmBytes": 33554432,
+          "totalMs": 2265
+        }
+      ]
+    },
+    "B4": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:30:57.797Z",
+      "experiment": "B4",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B4",
+          "seq": 1,
+          "at": 1789561855649,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 8,
+          "initMs": 1886,
+          "wire": "buffer",
+          "measures": {
+            "shapeType": "solid",
+            "volume": 6000,
+            "area": 2200,
+            "length": 480,
+            "edgeCount": 12,
+            "triangleCount": 12,
+            "positionCount": 24,
+            "surfaceArea": 2200
+          },
+          "mesh": {
+            "positionBytes": 288,
+            "normalBytes": 288,
+            "indexBytes": 144
+          },
+          "ok": true,
+          "parseMs": 254,
+          "closeMs": 0,
+          "wasmBytes": 33554432,
+          "totalMs": 2148
+        }
+      ]
+    },
+    "B5": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:31:00.124Z",
+      "experiment": "B5",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B5",
+          "seq": 1,
+          "at": 1789561857801,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 6,
+          "initMs": 2063,
+          "wire": "buffer",
+          "ok": true,
+          "tri": 12,
+          "resultBytes": 1368,
+          "parseMs": 254,
+          "closeMs": 0,
+          "wasmBytes": 33554432,
+          "totalMs": 2323
+        }
+      ]
+    },
+    "B6": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:31:09.128Z",
+      "experiment": "B6",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B6",
+          "seq": 1,
+          "at": 1789561866917,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 8,
+          "initMs": 1943,
+          "wire": "buffer",
+          "parseMs": 257,
+          "ok": true,
+          "closeMs": 1,
+          "rendered": true,
+          "wasmBytes": 33554432,
+          "totalMs": 2211
+        }
+      ]
+    },
+    "B7": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:31:09.131Z",
+      "experiment": "B7",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "B7",
+          "seq": 1,
+          "at": 1789561869131,
+          "viewerExisted": true,
+          "ok": true,
+          "rendered": true,
+          "tri": 12,
+          "totalMs": 0
+        }
+      ]
+    },
+    "G1": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:31:11.035Z",
+      "experiment": "G1",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "G1",
+          "seq": 1,
+          "at": 1789561869133,
+          "viewerExisted": true,
+          "fileBytes": 0,
+          "readMs": 0,
+          "initMs": 1871,
+          "wire": "buffer",
+          "grow": {
+            "mb": 288
+          },
+          "parseMs": 30,
+          "ok": true,
+          "closeMs": 1,
+          "wasmBytes": 301989888,
+          "totalMs": 1902
+        }
+      ]
+    },
+    "G2": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:31:19.496Z",
+      "experiment": "G2",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "G2",
+          "seq": 1,
+          "at": 1789561871038,
+          "viewerExisted": true,
+          "fileBytes": 0,
+          "readMs": 0,
+          "initMs": 1930,
+          "wire": "buffer",
+          "churn": {
+            "mode": "release",
+            "iterations": 200000,
+            "sampleHash": "fnv1a-2993e8d8-fbe80618",
+            "checkpoints": [
+              {
+                "iterations": 0,
+                "ms": 199,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 8192,
+                "ms": 479,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 16384,
+                "ms": 741,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 24576,
+                "ms": 1001,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 32768,
+                "ms": 1258,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 40960,
+                "ms": 1516,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 49152,
+                "ms": 1779,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 57344,
+                "ms": 2036,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 65536,
+                "ms": 2293,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 73728,
+                "ms": 2553,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 81920,
+                "ms": 2811,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 90112,
+                "ms": 3070,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 98304,
+                "ms": 3331,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 106496,
+                "ms": 3583,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 114688,
+                "ms": 3841,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 122880,
+                "ms": 4094,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 131072,
+                "ms": 4348,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 139264,
+                "ms": 4605,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 147456,
+                "ms": 4857,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 155648,
+                "ms": 5115,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 163840,
+                "ms": 5369,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 172032,
+                "ms": 5629,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 180224,
+                "ms": 5886,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 188416,
+                "ms": 6139,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 196608,
+                "ms": 6396,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              },
+              {
+                "iterations": 200000,
+                "ms": 6521,
+                "wasmBytes": 33554432,
+                "shapeCount": 1
+              }
+            ],
+            "nativeProcessBytes": null,
+            "allocatorLiveBytes": null,
+            "allocatorFreeBytes": null,
+            "allocatorLargestFreeBlock": null,
+            "before": {
+              "iterations": 0,
+              "ms": 199,
+              "wasmBytes": 33554432,
+              "shapeCount": 1
+            },
+            "beforeReleaseAll": {
+              "iterations": 200000,
+              "ms": 6521,
+              "wasmBytes": 33554432,
+              "shapeCount": 1
+            },
+            "afterReleaseAll": {
+              "iterations": 200000,
+              "ms": 6521,
+              "wasmBytes": 33554432,
+              "shapeCount": 0
+            },
+            "ms": 6521
+          },
+          "probeSample": "box.step",
+          "parseMs": 6528,
+          "ok": true,
+          "closeMs": 0,
+          "wasmBytes": 33554432,
+          "totalMs": 8458
+        }
+      ]
+    },
+    "G3Q": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:31:26.664Z",
+      "experiment": "G3Q",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "G3Q",
+          "seq": 1,
+          "at": 1789561879499,
+          "viewerExisted": true,
+          "fileBytes": 0,
+          "readMs": 0,
+          "initMs": 1964,
+          "wire": "buffer",
+          "spin": {
+            "seconds": 5,
+            "iterations": 2639,
+            "ms": 5001
+          },
+          "parseMs": 5199,
+          "ok": true,
+          "closeMs": 1,
+          "wasmBytes": null,
+          "totalMs": 7165
+        }
+      ]
+    },
+    "T1": {
+      "build": "diag-20260916-churn-release-v1",
+      "at": "2026-09-16T12:31:30.885Z",
+      "experiment": "T1",
+      "total": 1,
+      "pass": 1,
+      "failed": [],
+      "runs": [
+        {
+          "experiment": "T1",
+          "seq": 1,
+          "at": 1789561886667,
+          "viewerExisted": true,
+          "fileBytes": 15416,
+          "readMs": 6,
+          "initMs": 1984,
+          "wire": "buffer",
+          "sweep": [
+            {
+              "kb": 15,
+              "full": true,
+              "initMs": 2024,
+              "ok": true,
+              "stage": "import",
+              "stats": {
+                "sampleHash": "fnv1a-2993e8d8-fbe80618"
+              },
+              "wasmBytes": 33554432,
+              "placeholderCalls": 0
+            }
+          ],
+          "ok": true,
+          "parseMs": 2228,
+          "closeMs": 0,
+          "wasmBytes": 33554432,
+          "totalMs": 4218
+        }
+      ]
+    }
+  },
+  "logs": [
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer",
+    "[console] [bridge] worker ready, wire=buffer"
+  ]
+}

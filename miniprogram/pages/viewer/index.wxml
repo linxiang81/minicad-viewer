@@ -28,6 +28,7 @@
     <view class="mact">
       <view class="tbtn" bindtap="copyError">复制详情</view>
       <view class="tbtn" bindtap="reportLog">上报日志</view>
+      <view wx:if="{{modelKind === 'occt'}}" class="tbtn" bindtap="runDiagExperiments">运行解析诊断</view>
       <navigator class="tbtn" open-type="navigateBack" delta="1">返回</navigator>
     </view>
   </view>

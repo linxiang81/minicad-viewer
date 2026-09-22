@@ -2,9 +2,10 @@
 const { createViewer } = require('../../render/viewer-render');
 const { createBridge } = require('../../core/worker-bridge');
 const { createDwgBridge } = require('../../core/dwg-bridge');
-const { loadModel } = require('../../core/model');
-const { translate, unsupportedFormat } = require('../../core/errors');
-const { detectFormat, saveToUserData } = require('../../core/file-intake');
+const { loadModel, normalizeResult } = require('../../core/model');
+const { classify, unsupportedFormat } = require('../../core/errors');
+const { detectFormat, saveToUserData, readFileText } = require('../../core/file-intake');
+const { createDiag, markRunStart, markRunEnd, readUnfinishedRun, persistTrail, readTrail } = require('../../core/diag');
 const history = require('../../core/history');
 const guide = require('../../core/guide');
 const log = require('../../core/log');
@@ -12,6 +13,8 @@ const feedback = require('../../core/feedback');
 
 // 聊天素材（supportedMaterials）的 MimeType → 内部格式
 const MIME_FMT = { 'application/step': 'step', 'application/dxf': 'dxf' };
+// 诊断构建标记：回传证据里据此判断当前跑的代码版本（护栏覆盖范围等）
+const DIAG_BUILD = 'diag-20260916-churn-release-v1';
 function fmtFromForward(fm) {
   return detectFormat(fm.name || '') || MIME_FMT[String(fm.type || '').toLowerCase()] || '';
 }
@@ -65,7 +68,7 @@ Page({
   data: {
     fileName: '', fileFormat: '', fileSizeText: '', sourceText: '',
     loading: true, progressText: '准备中…', percent: 0,
-    ready: false, error: '', errorDetail: '',
+    ready: false, error: '', errorDetail: '', rawError: '', errorCategory: '',
     triangleCount: 0, edgeCount: 0, positionCount: 0, faceCount: 0,
     mode: 'shaded',
     showModes: false, showViews: false, showMeasureMenu: false,
@@ -93,6 +96,12 @@ Page({
     this.touchStart = null;
     this.measurePts = [];
     this.raw = { edge: null, face: null, distance: null, line: null };
+    // 加载代次 + 销毁标记：卸载/重载后旧异步任务必须失效，不能再 setData 或建资源
+    this.loadGen = 0;
+    this.destroyed = false;
+    this.diag = null;
+    this.lastWorkerDiag = null;
+    this.unfinished = readUnfinishedRun(); // 上次任务是否异常中断（仅说明中断，不等于系统 OOM）
     // 聊天素材打开（scene=1173）：文件信息在启动参数 forwardMaterials 中
     const fm = this.app && this.app.consumeForwardMaterial ? this.app.consumeForwardMaterial() : null;
     this.forward = null;
@@ -116,6 +125,9 @@ Page({
     const SOURCE_ZH = { chat: '聊天文件', local: '本地选择', history: '历史记录', sample: '示例模型' };
     const fmt = this.params.format;
     const modelKind = (fmt === 'dxf' || fmt === 'dwg') ? 'dxf' : ((fmt === 'stl' || fmt === 'gltf' || fmt === 'glb') ? 'mesh' : 'occt');
+    // 诊断模式（plan-IOS D1）：不加载模型，直接对该文件跑 B0/B1/G1/T1 实验。
+    // 进程在加载中被杀时错误页不可达，此入口由首页历史长按进入。
+    this.diagMode = options.diag === '1';
     this.sysTheme = getSystemTheme();
     this.setData({
       fileName: this.params.name,
@@ -169,7 +181,22 @@ Page({
     this.setData({ navTop, navRight, panelTop: navTop + 58, statusBarHeight });
   },
 
-  onReady() { this.initCanvas(); },
+  onReady() {
+    if (this.diagMode) {
+      // 诊断模式：跳过 Canvas/渲染，直接跑实验（结果复制到剪贴板，轨迹随报告持久化）。
+      // 写入未完成标记：若实验中途（如 G1/T1）进程被杀，重启后首页横幅仍可一键取证。
+      this.setProgress('诊断运行中…', 10);
+      markRunStart({ gen: 0, name: this.params.name + '·诊断', format: this.params.format, size: this.params.size, build: DIAG_BUILD });
+      this.runDiagExperiments().then(() => {
+        markRunEnd();
+        this.setData({ loading: false, ready: false, error: '诊断完成：结果已复制到剪贴板（可直接粘贴发回；若已复制过，请勿点「复制详情」覆盖）' });
+      }).catch((e) => {
+        this.setData({ loading: false, ready: false, error: '诊断失败：' + ((e && e.message) || e) });
+      });
+      return;
+    }
+    this.initCanvas();
+  },
   onUnload() {
     try { if (this._onThemeChange) wx.offThemeChange(this._onThemeChange); } catch (e) {}
     this.cleanup();
@@ -194,15 +221,8 @@ Page({
         }
         this.rect = { left: r.left, top: r.top, width: r.width, height: r.height };
         this.canvas = r.node;
-        try {
-          this.viewer = createViewer(r.node, { width: r.width, height: r.height });
-        } catch (e2) {
-          log.event('render.fail', { msg: (e2 && e2.message) || String(e2) });
-          this.fail('渲染初始化失败：' + ((e2 && e2.message) || e2));
-          return;
-        }
-        this.viewer.setTheme(this.sysTheme || getSystemTheme());
-        this.setData({ canvasW: r.width, canvasH: r.height });
+        // 只取 Canvas 节点，不在此创建 WebGL renderer（plan-IOS C1）：
+        // STEP/BREP 解析期间只显示加载 UI，避免解析与渲染资源重叠。
         this.startLoad();
       });
     } catch (e) {
@@ -210,6 +230,23 @@ Page({
       log.event('render.fail', { msg: this._initErr });
       this.fail('渲染初始化失败：' + this._initErr);
     }
+  },
+
+  // 创建 WebGL renderer（首次调用时创建，之后复用；plan-IOS C1 延迟到解析完成后）
+  ensureViewer() {
+    if (this.viewer) return this.viewer;
+    if (!this.canvas || !this.rect) return null;
+    try { persistTrail({ kind: 'stage', stage: 'render-begin' }); } catch (e) {}
+    try {
+      this.viewer = createViewer(this.canvas, { width: this.rect.width, height: this.rect.height });
+    } catch (e2) {
+      this._renderErr = (e2 && e2.message) || String(e2);
+      log.event('render.fail', { msg: this._renderErr });
+      return null;
+    }
+    this.viewer.setTheme(this.sysTheme || getSystemTheme());
+    this.setData({ canvasW: this.rect.width, canvasH: this.rect.height });
+    return this.viewer;
   },
 
   // 聊天转发文件 → USER_DATA_PATH（URL 先下载）
@@ -250,6 +287,9 @@ Page({
 
   async startLoad() {
     const p = this.params;
+    const gen = ++this.loadGen;
+    // 每次异步恢复后检查代次：卸载/重载后旧任务必须彻底失效
+    const alive = () => !this.destroyed && gen === this.loadGen;
     const KNOWN = ['step', 'brep', 'stl', 'dxf', 'dwg', 'gltf', 'glb'];
     if (!p.format || KNOWN.indexOf(p.format) < 0) {
       const zh = unsupportedFormat(p.name);
@@ -262,22 +302,27 @@ Page({
     }
     const tLoad = Date.now();
     let initMs = 0;
+    this.diag = createDiag({ scope: 'main' });
+    markRunStart({ gen, name: p.name, format: p.format, size: p.size, build: DIAG_BUILD });
+    const stg = this.diag.beginStage('load');
     try {
       // 聊天转发进来的文件：先落盘到 USER_DATA_PATH（持久化 + 离线 + 统一 .json 后缀）
       if (this.forward && !p.savedPath) {
         this.setProgress('保存聊天文件…', 3);
         p.savedPath = await this.prepareForward();
+        if (!alive()) { stg.end('cancelled'); return; }
       }
       // DWG：只创建转换 Worker，不创建 OCCT Worker（同一页面同时只需一个 Worker）
       if (p.format === 'dwg') {
         this.dwgBridge = createDwgBridge();
-        this.dwgBridge.onProgress((m) => this.onWorkerProgress(m));
+        this.dwgBridge.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
         this.setProgress('初始化转换内核…', 5);
         const tInit = Date.now();
         try {
           // 分包已缓存时一次成功；缺失/下载中则导航占位页触发下载后重建 Worker 重试一次
           await this.dwgBridge.ensureReady();
         } catch (e1) {
+          if (!alive()) { stg.end('cancelled'); return; }
           this.lastStage = 'init-retry';
           log.event('pkg.fail', {
             loadId: this.loadId, mode: 'nav-dwg', err: (e1 && e1.message) || String(e1),
@@ -285,50 +330,65 @@ Page({
           this.setProgress('准备转换组件…', 8);
           try { if (this.app && this.app.ensurePkgDwg) await this.app.ensurePkgDwg(); } catch (_) {}
           try { this.dwgBridge.dispose(); } catch (_) {}
+          if (!alive()) { stg.end('cancelled'); return; }
           this.dwgBridge = createDwgBridge();
-          this.dwgBridge.onProgress((m) => this.onWorkerProgress(m));
+          this.dwgBridge.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
           await this.dwgBridge.ensureReady();
         }
         initMs = Date.now() - tInit;
       } else {
         this.bridge = createBridge();
-        this.bridge.onProgress((m) => this.onWorkerProgress(m));
+        this.bridge.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
+        this.bridge.onDiag((d) => { this.lastWorkerDiag = d; });
         this.setProgress('初始化 3D 内核…', 5);
         if (p.format === 'step' || p.format === 'brep') {
           const tInit = Date.now();
-          // 先直接初始化：分包已缓存时 preloadRule（pages/viewer/index → pkg-step）会静默挂载，
-          // 这里一次成功，不出现任何占位页。
+          // 一级：程序化加载分包（不跳页，避免加载期闪烁）
+          try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
+          if (!alive()) { stg.end('cancelled'); return; }
           try {
             await this.bridge.ensureReady();
           } catch (e1) {
-            // 分包缺失/下载中（首次或微信清过缓存）：导航到占位页触发下载，再重建 Worker 重试一次。
-            // 占位页已与加载态同色同形，不再有暗色页面闪烁。
+            if (!alive()) { stg.end('cancelled'); return; }
+            // 二级兜底：导航预热（会短暂显示 pkg-step 页；分包已缓存时一次成功不走到这里）
             this.lastStage = 'init-retry';
             log.event('pkg.fail', {
               loadId: this.loadId, mode: 'nav', err: (e1 && e1.message) || String(e1),
             });
             this.setProgress('准备解析组件…', 8);
-            try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
             try { this.bridge.dispose(); } catch (_) {}
+            try { if (this.app && this.app.warmupPkgStepByNavigation) await this.app.warmupPkgStepByNavigation(); } catch (_) {}
+            if (!alive()) { stg.end('cancelled'); return; }
             this.bridge = createBridge();
-            this.bridge.onProgress((m) => this.onWorkerProgress(m));
+            this.bridge.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
+            this.bridge.onDiag((d) => { this.lastWorkerDiag = d; });
             await this.bridge.ensureReady();
           }
           initMs = Date.now() - tInit;
         }
+        if (!alive()) { stg.end('cancelled'); return; }
       }
       this.setProgress(p.format === 'dwg' ? '转换图纸…' : '读取文件…', 20);
       this.parsed = await loadModel({
         savedPath: p.savedPath, name: p.name, format: p.format, size: p.size,
         bridge: p.format === 'dwg' ? this.dwgBridge : this.bridge,
       });
+      if (!alive()) { stg.end('cancelled'); return; }
+      this._cacheParsedForDiag();
+      // 桥关闭后 wire 不可查，先记录（load.ok 埋点用）
+      const wireKind = this.bridge ? this.bridge.getWire() : (this.dwgBridge ? this.dwgBridge.getWire() : 'n/a');
+      // 真正等待 Worker 关闭完成（releaseAll → 回执 → terminate），再创建渲染资源（plan-IOS C2）
+      await this._closeBridge();
+      if (!alive()) { stg.end('cancelled'); return; }
       this.setProgress('构建 3D 模型…', 99);
+      const viewer = this.ensureViewer();
+      if (!viewer) throw new Error('渲染初始化失败：' + (this._renderErr || 'canvas 不可用'));
       if (this.data.modelKind === 'dxf') {
-        this.viewer.setDXF(this.parsed);
+        viewer.setDXF(this.parsed);
       } else {
-        this.viewer.setModel(this.parsed);
+        viewer.setModel(this.parsed);
         // 默认显示网格地面（2D 图纸不适用）
-        this.viewer.setGrid(true);
+        viewer.setGrid(true);
       }
       const ms = this.parsed.measures || {};
       const meta = this.parsed.metadata || {};
@@ -340,7 +400,7 @@ Page({
         loadId: this.loadId, fmt: p.format, ms: Date.now() - tLoad,
         readMs: timings.readMs, initMs, parseMs: timings.parseMs, convertMs: timings.convertMs,
         tri, edges, faces, lod: meta.lod, remesh: meta.remesh,
-        wire: this.activeBridge() ? this.activeBridge().getWire() : 'n/a',
+        wire: wireKind,
       });
       // 解析「成功但空」：高价值单条（各格式的“空”判定不同，见 isEmptyResult）
       if (this.isEmptyResult(p.format)) {
@@ -364,24 +424,36 @@ Page({
         positionCount: ms.positionCount || 0,
         faceCount: faces,
       });
+      stg.end('ok');
+      markRunEnd();
     } catch (e) {
-      const t = e && e.translated ? e : translate(e);
+      // 卸载/重载导致的失败或用户取消：不弹错误
+      const raw = (e && e.raw) || (e && e.message);
+      const category = (e && e.category) || classify(raw).category;
+      if (!alive() || category === 'cancelled') {
+        stg.end('cancelled');
+        markRunEnd();
+        return;
+      }
       const b = this.activeBridge();
       const wire = b ? b.getWire() : 'n/a';
       const bridgeReady = b ? b.isReady() : false;
       const fatal = (b && (b.getFatal() || b.getLastError())) || '';
+      const zh = e && e.translated ? e.message : ((e && e.zh) || classify(raw).zh);
       const detail = [
         'stage=' + (this.lastStage || '?'),
+        'category=' + category,
         'format=' + p.format,
         'wire=' + wire,
         'bridgeReady=' + bridgeReady,
         'fatal=' + (fatal || 'n/a'),
-        'raw=' + (t.raw || (e && e.message)),
+        'raw=' + raw,
       ].join('\n');
-      this.setData({ rawError: t.raw || (e && e.message), errorDetail: detail });
+      if (this.diag) { this.diag.fail(category, raw, this.lastStage || '?'); this.diag.event('error-detail', { detail }); }
+      this.setData({ rawError: raw, errorDetail: detail, errorCategory: category });
       log.event('load.fail', {
         loadId: this.loadId, fmt: p.format, stage: this.lastStage || 'unknown',
-        category: t.zh, raw: t.raw || (e && e.message),
+        category: zh, raw,
         bridgeReady, wire, fatal,
       });
       // 内核致命错误：只在此刻回放已过的阶段里程碑（正常路径不单独发，省额度）
@@ -390,7 +462,10 @@ Page({
           loadId: this.loadId, passed: this.passedStages.slice(), failAt: this.lastStage || 'unknown',
         });
       }
-      this.fail(t.zh || (e && e.message) || '加载失败');
+      this.fail(zh || raw || '加载失败');
+      stg.end('error', { category });
+      this._closeBridge();
+      markRunEnd();
     }
   },
 
@@ -404,6 +479,16 @@ Page({
     if ((ms.triangleCount || 0) === 0) return true;
     if ((fmt === 'step' || fmt === 'brep') && !((ms.edgeCount || 0) > 0)) return true;
     return false;
+  },
+
+  // 关闭并丢弃当前桥接层；解析结束后无需 Worker，释放其 Wasm 实例。
+  // 返回 Promise：调用方可等待关闭真正完成（plan-IOS C2）。
+  _closeBridge() {
+    const b = this.bridge;
+    if (!b) return Promise.resolve();
+    this.bridge = null;
+    try { return Promise.resolve(b.close ? b.close() : b.dispose()).catch(() => {}); }
+    catch (e) { return Promise.resolve(); }
   },
 
   buildModelInfo(ms, bbox) {
@@ -451,10 +536,21 @@ Page({
   },
 
   cleanup() {
+    // 先失效所有在途异步任务，再释放资源；重复调用安全
+    this.destroyed = true;
+    this.loadGen++;
     try { if (this.viewer) { this.viewer.dispose(); this.viewer = null; } } catch (e) {}
-    try { if (this.bridge) { this.bridge.dispose(); this.bridge = null; } } catch (e) {}
+    this._closeBridge();
     try { if (this.dwgBridge) { this.dwgBridge.dispose(); this.dwgBridge = null; } } catch (e) {}
+    // 诊断实验桥兜底关闭
+    try {
+      (this._diagBridges || []).forEach((b) => { try { b.close({ force: true }); } catch (e) {} });
+    } catch (e) {}
+    this._diagBridges = null;
     this.parsed = null;
+    this.raw = { edge: null, face: null, distance: null, line: null };
+    this.measurePts = [];
+    markRunEnd();
   },
 
   // ── 触摸 ──
@@ -607,7 +703,15 @@ Page({
   dismissSolidNotice() { this.setData({ showSolidNotice: false }); },
 
   copyError() {
-    const text = this.data.error + '\n---\n' + (this.data.errorDetail || '');
+    // 一键取证：错误 + 崩溃前持久化轨迹（最后 enter 阶段 = 崩溃时正在执行的阶段）+ 设备/构建信息 + 诊断报告
+    const evidence = {
+      build: DIAG_BUILD,
+      unfinished: this.unfinished || null,
+      device: createDiag({ scope: 'main' }).toJSON().device,
+      report: this.lastDiagReport || null,
+      trail: readTrail(),
+    };
+    const text = this.data.error + '\n---\n' + (this.data.errorDetail || '') + '\n---\n' + JSON.stringify(evidence);
     wx.setClipboardData({ data: text });
   },
 
@@ -703,6 +807,298 @@ Page({
     wx.setClipboardData({ data: text });
   },
 
+  // ── 诊断实验（plan-IOS §五-B；仅诊断用，不进入正常用户流程）──
+  // 每次实验使用独立新 Worker；B0 无 Worker；B1–B5 不创建 WebGL（错误态下 renderer 尚未创建）。
+  __runExperiment(name, times) {
+    if (this.bridge) return Promise.resolve({ err: '加载进行中，稍后再试' });
+    times = Math.max(1, Math.min(5, Number(times) || 1));
+    const list = name === 'ALL' ? ['B0', 'B1', 'B2', 'B3', 'B4', 'B5']
+      : name === 'DIAG' ? ['B0', 'B1', 'G2']
+        : [String(name || '').toUpperCase()];
+    const runs = [];
+    const self = this;
+    async function loop() {
+      for (let i = 0; i < times; i++) {
+        for (const n of list) {
+          if (self.destroyed) break;
+          runs.push(await self._runOneExperiment(n, i + 1));
+        }
+      }
+      const pass = runs.filter((r) => r.ok).length;
+      const report = {
+        build: DIAG_BUILD,
+        at: new Date().toISOString(),
+        experiment: name,
+        total: runs.length,
+        pass,
+        failed: runs.filter((r) => !r.ok).map((r) => r.experiment + ':' + (r.err || '')),
+        runs,
+      };
+      self.lastDiagReport = report;
+      return report;
+    }
+    return loop();
+  },
+
+  // 创建桥并完成初始化：分包未激活时先程序化加载分包（不跳页），再退化到导航预热
+  // （与 startLoad 一致；诊断模式必须复用）
+  async _createReadyBridge() {
+    const make = () => {
+      const b = createBridge();
+      (this._diagBridges = this._diagBridges || []).push(b);
+      return b;
+    };
+    let b = make();
+    try { await b.ensureReady(); return b; }
+    catch (e1) {
+      try { b.close({ force: true }); } catch (_) {}
+      // 一级：wx.loadSubpackage（无页面跳转，避免加载期闪烁）
+      try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
+      b = make();
+      try { await b.ensureReady(); return b; }
+      catch (e2) {
+        try { b.close({ force: true }); } catch (_) {}
+        // 二级：导航预热（会短暂显示 pkg-step 页，仅作兜底）
+        try { if (this.app && this.app.warmupPkgStepByNavigation) await this.app.warmupPkgStepByNavigation(); } catch (_) {}
+        b = make();
+        await b.ensureReady();
+        return b;
+      }
+    }
+  },
+
+  async _runOneExperiment(name, seq) {
+    this.lastWorkerDiag = null;
+    const p = this.params;
+    const rep = { experiment: name, seq, at: Date.now(), viewerExisted: !!this.viewer };
+    const t0 = Date.now();
+    try {
+      if (name === 'B0') {
+        rep.ok = true;
+        rep.note = '环境基线：不创建 Worker、不创建 WebGL';
+        rep.totalMs = Date.now() - t0;
+        return rep;
+      }
+      if (name === 'B7') {
+        // 使用本地缓存结果仅渲染：独立验证同一模型的显示能力（诊断夹具）
+        const app = this.app || getApp();
+        const cached = app && app.globalData && app.globalData.__diagParsed;
+        if (!cached) { rep.ok = false; rep.err = '无缓存解析结果（先运行 B5/B6 或正常加载）'; return rep; }
+        this.parsed = cached;
+        const viewer = this.ensureViewer();
+        if (!viewer) { rep.ok = false; rep.err = 'renderer 创建失败'; return rep; }
+        viewer.setModel(cached);
+        viewer.setGrid(true);
+        rep.ok = true;
+        rep.rendered = true;
+        rep.tri = cached.measures && cached.measures.triangleCount;
+        rep.totalMs = Date.now() - t0;
+        return rep;
+      }
+      if (p.format !== 'step' && p.format !== 'brep') { rep.ok = false; rep.err = '仅支持 STEP/BREP'; return rep; }
+      if (!p.savedPath) { rep.ok = false; rep.err = '无本地文件路径'; return rep; }
+      const method = p.format === 'brep' ? 'fromBREP' : 'importStep';
+      const tr = Date.now();
+      // 小样本探针不读取 06L，避免大文件字符串影响对照的进程基线。
+      const probeOnly = ['B1', 'G1', 'G2', 'G2R', 'G3', 'G3Q'].indexOf(name) >= 0;
+      const text = probeOnly ? '' : await readFileText(p.savedPath);
+      rep.fileBytes = text.length;
+      rep.readMs = Date.now() - tr;
+      const tInit = Date.now();
+      const bridge = await this._createReadyBridge();
+      bridge.onDiag((d) => { this.lastWorkerDiag = d; });
+      try {
+        rep.initMs = Date.now() - tInit;
+        rep.wire = bridge.getWire();
+        const t2 = Date.now();
+        if (name === 'B1') {
+          rep.ok = true; // 初始化后即关闭
+        } else if (name === 'G1') {
+          // D1 实验：绕过 OCCT 直接 grow 线性内存至目标值（grow:<N>MB 逐级写入持久化轨迹）
+          try { persistTrail({ kind: 'stage', stage: 'G1:grow-to-256MB', phase: 'enter' }); } catch (e) {}
+          const r = await bridge.growProbe(256);
+          rep.grow = r.stats || { mb: null };
+          rep.parseMs = Date.now() - t2;
+          rep.ok = true;
+        } else if (name === 'G2' || name === 'G2R' || name === 'G3' || name === 'G3Q') {
+          // G2 完整释放 arena 句柄；G2R 保留句柄，单独运行才能与旧探针对照。
+          const sampleText = this._boxSampleText();
+          if (!sampleText) { rep.ok = false; rep.err = '缺少 box.step 样本'; return rep; }
+          if (name === 'G2' || name === 'G2R') {
+            const mode = name === 'G2R' ? 'retain' : 'release';
+            bridge.onProgress((o) => {
+              if (typeof o.iterations === 'number') this.setProgress('内存诊断：' + o.iterations + ' / 200000', Math.round(o.iterations / 2000));
+            });
+            try { persistTrail({ kind: 'stage', stage: name + ':churn-200k', phase: 'enter', mode, build: DIAG_BUILD }); } catch (e) {}
+            const rc = await bridge.churnProbe(sampleText, 200000, mode);
+            rep.churn = rc.stats || null;
+            rep.probeSample = 'box.step';
+          } else {
+            const secs = name === 'G3Q' ? 5 : 25;
+            try { persistTrail({ kind: 'stage', stage: 'G3:spin-' + secs + 's', phase: 'enter' }); } catch (e) {}
+            const rs = await bridge.spinProbe(sampleText, secs);
+            rep.spin = rs.stats || null;
+          }
+          rep.parseMs = Date.now() - t2;
+          rep.ok = true;
+        } else if (name === 'T1') {
+          // D1 实验：截断扫描 —— 各前缀在独立新 Worker 中 import，定位崩溃的规模悬崖
+          // 注意：平台不允许并发多个 Worker，先关闭本实验的外层桥，扫描内逐个建/关
+          try { await bridge.close(); } catch (e) {}
+          // 精细阈值扫描（设备实测 1MB 存活、2MB 死亡 → 细分定位安全上限，供 iOS 产品兜底提示）
+          const ladder = [262144, 524288, 1048576, 1310720, 1572864, 1835008, 2097152, 4194304].filter((n) => n < text.length);
+          ladder.push(text.length);
+          rep.sweep = [];
+          for (let n of ladder) {
+            const kb = Math.round(n / 1024);
+            persistTrail({ kind: 'stage', stage: 'T1:' + kb + 'KB', phase: 'enter' });
+            const item = { kb, full: n >= text.length };
+            let b2 = null;
+            try {
+              const ti = Date.now();
+              b2 = await this._createReadyBridge();
+              item.initMs = Date.now() - ti;
+              b2.onDiag((d) => { this.lastWorkerDiag = d; });
+              try {
+                const r = await b2.parse({ fileName: p.name, method, text: text.slice(0, n), stopAfter: 'import' });
+                item.ok = true;
+                item.stage = r.stage;
+                item.stats = r.stats || null;
+                item.wasmBytes = this.lastWorkerDiag && this.lastWorkerDiag.memory ? this.lastWorkerDiag.memory.bytes : null;
+                item.placeholderCalls = this.lastWorkerDiag && this.lastWorkerDiag.geometry ? this.lastWorkerDiag.geometry.placeholderCalls : null;
+              } catch (e) {
+                // 截断的 STEP 大概率在 EOF 处报错 —— 需要的是错误诊断里的 wasmBytes / 跳板计数（增长量化）
+                item.ok = false;
+                item.err = String((e && e.message) || e).slice(0, 120);
+                item.wasmBytes = this.lastWorkerDiag && this.lastWorkerDiag.memory ? this.lastWorkerDiag.memory.bytes : null;
+                item.placeholderCalls = this.lastWorkerDiag && this.lastWorkerDiag.geometry ? this.lastWorkerDiag.geometry.placeholderCalls : null;
+              }
+            } catch (e) {
+              item.ok = false;
+              item.err = 'init: ' + String((e && e.message) || e).slice(0, 120);
+            } finally {
+              if (b2) { try { await b2.close(); } catch (e) {} }
+            }
+            rep.sweep.push(item);
+          }
+          rep.ok = true; // 扫描本身完成即 ok；逐项结果看 sweep
+        } else if (name === 'B2') {
+          const r = await bridge.parse({ fileName: p.name, method, text, stopAfter: 'import' });
+          rep.stage = r.stage; rep.stats = r.stats || null; rep.ok = true;
+        } else if (name === 'B3') {
+          const r = await bridge.parse({ fileName: p.name, method, text, stopAfter: 'faces' });
+          rep.stage = r.stage; rep.stats = r.stats || null; rep.ok = true;
+        } else if (name === 'B4') {
+          const r = await bridge.parse({ fileName: p.name, method, text, statsOnly: true });
+          rep.measures = r.measures || null; rep.mesh = r.mesh || null; rep.ok = true;
+        } else if (name === 'B5') {
+          const r = await bridge.parse({ fileName: p.name, method, text });
+          normalizeResult(r);
+          r.metadata = r.metadata || {};
+          r.metadata.sourceFile = p.name;
+          this._cacheParsedForDiag(r);
+          rep.ok = true;
+          rep.tri = r.measures && r.measures.triangleCount;
+          rep.resultBytes = this._approxResultBytes(r);
+        } else if (name === 'B6') {
+          const r = await bridge.parse({ fileName: p.name, method, text });
+          normalizeResult(r);
+          r.metadata = r.metadata || {};
+          r.metadata.sourceFile = p.name;
+          this.parsed = r;
+          this._cacheParsedForDiag(r);
+          rep.parseMs = Date.now() - t2;
+          rep.ok = true;
+        } else {
+          rep.ok = false; rep.err = '未知实验 ' + name; return rep;
+        }
+        rep.parseMs = name === 'B1' ? 0 : (Date.now() - t2);
+      } finally {
+        const tc = Date.now();
+        try { await bridge.close(); } catch (e) {}
+        rep.closeMs = Date.now() - tc;
+      }
+      if (name === 'B6' && !this.destroyed) {
+        const viewer = this.ensureViewer();
+        if (!viewer) { rep.ok = false; rep.err = 'renderer 创建失败'; }
+        else { viewer.setModel(this.parsed); viewer.setGrid(true); rep.rendered = true; }
+      }
+      rep.wasmBytes = rep.churn && rep.churn.afterReleaseAll ? rep.churn.afterReleaseAll.wasmBytes
+        : (this.lastWorkerDiag && this.lastWorkerDiag.memory ? this.lastWorkerDiag.memory.bytes : null);
+      rep.totalMs = Date.now() - t0;
+      return rep;
+    } catch (e) {
+      rep.ok = false;
+      if (e && e.probeStats) rep.churn = e.probeStats;
+      rep.err = String((e && e.message) || e);
+      rep.category = classify(rep.err).category;
+      rep.totalMs = Date.now() - t0;
+      return rep;
+    }
+  },
+
+  // 内置 box.step 样本文本（G2/G3 探针用；text 或 base64 两种存储）
+  _boxSampleText() {
+    try {
+      const samples = require('../../assets/samples');
+      const s = samples['box.step'];
+      if (!s) return null;
+      if (s.text != null) return s.text;
+      if (s.b64) {
+        const ab = wx.base64ToArrayBuffer(s.b64);
+        const u8 = new Uint8Array(ab);
+        let str = '';
+        for (let i = 0; i < u8.length; i++) str += String.fromCharCode(u8[i]);
+        return str;
+      }
+    } catch (e) {}
+    return null;
+  },
+
+  _approxResultBytes(r) {
+    let n = 0;
+    const add = (x) => {
+      if (!x) return;
+      if (typeof x.byteLength === 'number') n += x.byteLength;
+      else if (typeof x.length === 'number') n += x.length * 4;
+    };
+    if (r.mesh) { add(r.mesh.positions); add(r.mesh.normals); add(r.mesh.indices); }
+    add(r.edgePoints); add(r.edgeGroups); add(r.faceGroups);
+    return n;
+  },
+
+  // 诊断夹具缓存（B7）：与传入对象同一引用，不产生数据副本
+  _cacheParsedForDiag(parsed) {
+    try {
+      const app = this.app || getApp();
+      if (app && app.globalData) app.globalData.__diagParsed = parsed || this.parsed;
+    } catch (e) {}
+  },
+
+  // 先独立验证修正后的 G2，拿到真机结果后再选择下一项，避免后续实验崩溃覆盖证据。
+  async runDiagExperiments() {
+    if (this._diagRunning) return;
+    this._diagRunning = true;
+    markRunStart({ gen: 0, name: this.params.name + '·诊断', format: this.params.format, size: this.params.size, build: DIAG_BUILD });
+    try {
+      const report = await this.__runExperiment('DIAG', 1);
+      report.unfinished = this.unfinished || null;
+      report.device = createDiag({ scope: 'main' }).toJSON().device;
+      report.trail = readTrail(); // 崩溃前阶段证据随报告一起回传
+      try { persistTrail({ kind: 'diag-report', pass: report.pass, total: report.total }); } catch (e) {}
+      markRunEnd();
+      wx.setClipboardData({
+        data: JSON.stringify(report),
+        success: () => wx.showToast({ title: '诊断结果已复制', icon: 'none' }),
+        fail: () => {},
+      });
+    } catch (e) {
+      wx.showToast({ title: '诊断失败：' + ((e && e.message) || e), icon: 'none' });
+    } finally {
+      this._diagRunning = false;
+    }
+  },
+
   // ── 自动化诊断 ──
   __diag() {
     return {
@@ -716,6 +1112,24 @@ Page({
       source: this.params && this.params.source,
       solidNotice: !!this.data.showSolidNotice,
       navInsets: { navTop: this.data.navTop, navRight: this.data.navRight, statusBarHeight: this.data.statusBarHeight, panelTop: this.data.panelTop },
+    };
+  },
+  // 可导出的诊断 JSON（只读，不触发渲染/像素读取 —— plan-IOS A3）
+  // 渲染探针请单独调用 __probeRender，避免内存故障记录被主动探针污染。
+  __diagExport() {
+    return {
+      at: new Date().toISOString(),
+      build: DIAG_BUILD,
+      unfinished: this.unfinished || null,
+      trail: readTrail(),
+      run: this.diag ? this.diag.toJSON() : null,
+      worker: this.lastWorkerDiag || null,
+      stage: this.lastStage || null,
+      errorCategory: this.data.errorCategory || null,
+      bridgeState: this.bridge ? this.bridge.getState() : 'closed',
+      lastDiagReport: this.lastDiagReport || null,
+      diag: this.__diag(),
+      measures: this.__measures(),
     };
   },
   __measures() {

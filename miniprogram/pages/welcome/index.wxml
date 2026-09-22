@@ -1,4 +1,8 @@
 <view class="page-root page">
+  <view wx:if="{{hasDiag}}" class="diag" bindtap="copyDiag">
+    <view class="diag-title">上次加载未正常结束 · 点此复制诊断</view>
+    <view class="diag-sub">{{diagText}}</view>
+  </view>
   <view class="hero">
     <view class="title">数模快读</view>
     <view class="sub">STEP / STP / STL / BREP / DXF / DWG · 纯本地查看与测量</view>
