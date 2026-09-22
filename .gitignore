@@ -19,6 +19,9 @@ mvp/tools/node_modules/
 # 临时
 *.log.tmp
 
+# 插桩/诊断 wasm 产物（tools/occt-alloc 与 alloc-profile 的本地工件）
+.tmp/
+
 # 测试产物（模拟器截图 / 自动化结果：每次运行重新生成，不入库）
 logs/*.png
 logs/*.json
