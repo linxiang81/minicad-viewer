@@ -9886,7 +9886,7 @@ wasmExports = await (createWasm());
 run();
 
 // end include: postamble.js
-// include: /home/linxiang/mvp-occt-build/occt-wasm/scripts/symbol_dispose.js
+// include: /home/linxiang/dev/minicad-viewer/poc-occt/mvp-occt-build/occt-wasm/scripts/symbol_dispose.js
 // Post-link script: adds Symbol.dispose support to all Embind classes.
 // Injected via --post-js during Emscripten linking.
 // Enables TC39 Explicit Resource Management: `using shape = kernel.makeBox(...)`
@@ -9905,7 +9905,7 @@ if (typeof Symbol !== "undefined" && Symbol.dispose) {
   }
 }
 
-// end include: /home/linxiang/mvp-occt-build/occt-wasm/scripts/symbol_dispose.js
+// end include: /home/linxiang/dev/minicad-viewer/poc-occt/mvp-occt-build/occt-wasm/scripts/symbol_dispose.js
 // include: postamble_modularize.js
 // In MODULARIZE mode we wrap the generated code in a factory function
 // and return either the Module itself, or a promise of the module.
