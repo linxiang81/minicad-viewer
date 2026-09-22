@@ -161,7 +161,7 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
   const tRead = Date.now();
   const buf = await readFileBuffer(savedPath);
   const readMs = Date.now() - tRead;
-  const text = bytesToText(buf);
+  let text = bytesToText(buf);
   if (!text || !text.length) {
     throw new Error('STEP_READ_EMPTY: 文件内容为空或读取异常');
   }
@@ -179,6 +179,8 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
     throw err;
   }
   const parseMs = Date.now() - tParse;
+  // 输入文本（大模型可达数 MB）已交给 Worker，主线程引用到此结束
+  text = null;
   // worker 结果字段：mesh/edges/edgePoints/edgeGroups/bbox/measures/metadata
   normalizeResult(res);
   res.metadata = res.metadata || {};
@@ -189,4 +191,4 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
   return res;
 }
 
-module.exports = { loadModel };
+module.exports = { loadModel, normalizeResult };

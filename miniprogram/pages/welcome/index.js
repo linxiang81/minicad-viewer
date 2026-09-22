@@ -1,6 +1,7 @@
 // welcome — 首页：文件历史 + 选文件入口（F1.3 / F2）
 const history = require('../../core/history');
 const { pickFile, saveToUserData, writeBufferToUserData, detectFormat, UnsupportedError } = require('../../core/file-intake');
+const { createDiag, readTrail, readUnfinishedRun } = require('../../core/diag');
 const samples = require('../../assets/samples');
 const debug = require('../../core/debug');
 const log = require('../../core/log');
@@ -23,7 +24,7 @@ function fileReadEvent(phase, ext, e) {
 }
 
 Page({
-  data: { history: [], hasHistory: false, loading: false, tip: '', showSelfTest: false },
+  data: { history: [], hasHistory: false, loading: false, tip: '', showSelfTest: false, hasDiag: false, diagText: '' },
 
   onLoad() {
     // 开发态（develop）才显示底部自测区；体验版/正式版（客户使用）隐藏，见 core/debug.js
@@ -34,7 +35,35 @@ Page({
 
   refresh() {
     const list = history.pruneMissing();
-    this.setData({ history: list, hasHistory: list.length > 0, tip: list.length ? '最近文件' : '还没有打开过的模型' });
+    // 上次加载未正常结束（崩溃/被杀会留下标记）→ 首页给一键取证入口（plan-IOS A3）
+    const unfinished = readUnfinishedRun();
+    const trail = unfinished ? readTrail() : [];
+    // 摘要显示最后【进入】的高风险阶段与告警次数（轨迹末尾可能是告警/错误，不是阶段）
+    const lastStage = trail.filter((x) => x && x.kind === 'stage' && x.phase === 'enter').slice(-1)[0];
+    const warnCount = trail.filter((x) => x && x.kind === 'warning').length;
+    let diagText = lastStage ? `最后进入阶段：${lastStage.stage}` : '未记录到阶段';
+    if (warnCount > 0) diagText += ` · 内存告警 ${warnCount} 次`;
+    this.setData({
+      history: list,
+      hasHistory: list.length > 0,
+      tip: list.length ? '最近文件' : '还没有打开过的模型',
+      hasDiag: !!unfinished,
+      diagText: `上次加载未正常结束 · ${diagText}`,
+    });
+  },
+
+  // 一键复制崩溃前诊断（持久化轨迹 + 告警 + 设备信息），不依赖查看器页面存活
+  copyDiag() {
+    const evidence = {
+      unfinished: readUnfinishedRun(),
+      device: createDiag({ scope: 'main' }).toJSON().device,
+      trail: readTrail(),
+    };
+    wx.setClipboardData({
+      data: JSON.stringify(evidence),
+      success: () => this.toast('诊断信息已复制，请粘贴发给开发者', 2600),
+      fail: () => this.toast('复制失败'),
+    });
   },
 
   async onPickFile() {
@@ -120,11 +149,15 @@ Page({
     if (!item) return;
     const self = this;
     wx.showActionSheet({
-      itemList: ['删除', '反馈问题'],
-      itemColor: '#ef4444',
+      itemList: ['运行解析诊断', '删除', '反馈问题'],
+      itemColor: '#3b82f6',
       success(res) {
-        if (res.tapIndex === 0) { history.remove(item.savedPath); self.refresh(); self.toast('已删除'); }
-        else if (res.tapIndex === 1) self.reportIssue();
+        if (res.tapIndex === 0) {
+          // 崩溃后取证入口：进程若在加载中被杀，查看器错误页不可达（plan-IOS D1）
+          wx.navigateTo({ url: self.viewerUrl(item.savedPath, item.name, item.format, item.size, 'history') + '&diag=1' });
+        }
+        if (res.tapIndex === 1) { history.remove(item.savedPath); self.refresh(); self.toast('已删除'); }
+        else if (res.tapIndex === 2) self.reportIssue();
       },
     });
   },
