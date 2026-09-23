@@ -219,14 +219,15 @@ let shapeId = 0;
 // C) measure
 {
   const t = Date.now();
-  kernel.getShapeType(shapeId);
-  kernel.getVolume(shapeId);
-  kernel.getSurfaceArea(shapeId);
-  kernel.getLength(shapeId);
+  const shapeType = kernel.getShapeType(shapeId);
+  const volume = kernel.getVolume(shapeId);
+  const area = kernel.getSurfaceArea(shapeId);
+  const length = kernel.getLength(shapeId);
   kernel.getBoundingBox(shapeId, false);
   console.log(`\n[C-measure] ${Date.now() - t}ms`);
+  console.log(`       shapeType=${shapeType} volume=${volume} area=${area} length=${length}`);
   snap = snapshot('C-measure');
-  report.stages.push({ stage: 'C-measure', total: snap.total, std: snap.std, samples: snap.samples, ...printStage(snap) });
+  report.stages.push({ stage: 'C-measure', total: snap.total, std: snap.std, samples: snap.samples, shapeType, volume, area, length, ...printStage(snap) });
 }
 
 // D) edges（产品预算算法）

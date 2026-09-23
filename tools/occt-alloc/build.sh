@@ -85,7 +85,7 @@ if old_step4 in s:
     s = s.replace(old_step4, new_step4, 1)
     changed = True
     print('  已将 wasm-opt 改为非插桩构建才执行')
-elif 'OCCT_ALLOC_INSTRUMENT").is_err() {\n        optimize_wasm' in s:
+elif 'OCCT_ALLOC_INSTRUMENT").is_err()' in s and 'optimize_wasm(&sh, &root)' in s:
     print('  wasm-opt 门控已存在')
 else:
     print('FATAL: Step4 锚点未找到，build.rs 与预期不符'); sys.exit(1)

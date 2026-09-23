@@ -27,12 +27,12 @@ const ok = (name, cond, extra) => {
 
 const primaryWasm = readFileSync(resolve(EXT, 'primary-ext.strip.wasm'));
 const secondaryWasm = readFileSync(resolve(EXT, 'secondary-ext.strip.wasm'));
-const g0 = new WebAssembly.Global({ value: 'i32', mutable: true }, 10934720);
+const g0 = new WebAssembly.Global({ value: 'i32', mutable: true }, 10935808);
 const g1 = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
 const shared = { '%yn': g0, '%zn': g1 };
 let primaryInstance = null, primaryTable = null;
 const phNS = {};
-for (let i = 0; i <= 21099; i++) phNS[String(i)] = function (...a) { return primaryTable.get(i)(...a); };
+for (let i = 0; i <= 21100; i++) phNS[String(i)] = function (...a) { return primaryTable.get(i)(...a); };
 const hook = (imports, successCallback) => {
   imports.shared = shared;
   imports['placeholder.deferred'] = phNS;

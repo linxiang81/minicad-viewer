@@ -113,12 +113,50 @@ GL13035 仅 15 万。大文件时 text 传参的 std::string 构造是主因。
 - 产物：`tools/occt-alloc/batch-edge-sampling.patch`（facade 三文件 diff）+ parse-worker.js 批量路径（fallback 兼容旧 wasm）。
 - 本机验证：unit 118/118、lifecycle 58/58、EXP 28/28、automator 10/10、size guard 全绿（fallback 路径）。
 
-主要杀手是 NCollection arena（需 OCCT 内部改造）+ pcurve 拷贝链（需 StepToTopoDS 改造）。
-NCollection arena 若落地，预期把 600 万→数千（>1000×），仅此一项即达标。
+## 轮次 5：NCollection/Standard 分配器 arena 改造（2026-09-23）
 
-## 下一步（需产品 wasm 重建）
+**根因定位（修正 early 误判）**：`OCCT_MMGT_OPT_FLEXIBLE` 未定义时，
+`Standard_MMgrRaw` 类被 `#ifdef` 编译掉，实际生效的是 `Standard::Allocate`
+等 4 个函数的 `#else` 直连分支：`Allocate=calloc`、`Free=free`、
+`Reallocate=realloc`、`AllocateOptimal=malloc`。每实体几十次系统调用（GL13035
+import 实测 278 万次 malloc）就是 iOS 进程被杀的直接原因。
 
-1. 应用 `batch-edge-sampling.patch` 到 WSL 构建树 → 全量产品构建（relink → wasm-opt → wasm-split → brotli → 复制进 miniprogram/pkg-cad + pkg-step）。
-2. §6 全套验证：size-guard + Golden（体积/面积/长度/边数/三角形数误差 0）+ p05-node-test + automator-full --suite split + 双端真机。
-3. 插桩构建复跑 alloc-profile，确认边采样分配 ≤ 5 万。
-4. NCollection arena 改造（Phase 2 #1 杠杆）：StepToTopoDS / BRep builder 改用 `NCollection_IncAllocator`，预期 import 分配 600 万→数千。
+**改造**（`tools/occt-alloc/arena-patch.py`）：把这 4 个函数的 `#else` 分支改为
+**free-list bump arena**：
+- 块布局 `[4B magic][4B roundedSize][data 8B aligned]`；slab=1MB 链表；
+- 同尺寸桶 LIFO 复用（churn 诊断的「零堆增长」断言依然成立）；
+- magic 不符的指针回退真实 `free()/realloc()`（兼容 AllocateAligned 等真实指针）；
+- `Free` 不再逐个系统调用；slab 在 Worker terminate（wasm 实例销毁）时释放。
+
+**结果（插桩构建实测，分配次数 = malloc 族事件）**：
+
+| 样本 | import 前 | import 后 | import+边采样 前 | import+边采样 后 | 目标 |
+|---|---:|---:|---:|---:|---:|
+| GL13035 (1.36MB) | 2,785,274 | **1,584** (1758×) | 2,825,458 | **37,299** | ≤50,000 ✓ |
+| 06L (5.8MB) | 10,909,147 | **3,589** (3040×) | 10,953,304 | **33,071** | ≤50,000 ✓ |
+
+剩余额度由边采样 embind 层占用（每边 ~8 次 VectorDouble 编组分配，下一步可加
+批量参数 API 再降）。
+
+**Golden 零误差**（arena 只改分配策略，不动几何）：
+- GL13035：volume=109321815.17896287 / area=28762892.45961381 / length=1147375.7863947088 / edges=4461 / tris=31520；
+- 06L：volume=10565.60385860385 / area=19381.83319880553 / length=23776.47215082719 / edges=3682 / tris=46710。
+
+**已发现问题：arena 保留导致后段内存峰值升高**（free-list 只支持同尺寸复用）：
+
+| 阶段峰值 | arena 前 | arena 后 |
+|---|---:|---:|
+| 06L import | 55.4 MB | 115.0 MB |
+| 06L tessellate | 165.6 MB | 286.3 MB |
+| GL13035 import | 32.0 MB | **32.0 MB**（无增长）|
+| GL13035 tessellate | 79.8 MB | 115.0 MB |
+
+GL13035（用户复现样本）import 阶段零增长；06L 为极端压力样本，后段峰值上升。
+该权衡待真机（Phase 3）确认；若 06L 峰值成为问题，可加「≥4KB 大块走真实
+malloc」或「块级引用计数的 slab 归还」缓解。
+
+## 下一步
+
+1. 真机验证（Phase 3）：预览构建跑 GL13035 直接打开 + diag=1 阶梯，确认不再退出。
+2. 批量参数 API（curveType/curveLength/curveParameters 合并）可把边采样再降 ~2/3。
+3. 若 06L 峰值需压制：大块绕过 arena / slab 归还。

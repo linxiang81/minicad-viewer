@@ -10,8 +10,8 @@ const createOcctWasm = require('./lib/glue.js');
 const { createDiag } = require('./lib/diag');
 
 // 主模块原始 global 定义（p05-extract 实测）
-const SHARED_INIT = { '%yn': 10934720, '%zn': 0 };
-const PH_MAX = 21099;
+const SHARED_INIT = { '%yn': 10935808, '%zn': 0 };
+const PH_MAX = 21100;
 
 let kernel = null;
 let Module = null;
