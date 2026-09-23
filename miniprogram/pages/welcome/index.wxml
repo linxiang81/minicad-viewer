@@ -45,6 +45,7 @@
         <view class="sample card" data-key="box.glb" bindtap="onLoadSample">方盒 GLB</view>
       </view>
       <view class="sample card dev" bindtap="onForwardTest">模拟聊天转发（dev）</view>
+      <view class="sample card dev" bindtap="goTestPage">进入测试页（dev）</view>
     </view>
   </block>
 </view>

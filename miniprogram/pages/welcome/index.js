@@ -136,6 +136,11 @@ Page({
     }
   },
 
+  // dev：进入独立测试页（测试项注册在 core/worker-tests.js，便于后续扩展）
+  goTestPage() {
+    wx.navigateTo({ url: '/pages/test/index' });
+  },
+
   onTapItem(e) {
     const item = e.currentTarget.dataset.item;
     if (!item || !item.savedPath) return;

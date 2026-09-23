@@ -110,12 +110,18 @@ miniprogram/                 # 产品工程（唯一可写处）
 - **错误处理**：OCCT 内部英文异常必须翻译为中文用户可读信息，不直接暴露
 - **注释**：只写解释「为什么」的注释，不复述代码
 - **调试/自测开关**：统一走 `core/debug.js` 的 `isDebug()`。`true` 时首页（`pages/welcome`）
-  显示「示例模型（模拟器自测）」整块——9 个格式示例入口 + 「模拟聊天转发（dev）」；`false` 时
-  该块整体不渲染（**内容保留在 wxml，只隐藏不移除**，便于随时恢复自测）。
+  显示「示例模型（模拟器自测）」整块——9 个格式示例入口 + 「模拟聊天转发（dev）」+
+  「进入测试页（dev）」；`false` 时该块整体不渲染（**内容保留在 wxml，只隐藏不移除**，
+  便于随时恢复自测）。
   判定优先级：`FORCE`（`null` = 不覆盖）> 运行环境 `envVersion`；**只有 `develop`
   （开发者工具 / 预览 / 真机调试）算开发态显示**，`trial`（体验版）与 `release`（正式版）
   都算「客户使用」而隐藏 → **发布无需改代码**；仅当需要「develop 下也隐藏」或
   「客户环境强制显示」时才改 `FORCE`。新增仅用于自测/联调的 UI 必须挂在该开关下。
+- **独立测试页**（`pages/test`）：入口在首页自测区末尾；页面 onLoad 同样用 `isDebug()`
+  兜底（非开发态显示「不可用」）。测试项注册表在 `core/worker-tests.js`（**新增/修改测试
+  只改这里**，页面自动出入口：内核两阶段加载、解析冒烟、DWG、内存探针、取证）；
+  平台特性探针在 `core/probes.js`（`probes-wasm/*.wasm`，逐项落盘、崩溃可恢复，
+  iOS 自动跳过 tail-call——真机硬崩溃，见平台约束 #7）。
 
 ---
 
@@ -163,6 +169,12 @@ node mvp\tools\p05-node-test.mjs --ext mvp\occt-trim\dist-split-ext
 # DevTools 自动化验证（需 DevTools 开启「服务端口」；suite: all|probes|g2|g3|gate0|gate05|split）
 node mvp\tools\automator-full.cjs --suite split
 
+# 产品 DevTools 自动化（9 格式示例全链路，golden 比对）
+node tools\product-automator.cjs
+
+# 测试页自动化（pages/test：内核两阶段加载 + 解析冒烟 golden + 特性探针）
+node tools\test-page-automator.cjs
+
 # Golden 生成（改动测试件或 wasm 后）
 node mvp\tools\gen-tests.mjs
 node mvp\tools\golden.mjs --dist <裁剪版 dist 目录> --baseline <基线 dist 目录>
@@ -200,6 +212,7 @@ wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh
 | DWG 转换路径（`pkg-dwg` / `dwg-worker` / `dwg-bridge`） | `node tools\dwg-node-test.cjs` + 模拟器 `node tools\product-automator.cjs --sample plan.dwg` + **双端真机** |
 | DWG wasm 重建 / glue 变更 | `node tools\product-size.mjs`（pkg-dwg ≤2MB、wasm.br ≤1.9MB）+ `tools\dwg-node-test.cjs`（golden 相对误差 <1e-6）+ 双端真机 |
 | 渲染 / UI | DevTools 模拟器 + 至少一台真机 |
+| 测试页（`pages/test` / `core/worker-tests.js` / `core/probes.js`） | `node tools\test-page-automator.cjs` + `node tools\product-automator.cjs`（确认首页未回归） |
 
 **真机验证不可省略**：模拟器有完整浏览器全局（TextDecoder / WebAssembly 等），真机没有——
 多次出现「模拟器通过、真机失败」。真机结果需回传 JSON 存档。

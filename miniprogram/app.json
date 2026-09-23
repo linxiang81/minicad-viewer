@@ -1,7 +1,8 @@
 {
   "pages": [
     "pages/welcome/index",
-    "pages/viewer/index"
+    "pages/viewer/index",
+    "pages/test/index"
   ],
   "subpackages": [
     {

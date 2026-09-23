@@ -1,0 +1,20 @@
+.page { min-height: 100vh; padding: 24rpx 28rpx 60rpx; }
+.section { margin-top: 32rpx; }
+.sec-title { color: var(--fg-dim); font-size: 26rpx; margin-bottom: 16rpx; padding-left: 8rpx; }
+.card { margin-bottom: 16rpx; }
+.env { font-size: 24rpx; color: var(--fg-dim); word-break: break-all; }
+.test .name, .probe .name { color: var(--fg); font-size: 28rpx; font-weight: 600; }
+.desc { font-size: 24rpx; margin-top: 8rpx; }
+.res { font-size: 22rpx; color: var(--fg-dim); margin-top: 10rpx; word-break: break-all; }
+.small { font-size: 22rpx; color: var(--fg-dim); word-break: break-all; }
+.gap { gap: 16rpx; margin-top: 12rpx; }
+.samples { display: flex; gap: 16rpx; flex-wrap: wrap; }
+.sample { flex: 1 1 40%; text-align: center; color: var(--fg); font-size: 26rpx; margin: 0; }
+.sample.dev { flex: 1 1 100%; margin-top: 14rpx; color: var(--accent-2); }
+.st { font-size: 22rpx; padding: 2rpx 14rpx; border-radius: 999rpx; border: 2rpx solid var(--border); color: var(--fg-dim); }
+.st-pass { color: var(--ok); border-color: var(--ok); }
+.st-fail { color: var(--danger); border-color: var(--danger); }
+.st-running { color: var(--accent-2); border-color: var(--accent); }
+.st-skip, .st-info { color: var(--fg-mute, var(--fg-dim)); }
+.btn-danger { background: var(--danger); }
+.log { font-size: 22rpx; color: var(--fg-dim); white-space: pre-wrap; word-break: break-all; max-height: 480rpx; overflow: auto; }

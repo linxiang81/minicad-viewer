@@ -1,0 +1,72 @@
+<!-- test — 独立测试页（仅开发态；入口在首页自测区末尾） -->
+<view class="page-root page">
+
+  <view wx:if="{{blocked}}" class="card">
+    <view class="sec-title">非开发态不可用</view>
+    <view class="muted">测试页仅在 develop（开发者工具 / 预览 / 真机调试）可用；体验版/正式版不提供。</view>
+  </view>
+
+  <block wx:else>
+    <view class="section">
+      <view class="sec-title">环境</view>
+      <view class="card mono env">{{envText}}</view>
+    </view>
+
+    <!-- 测试项：来自 core/worker-tests.js 注册表 -->
+    <view class="section">
+      <view class="sec-title">测试项（走产品真实桥接层 / 解析路径）</view>
+      <view class="card test" wx:for="{{tests}}" wx:key="id">
+        <view class="row-between">
+          <view class="name">{{item.title}}</view>
+          <view class="st st-{{item.status}}">{{item.status === 'pass' ? 'PASS' : (item.status === 'fail' ? 'FAIL' : (item.status === 'running' ? '…' : ''))}}</view>
+        </view>
+        <view class="muted desc">{{item.desc}}</view>
+        <view wx:if="{{item.summary}}" class="mono res">{{item.summary}}</view>
+        <view class="row gap">
+          <button class="btn {{item.danger ? 'btn-danger' : ''}} btn-block" data-id="{{item.id}}" bindtap="onRunTest" disabled="{{running}}">运行</button>
+        </view>
+      </view>
+      <view class="row gap">
+        <button class="btn btn-ghost" bindtap="copyLast">复制最近结果 JSON</button>
+        <button class="btn btn-ghost" bindtap="clearLog">清空日志</button>
+      </view>
+    </view>
+
+    <!-- 示例模型 -->
+    <view class="section">
+      <view class="sec-title">示例模型</view>
+      <view class="samples">
+        <view class="sample card" data-key="box.step" bindtap="onLoadSample">方盒 STEP</view>
+        <view class="sample card" data-key="box.brep" bindtap="onLoadSample">方盒 BREP</view>
+        <view class="sample card" data-key="compound.step" bindtap="onLoadSample">复合体 STEP</view>
+        <view class="sample card" data-key="box.stl" bindtap="onLoadSample">方盒 STL</view>
+        <view class="sample card" data-key="plan.dxf" bindtap="onLoadSample">图纸 DXF</view>
+        <view class="sample card" data-key="plan.dwg" bindtap="onLoadSample">图纸 DWG</view>
+        <view class="sample card" data-key="solid.dwg" bindtap="onLoadSample">3D 实体 DWG</view>
+        <view class="sample card" data-key="box.gltf" bindtap="onLoadSample">方盒 glTF</view>
+        <view class="sample card" data-key="box.glb" bindtap="onLoadSample">方盒 GLB</view>
+      </view>
+      <view class="sample card dev" bindtap="onForwardTest">模拟聊天转发（dev）</view>
+    </view>
+
+    <!-- 特性探针 -->
+    <view class="section">
+      <view class="sec-title">平台特性探针</view>
+      <button class="btn btn-block" bindtap="onRunProbes" disabled="{{running}}">运行全部探针</button>
+      <view wx:if="{{probeSummary}}" class="card mono res">{{probeSummary}}</view>
+      <view class="card probe" wx:for="{{probeRows}}" wx:key="id">
+        <view class="row-between">
+          <view class="name">{{item.title || item.id}}</view>
+          <view class="st st-{{item.status}}">{{item.status}}</view>
+        </view>
+        <view class="mono small">{{item.detail}}</view>
+      </view>
+    </view>
+
+    <!-- 日志 -->
+    <view class="section">
+      <view class="sec-title">运行日志</view>
+      <view class="card mono log">{{log || '（空）'}}</view>
+    </view>
+  </block>
+</view>

@@ -1,0 +1,222 @@
+// test — 独立测试页（仅开发态可用，入口在首页自测区末尾）。
+//
+// 内容：
+//   1) 测试项：core/worker-tests.js 的注册表（内核加载 / 解析冒烟 / DWG / 内存探针 / 取证）
+//   2) 示例模型：9 个格式示例 → 查看器
+//   3) 模拟聊天转发（dev）
+//   4) 特性探针：core/probes.js（WXWebAssembly 特性矩阵，逐项落盘、崩溃可恢复）
+//
+// 新增测试：在 core/worker-tests.js 的 TESTS 里加一项即可，本页自动出现入口。
+const debug = require('../../core/debug');
+const history = require('../../core/history');
+const { detectFormat, writeBufferToUserData } = require('../../core/file-intake');
+const samples = require('../../assets/samples');
+const workerTests = require('../../core/worker-tests');
+const probes = require('../../core/probes');
+const log = require('../../core/log');
+
+const SAMPLE_KEYS = ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf', 'plan.dwg', 'solid.dwg', 'box.gltf', 'box.glb'];
+
+function strToBuf(s) {
+  const a = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 0xff;
+  return a.buffer;
+}
+
+function fmtResult(r) {
+  if (!r) return '';
+  if (!r.ok && r.error) return 'FAIL: ' + r.error;
+  const parts = [];
+  if (r.ms != null) parts.push(r.ms + 'ms');
+  if (r.initMs != null) parts.push('init ' + r.initMs + 'ms');
+  if (r.parseMs != null) parts.push('parse ' + r.parseMs + 'ms');
+  if (r.wire) parts.push('wire=' + r.wire);
+  if (r.kernel) parts.push('kernel=' + JSON.stringify(r.kernel).slice(0, 120));
+  if (r.measures) parts.push('measures=' + JSON.stringify(r.measures).slice(0, 160));
+  if (r.entityCount != null) parts.push('entities=' + r.entityCount);
+  if (r.solids != null) parts.push('solids=' + r.solids);
+  if (r.checks) {
+    const bad = r.checks.filter((c) => !c.ok);
+    parts.push('golden ' + (r.checks.length - bad.length) + '/' + r.checks.length + (bad.length ? ' 不符: ' + bad.map((b) => b.field).join(',') : ''));
+  }
+  if (r.result) parts.push('result=' + JSON.stringify(r.result).slice(0, 160));
+  if (r.trailCount != null) parts.push('trail=' + r.trailCount + ' 条' + (r.unfinished ? ' · 有未完成标记' : ''));
+  return (r.ok ? 'PASS: ' : 'FAIL: ') + parts.join(' · ');
+}
+
+Page({
+  data: {
+    blocked: false,
+    envText: '',
+    tests: [],
+    probeRows: [],
+    probeSummary: '',
+    restoring: false,
+    running: false,
+    log: '',
+  },
+
+  onLoad() {
+    // 自测 UI 必须挂 isDebug 开关（AGENTS §4）：体验版/正式版即使被导航进来也不可用
+    if (!debug.isDebug()) {
+      this.setData({ blocked: true });
+      return;
+    }
+    const env = probes.envInfo();
+    this.setData({
+      envText: [env.platform, env.system, 'SDK ' + env.SDKVersion, '微信 ' + env.version, env.envVersion].filter(Boolean).join(' · '),
+      tests: workerTests.TESTS.map((t) => ({ id: t.id, title: t.title, desc: t.desc, danger: !!t.danger, status: '', summary: '' })),
+    });
+    this.restoreProbes();
+  },
+
+  // ── 测试项 ──
+  async onRunTest(e) {
+    if (this.data.running) return;
+    const id = e.currentTarget.dataset.id;
+    const t = workerTests.TESTS.filter((x) => x.id === id)[0];
+    if (!t) return;
+    // 危险测试（内存探针）先确认：真机可能被杀
+    if (t.danger) {
+      const go = await this.confirm('该测试为压力探针，真机（尤其 iOS）可能触发进程被杀，且运行期间不可中断。继续？');
+      if (!go) return;
+    }
+    this.setData({ running: true });
+    this.markTest(id, 'running', '运行中…');
+    this.appendLog('▶ ' + t.title);
+    const t0 = Date.now();
+    let res;
+    try {
+      res = await workerTests.runTest(id, {
+        onStage: (m) => {
+          const s = m.kind === 'diag' ? 'diag ' + JSON.stringify(m.diag).slice(0, 80) : m.stage + (m.pct != null ? ' ' + m.pct + '%' : '');
+          this.markTest(id, 'running', s);
+        },
+      });
+    } catch (err) {
+      res = { ok: false, error: (err && err.message) || String(err) };
+    }
+    const summary = fmtResult(res);
+    this.markTest(id, res && res.ok ? 'pass' : 'fail', summary);
+    this.appendLog('  ' + summary + ' (' + (Date.now() - t0) + 'ms)');
+    this.lastResult = res;
+    this.setData({ running: false });
+  },
+
+  markTest(id, status, summary) {
+    const tests = this.data.tests.map((t) => (t.id === id ? Object.assign({}, t, { status, summary }) : t));
+    this.setData({ tests });
+  },
+
+  confirm(content) {
+    return new Promise((resolve) => {
+      wx.showModal({ title: '确认', content, success: (r) => resolve(!!r.confirm), fail: () => resolve(false) });
+    });
+  },
+
+  appendLog(line) {
+    const log = (this.data.log ? this.data.log + '\n' : '') + line;
+    this.setData({ log: log.length > 4000 ? log.slice(-4000) : log });
+  },
+
+  copyLast() {
+    if (!this.lastResult) return this.toast('还没有测试结果');
+    wx.setClipboardData({ data: JSON.stringify(this.lastResult, null, 2), success: () => this.toast('已复制结果 JSON') });
+  },
+
+  clearLog() { this.setData({ log: '' }); },
+
+  // ── 特性探针 ──
+  async onRunProbes() {
+    if (this.data.running) return;
+    this.setData({ running: true, probeRows: [], probeSummary: '运行中…' });
+    this.appendLog('▶ 特性探针（逐项落盘，崩溃后可恢复）');
+    let env;
+    try {
+      env = await probes.runAll((id, status) => {
+        const rows = this.data.probeRows.slice();
+        const i = rows.findIndex((r) => r.id === id);
+        const rec = { id, status };
+        if (i >= 0) rows[i] = Object.assign({}, rows[i], rec); else rows.push(rec);
+        this.setData({ probeRows: rows, probeSummary: '运行中… ' + id + ' ' + status });
+      });
+      const rows = env.results.map((r) => ({
+        id: r.id, title: r.title,
+        status: r.skipped ? 'skip' : (r.info ? 'info' : (r.ok ? 'pass' : 'fail')),
+        detail: r.skipped ? '跳过：' + (r.reason || '') : (r.error || JSON.stringify(r.detail || r.conclusion || r.value || '').slice(0, 160)),
+        ms: r.ms,
+      }));
+      this.setData({
+        probeRows: rows,
+        probeSummary: 'PASS ' + env.summary.pass + '/' + env.summary.total +
+          ' · 信息项 ' + env.summary.informational + ' · 跳过 ' + env.summary.skipped,
+      });
+      this.lastResult = env;
+      this.appendLog('  探针 PASS ' + env.summary.pass + '/' + env.summary.total);
+    } catch (e) {
+      this.setData({ probeSummary: 'FAIL: ' + ((e && e.message) || e) });
+      this.appendLog('  探针 FAIL: ' + ((e && e.message) || e));
+    } finally {
+      this.setData({ running: false });
+    }
+  },
+
+  restoreProbes() {
+    const saved = probes.restore();
+    if (!saved || !saved.results || !saved.results.length) return;
+    const rows = saved.results.map((r) => ({
+      id: r.id, title: r.title,
+      status: r.skipped ? 'skip' : (r.info ? 'info' : (r.ok ? 'pass' : 'fail')),
+      detail: r.error || JSON.stringify(r.detail || r.conclusion || r.value || '').slice(0, 120),
+      ms: r.ms,
+    }));
+    this.setData({ probeRows: rows, probeSummary: '上次结果（' + saved.at + ' · ' + saved.platform + '）' });
+  },
+
+  // ── 示例 / 转发 ──
+  async onLoadSample(e) {
+    const key = e.currentTarget.dataset.key;
+    const s = samples[key];
+    if (!s) return this.toast('示例不可用');
+    this.setData({ running: true });
+    let format = '';
+    try {
+      format = detectFormat('.' + key.split('.').pop());
+      const name = key.replace(/\./g, '_') + '.' + format;
+      let buf;
+      if (s.text != null) buf = strToBuf(s.text);
+      else if (s.b64) buf = wx.base64ToArrayBuffer(s.b64);
+      else throw new Error('示例数据缺失');
+      const { savedPath } = await writeBufferToUserData(buf, name, format);
+      history.add({ name, format, size: buf.byteLength, ts: Date.now(), savedPath });
+      wx.navigateTo({ url: this.viewerUrl(savedPath, name, format, buf.byteLength, 'sample') });
+    } catch (err) {
+      this.toast((err && err.message) || '加载示例失败');
+      log.event('file.read', { phase: 'test-write', ext: format, timeout: 0, err: (err && err.message) || String(err) });
+    } finally {
+      this.setData({ running: false });
+    }
+  },
+
+  async onForwardTest() {
+    this.setData({ running: true });
+    try {
+      const s = samples['box.step'];
+      const buf = strToBuf(s.text);
+      const { savedPath } = await writeBufferToUserData(buf, 'fwd.step', 'step');
+      const app = getApp();
+      app.globalData.forwardMaterial = { type: 'application/step', name: 'fwd.step', path: savedPath, size: buf.byteLength };
+      wx.reLaunch({ url: '/pages/viewer/index' });
+    } catch (e) {
+      this.toast((e && e.message) || '模拟转发失败');
+    } finally {
+      this.setData({ running: false });
+    }
+  },
+
+  viewerUrl(savedPath, name, format, size, source) {
+    return `/pages/viewer/index?savedPath=${encodeURIComponent(savedPath)}&name=${encodeURIComponent(name || '')}&format=${format || ''}&size=${size || 0}&source=${source || 'local'}`;
+  },
+
+  toast(msg, dur) { if (msg) wx.showToast({ title: msg, icon: 'none', duration: dur || 2200 }); },
+});
