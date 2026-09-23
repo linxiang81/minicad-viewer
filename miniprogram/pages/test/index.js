@@ -10,6 +10,7 @@
 const debug = require('../../core/debug');
 const history = require('../../core/history');
 const { detectFormat, writeBufferToUserData } = require('../../core/file-intake');
+const { createDiag, readTrail, readUnfinishedRun } = require('../../core/diag');
 const samples = require('../../assets/samples');
 const workerTests = require('../../core/worker-tests');
 const probes = require('../../core/probes');
@@ -54,6 +55,8 @@ Page({
     restoring: false,
     running: false,
     log: '',
+    diagHas: false,
+    diagText: '',
   },
 
   onLoad() {
@@ -68,6 +71,38 @@ Page({
       tests: workerTests.TESTS.map((t) => ({ id: t.id, title: t.title, desc: t.desc, danger: !!t.danger, status: '', summary: '' })),
     });
     this.restoreProbes();
+    this.refreshDiag();
+  },
+
+  onShow() { if (!this.data.blocked) this.refreshDiag(); },
+
+  // 崩溃取证：首页不再提示，改在测试页底部展示（崩溃后重进本页即可看到并复制）
+  refreshDiag() {
+    const unfinished = readUnfinishedRun();
+    // 摘要显示最后【进入】的高风险阶段与告警次数（轨迹末尾可能是告警/错误，不是阶段）
+    const trail = unfinished ? readTrail() : [];
+    const lastStage = trail.filter((x) => x && x.kind === 'stage' && x.phase === 'enter').slice(-1)[0];
+    const warnCount = trail.filter((x) => x && x.kind === 'warning').length;
+    let text = lastStage ? `最后进入阶段：${lastStage.stage}` : '未记录到阶段';
+    if (warnCount > 0) text += ` · 内存告警 ${warnCount} 次`;
+    this.setData({
+      diagHas: !!unfinished,
+      diagText: unfinished ? `上次加载未正常结束 · ${text}` : '本次会话未记录到未完成的加载',
+    });
+  },
+
+  // 复制崩溃前诊断（持久化轨迹 + 告警 + 设备信息），不依赖查看器页面存活
+  copyDiag() {
+    const evidence = {
+      unfinished: readUnfinishedRun(),
+      device: createDiag({ scope: 'main' }).toJSON().device,
+      trail: readTrail(),
+    };
+    wx.setClipboardData({
+      data: JSON.stringify(evidence),
+      success: () => this.toast('诊断信息已复制，请粘贴发给开发者', 2600),
+      fail: () => this.toast('复制失败'),
+    });
   },
 
   // ── 测试项 ──

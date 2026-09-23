@@ -68,5 +68,17 @@
       <view class="sec-title">运行日志</view>
       <view class="card mono log">{{log || '（空）'}}</view>
     </view>
+
+    <!-- 崩溃诊断：原首页顶部提示条迁移至此（首页不再做任何崩溃提示） -->
+    <view class="section">
+      <view class="sec-title">崩溃诊断</view>
+      <view class="card diag {{diagHas ? 'diag-on' : ''}}">
+        <view class="{{diagHas ? 'diag-title' : 'muted'}}">{{diagText}}</view>
+      </view>
+      <view class="row gap">
+        <button class="btn btn-ghost btn-block" bindtap="copyDiag">复制错误信息</button>
+        <button class="btn btn-ghost btn-block" bindtap="refreshDiag">刷新</button>
+      </view>
+    </view>
   </block>
 </view>

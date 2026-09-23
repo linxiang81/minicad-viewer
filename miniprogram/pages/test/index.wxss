@@ -18,3 +18,6 @@
 .st-skip, .st-info { color: var(--fg-mute, var(--fg-dim)); }
 .btn-danger { background: var(--danger); }
 .log { font-size: 22rpx; color: var(--fg-dim); white-space: pre-wrap; word-break: break-all; max-height: 480rpx; overflow: auto; }
+/* 崩溃诊断（原首页顶部提示条迁移至此） */
+.diag-on { background: rgba(239, 68, 68, 0.08); border-color: var(--danger); }
+.diag-title { color: var(--danger); font-size: 26rpx; font-weight: 600; word-break: break-all; }

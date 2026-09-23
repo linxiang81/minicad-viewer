@@ -51,6 +51,9 @@ async function waitTest(page, id, timeoutMs) {
     await mini.reLaunch('/pages/welcome/index');
     await sleep(1200);
     const home = await mini.currentPage();
+    const hd = await home.data();
+    // 首页不应再有崩溃提示（已迁到测试页底部）：hasDiag/diagText 不应存在
+    const homeBannerGone = hd.hasDiag === undefined && hd.diagText === undefined;
     await home.callMethod('goTestPage');
     await sleep(1500);
     const page = await mini.currentPage();
@@ -60,12 +63,15 @@ async function waitTest(page, id, timeoutMs) {
       path: page.path,
       blocked: d.blocked,
       envText: d.envText,
+      diagText: d.diagText,
+      diagHas: d.diagHas,
+      homeBannerGone,
       testIds: (d.tests || []).map((t) => t.id),
-      ok: d.blocked === false && (d.tests || []).length >= 8 && !!d.envText,
+      ok: d.blocked === false && (d.tests || []).length >= 8 && !!d.envText && !!d.diagText && homeBannerGone,
     };
     out.steps.push({ step: 'enter', ...step1 });
-    console.log('enter:', JSON.stringify({ blocked: step1.blocked, tests: step1.testIds.length, env: step1.envText }));
-    if (!step1.ok) throw new Error('测试页未正确渲染（blocked=' + d.blocked + ' tests=' + step1.testIds.length + '）');
+    console.log('enter:', JSON.stringify({ blocked: step1.blocked, tests: step1.testIds.length, env: step1.envText, diag: step1.diagText, homeBannerGone }));
+    if (!step1.ok) throw new Error('测试页未正确渲染或首页仍在提示（blocked=' + d.blocked + ' tests=' + step1.testIds.length + ' diag=' + !!d.diagText + ' homeBannerGone=' + homeBannerGone + '）');
 
     // 2) 内核两阶段加载
     await page.callMethod('onRunTest', { currentTarget: { dataset: { id: 'kernel-load' } } });
@@ -92,7 +98,26 @@ async function waitTest(page, id, timeoutMs) {
     out.steps.push({ step: 'probes', summary: probeSummary });
     console.log('probes:', probeSummary);
 
-    const ok = step1.ok && kt.status === 'pass' && pt.status === 'pass' && /^PASS/.test(probeSummary);
+    // 5) 崩溃诊断：模拟未完成标记 → 测试页底部应展示并可复制（无需真崩溃）
+    await mini.callWxMethod('setStorageSync', 'diag.unfinishedRun', { at: Date.now(), pid: 'sim', name: 'sim.step', format: 'step' });
+    await mini.callWxMethod('setStorageSync', 'diag.stageTrail', [
+      { at: Date.now(), kind: 'stage', phase: 'enter', stage: 'import' },
+      { at: Date.now(), kind: 'warning', level: 2 },
+    ]);
+    await mini.reLaunch('/pages/test/index');
+    await sleep(1500);
+    const dp = await mini.currentPage();
+    const dd = await dp.data();
+    const crashOk = dd.diagHas === true
+      && /最后进入阶段：import/.test(dd.diagText || '')
+      && /内存告警 1 次/.test(dd.diagText || '');
+    out.steps.push({ step: 'crash-diag', diagHas: dd.diagHas, diagText: dd.diagText, ok: crashOk });
+    console.log('crash-diag:', dd.diagHas, '|', dd.diagText);
+    // 清理模拟标记（不留副作用）
+    await mini.callWxMethod('removeStorageSync', 'diag.unfinishedRun');
+    await mini.callWxMethod('removeStorageSync', 'diag.stageTrail');
+
+    const ok = step1.ok && kt.status === 'pass' && pt.status === 'pass' && /^PASS/.test(probeSummary) && crashOk;
     out.ok = ok;
     console.log(ok ? 'TEST_PAGE_PASS' : 'TEST_PAGE_FAIL');
   } catch (e) {
