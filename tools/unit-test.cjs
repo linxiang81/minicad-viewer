@@ -694,7 +694,9 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-DIAG G2 不在默认批次（20 万次 churn 会拖死/打断整批诊断）', diag.indexOf('G2') < 0, diag);
   ok('R-DIAG G2 仍可按名单独运行', experimentList('G2').join() === 'G2', experimentList('G2'));
   ok('R-DIAG B2 排在 B3 之前（import 先测，才知道崩不崩在读取）', diag.indexOf('B2') < diag.indexOf('B3'), diag);
-  ok('R-DIAG ALL 批次仍含全部 6 项', experimentList('ALL').length === 6, experimentList('ALL'));
+  ok('R-DIAG ALL 批次仍含全部 7 项（新增 B8 只跑到 measure）', experimentList('ALL').length === 7, experimentList('ALL'));
+  ok('R-DIAG ALL 批次不含 B7（它需要 B5/B6 缓存且会创建 WebGL，放进默认批次必失败）',
+    experimentList('ALL').indexOf('B7') < 0, experimentList('ALL'));
   ok('R-DIAG 指定单项只跑那一项', experimentList('B2').join() === 'B2', experimentList('B2'));
 }
 
@@ -867,6 +869,43 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const vjs = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
   ok('R-AREA buildModelInfoTexts 提供 hasVol/hasArea/hasLength 三个信号',
     /hasVol:/.test(vjs) && /hasArea:/.test(vjs) && /hasLength:/.test(vjs), 'missing flags');
+}
+
+// ── R-B8：只跑到 measure 的诊断实验（量化 §1.17 在真实文件上的收益）──
+// B2 只跑 import，产不出 measure；B3 要连跑四段且在 iOS 上两次没写出回执。
+// B8 只跑两段，且必须排在 B3 之前 —— 排在后面的东西，进程一死就拿不到。
+// 编号是 B8 不是 B7：B7 已被「用缓存结果仅渲染」的显示验证占用，撞名会让默认批次
+// 去跑一个需要 B5/B6 缓存、且会创建 WebGL 的实验。
+{
+  const diag = experimentList('DIAG');
+  ok('R-B8 默认诊断批次含 B8', diag.indexOf('B8') >= 0, diag.join());
+  ok('R-B8 B8 排在 B3 之前（贵的实验死在后面也不能影响便宜读数）',
+    diag.indexOf('B8') >= 0 && diag.indexOf('B3') > diag.indexOf('B8'), diag.join());
+  ok('R-B8 B8 可单独运行', experimentList('B8').join() === 'B8', experimentList('B8').join());
+  ok('R-B8 G2 仍不在默认批次（20 万次 churn 会拖死整批）',
+    diag.indexOf('G2') < 0 && experimentList('ALL').indexOf('G2') < 0, diag.join());
+  ok('R-B8 B7 不在默认批次（渲染验证需 B5/B6 缓存且会创建 WebGL）',
+    experimentList('ALL').indexOf('B7') < 0, experimentList('ALL').join());
+
+  const vsrc = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
+  // 抠出 B8 的分支再匹配：只写 /B8/ 会匹配到注释与别处
+  const b8 = /\} else if \(name === 'B8'\) \{([\s\S]*?)\n        \} else if/.exec(vsrc);
+  ok('R-B8 B8 分支可从源码解析（正则失配即视为解析失败）', !!b8, b8 ? 'ok' : 'not found');
+  ok('R-B8 B8 用 stopAfter:measure（不是 import —— 那测不到 measure）',
+    !!b8 && /stopAfter:\s*'measure'/.test(b8[1]), b8 ? b8[1].trim().slice(0, 120) : 'not found');
+  ok('R-B8 B8 取回 diagnostics.stages（不取就等于白跑一趟：耗时不在 stats 里）',
+    !!b8 && /rep\.stages\s*=/.test(b8[1]) && /diagnostics/.test(b8[1]), b8 ? 'ok' : 'not found');
+  // B2 曾用 readFileText 把 GL13035 读成 0 字节，把「读失败」伪装成「解析失败」。
+  // B8 必须走生产读法，即不得出现在 probeOnly 名单里。
+  const po = /const probeOnly = \[([^\]]*)\]/.exec(vsrc);
+  ok('R-B8 B8 不在 probeOnly 里（否则不读文件，拿不到真文件数据）',
+    !!po && po[1].indexOf("'B8'") < 0, po ? po[1] : 'not found');
+  // ⚠️ 与 §1.16 直接相关：area/length 现在靠 edges/faces 阶段逐项求和，
+  // 而 stopAfter='measure' 在那之前就收尾 ⇒ 必须走整形状兜底，否则 B8 报出 null 是假象。
+  const pwsrc = fs.readFileSync(path.join(ROOT, 'workers', 'parse-worker.js'), 'utf8');
+  ok('R-B8 stopAfter=measure 走整形状兜底（否则 B8 的 area/length 为 null 且看不出是兜底）',
+    /needWholeShapeArea\s*=\s*\(\s*stopAfter === 'measure'\s*\)/.test(pwsrc),
+    /needWholeShapeArea\s*=[^;]*/.exec(pwsrc) || 'not found');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

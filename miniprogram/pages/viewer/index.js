@@ -1027,6 +1027,18 @@ Page({
           // 阶段计时在 diagnostics.stages。不取就等于白跑一趟。
           rep.stages = (r.diagnostics && r.diagnostics.stages) || null;
           rep.wasmBytes = (r.diagnostics && r.diagnostics.memory && r.diagnostics.memory.bytes) || null;
+        } else if (name === 'B8') {
+          // 只跑到 measure 就停（import + measure 两段），回执的 stages 里就有 measure 毫秒数。
+          // 编号 B8 而非 B7：B7 已被「用缓存结果仅渲染」的显示验证占用（viewer/index.js:914），
+          // 撞名会让默认批次去跑一个需要先有 B5/B6 缓存、且会创建 WebGL 的实验。
+          // 存在的理由：B3 要连跑四段，在 iOS 上两次没写出回执；而「整改后 measure 省了多少」
+          // 只需要前两段。放在 B3 之前 —— 排在后面的东西，进程一死就拿不到。
+          const r = await bridge.parse({ fileName: p.name, method, text, stopAfter: 'measure' });
+          rep.stage = r.stage; rep.stats = r.stats || null; rep.ok = true;
+          // 耗时不在 stats 里：finishEarly('measure', …) 的 stats 只有 measures/bbox，
+          // 阶段计时在 diagnostics.stages。不取就等于白跑一趟。
+          rep.stages = (r.diagnostics && r.diagnostics.stages) || null;
+          rep.wasmBytes = (r.diagnostics && r.diagnostics.memory && r.diagnostics.memory.bytes) || null;
         } else if (name === 'B3') {
           const r = await bridge.parse({ fileName: p.name, method, text, stopAfter: 'faces' });
           rep.stage = r.stage; rep.stats = r.stats || null; rep.ok = true;
