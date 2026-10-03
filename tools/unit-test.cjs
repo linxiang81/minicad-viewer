@@ -509,5 +509,44 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   ok('R5 无活跃桥时 released=false', r3 && r3.released === false, r3);
 }
 
+// ── 护栏 R2：进 Worker 前的单趟扫描器（预算预判）──
+{
+  const { estimateStep, evaluate } = require(path.join(ROOT, 'core/budget.js'));
+  const step = (n) => Array.from({ length: n }, (_, i) => '#' + (i + 1) + ' = ADVANCED_FACE(\'PLANE\',(#1));').join('\n');
+
+  ok('R2 扫描器统计实体行与 ADVANCED_FACE',
+    estimateStep(step(7), 0).entities === 7 && estimateStep(step(7), 0).faces === 7,
+    estimateStep(step(7), 0));
+
+  ok('R2 只统计 ADVANCED_FACE（不把其它实体算成面）',
+    estimateStep("#1 = MANIFOLD_SOLID_BREP('x');\n#2 = ADVANCED_FACE('PLANE',(#2));\n#3 = CYLINDRICAL_SURFACE('',#1);", 0).entities === 3
+    && estimateStep("#1 = MANIFOLD_SOLID_BREP('x');\n#2 = ADVANCED_FACE('PLANE',(#2));\n#3 = CYLINDRICAL_SURFACE('',#1);", 0).faces === 1,
+    estimateStep("#1 = MANIFOLD_SOLID_BREP('x');\n#2 = ADVANCED_FACE('PLANE',(#2));\n#3 = CYLINDRICAL_SURFACE('',#1);", 0));
+
+  ok('R2 CRLF 与缩进不影响计数',
+    estimateStep("#1 = ADVANCED_FACE('P');\r\n  #2 = ADVANCED_FACE('P');\r\n", 0).entities === 2
+    && estimateStep("#1 = ADVANCED_FACE('P');\r\n  #2 = ADVANCED_FACE('P');\r\n", 0).faces === 2);
+
+  ok('R2 空文件/空串/非字符串不崩',
+    estimateStep('', 0).entities === 0 && estimateStep(null, 0).entities === 0
+    && estimateStep(undefined, 0).chars === 0, estimateStep(null, 0));
+
+  ok('R2 超长行不崩且计数正确（不做行缓冲分配）',
+    estimateStep('#1 = ADVANCED_FACE(\'' + 'x'.repeat(200000) + '\');\n#2 = ADVANCED_FACE(\'P\');', 0).entities === 2);
+
+  ok('R2 非实体行的 # 不被误计（# 注释、无数字、无 =）',
+    estimateStep('# a comment\n##\n#12\n#12 \n#abc = X;\n#5 = ADVANCED_FACE(\'P\');', 0).entities === 1
+    && estimateStep("# a comment\n##\n#12\n#12 \n#abc = X;\n#5 = ADVANCED_FACE('P');", 0).faces === 1,
+    estimateStep("# a comment\n##\n#12\n#12 \n#abc = X;\n#5 = ADVANCED_FACE('P');", 0));
+
+  ok('R2 size 缺省时用字符数兜底', estimateStep('#1 = X;', undefined).bytes === 7, estimateStep('#1 = X;', undefined));
+
+  // 阈值未标定 → 必须「只报告不拦截」，否则会误伤 1.STEP 这类已知成功点
+  const ev = evaluate(step(3), 1000);
+  ok('R2 阈值未标定时不拦截任何文件（不误伤已知成功点）',
+    ev.calibrated === false && ev.over === false, ev);
+  ok('R2 evaluate 如实回报扫描结果', ev.estimated.entities === 3 && ev.estimated.bytes === 1000, ev.estimated);
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

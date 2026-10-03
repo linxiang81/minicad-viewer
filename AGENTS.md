@@ -164,7 +164,8 @@ miniprogram/                 # 产品工程（唯一可写处）
 node mvp\tools\size-guard.mjs
 
 # 拆分产物 Node 联调（两阶段实例化 + Golden 校验；改动 glue/加载逻辑后必跑）
-node mvp\tools\p05-node-test.mjs --ext mvp\occt-trim\dist-split-ext
+# 注意：--ext 相对 mvp/tools/ 解析，且默认值就是 dist-split-ext，直接不带参数即可
+node mvp\tools\p05-node-test.mjs
 
 # DevTools 自动化验证（需 DevTools 开启「服务端口」；suite: all|probes|g2|g3|gate0|gate05|split）
 node mvp\tools\automator-full.cjs --suite split

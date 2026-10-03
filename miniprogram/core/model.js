@@ -6,6 +6,7 @@ const { parseSTL } = require('./stl-parser');
 const { parseDXF } = require('./dxf-parser');
 const { parseGLTF } = require('./gltf-parser');
 const { translate } = require('./errors');
+const budgetMod = require('./budget');
 
 function emptyEdges() { return []; }
 
@@ -168,6 +169,9 @@ async function loadModel({ savedPath, name, format, size, bridge, profile }) {
     throw new Error('STEP_READ_EMPTY: 文件内容为空或读取异常');
   }
   const method = format === 'brep' ? 'fromBREP' : 'importStep';
+  // 进 Worker 前的廉价预判（护栏 R2）：当前阈值未标定，故只报告不拦截。
+  // 结果随 metadata 上报，供日志/诊断与后续标定使用。
+  const budget = budgetMod.evaluate(text, size);
   if (!bridge.isReady()) {
     await bridge.ensureReady();
   }
@@ -191,6 +195,7 @@ async function loadModel({ savedPath, name, format, size, bridge, profile }) {
   res.metadata.format = format === 'brep' ? 'BREP' : 'STEP';
   // lite 标记兜底：Worker 未回传时以入参为准（viewer 据此关闭边/面拾取入口）
   if (res.metadata.lite == null) res.metadata.lite = profile === 'lite';
+  res.metadata.estimated = budget.estimated;
   res.timings = { readMs, parseMs };
   return res;
 }
