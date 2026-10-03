@@ -21,3 +21,8 @@
 /* 崩溃诊断（原首页顶部提示条迁移至此） */
 .diag-on { background: rgba(239, 68, 68, 0.08); border-color: var(--danger); }
 .diag-title { color: var(--danger); font-size: 26rpx; font-weight: 600; word-break: break-all; }
+/* bench 被测调用选择器（换调用用来判别「调用路径都慢」还是「GProp 特有」） */
+.callrow { flex-wrap: wrap; margin-top: 10rpx; }
+.callbtns { display: flex; flex-wrap: wrap; gap: 10rpx; }
+.callbtn { font-size: 24rpx; padding: 8rpx 20rpx; border-radius: 999rpx; border: 2rpx solid var(--border); color: var(--fg-dim); background: transparent; }
+.callbtn-on { color: var(--accent); border-color: var(--accent); }

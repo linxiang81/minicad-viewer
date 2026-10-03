@@ -417,7 +417,9 @@ function createBridge() {
 
   // 吞吐探针：Worker 侧固定时长纯计算回执 ops/s，主线程侧同时采集心跳 maxGapMs/ticks。
   // 一次运行同时判 H3（解释器吞吐）与 H6（Worker 是否真并行）——这是判定链里成本最低的一步。
-  function benchProbe(text, ms) {
+  // call：换被测内核调用（getVolume / getShapeType / getLength / getSurfaceArea / getBoundingBox），
+  // 用于判别「iOS 上所有 embind 调用都慢」还是「只有 GProp 那类慢」。
+  function benchProbe(text, ms, call) {
     if (state === 'closed') return Promise.reject(new Error('桥接层已关闭，不能复用'));
     if (state !== 'ready') return Promise.reject(new Error('3D 内核未就绪'));
     const id = nextId++;
@@ -427,7 +429,7 @@ function createBridge() {
       // 这正是我们要测的量；起晚了会丢掉「起点→首个 tick」这段空档。
       pending.set(id, { resolve, reject, timer: null, heartbeat: startHeartbeat() });
       try {
-        worker.postMessage({ type: 'bench-probe', id, text, ms });
+        worker.postMessage({ type: 'bench-probe', id, text, ms, call });
       } catch (e) {
         settlePending(id, false, new Error('发送吞吐探针失败：' + (e && e.message)));
       }

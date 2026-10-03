@@ -39,8 +39,16 @@ function fmtResult(r) {
   // 吞吐探针：ops/s 是 H3 的量，心跳 maxGapMs/ticks 是 H6 的量，两者必须一起看
   if (r.opsPerSec != null) {
     parts.push('ops/s=' + (Math.round(r.opsPerSec * 10) / 10));
+    if (r.call) parts.push('call=' + r.call);
     if (r.avgUsPerOp != null) parts.push('avg=' + (Math.round(r.avgUsPerOp * 100) / 100) + 'µs');
     if (r.iterations != null) parts.push('n=' + r.iterations);
+  }
+  // 运行内吞吐曲线：只看首尾两点就能判「有没有爬升」（分层编译会表现为 µs/op 明显下降）
+  if (r.checkpoints && r.checkpoints.length >= 2) {
+    const c = r.checkpoints;
+    const f = c[0], l = c[c.length - 1];
+    parts.push('曲线 ' + f.usPerOp + '→' + l.usPerOp + 'µs/op（' + c.length + '点，'
+      + (l.usPerOp < f.usPerOp * 0.9 ? '有爬升' : '持平') + '）');
   }
   if (r.timerZeroDiffRatio != null) {
     parts.push('计时器零差=' + (Math.round(r.timerZeroDiffRatio * 1000) / 10) + '%'
@@ -81,7 +89,10 @@ Page({
     const env = probes.envInfo();
     this.setData({
       envText: [env.platform, env.system, 'SDK ' + env.SDKVersion, '微信 ' + env.version, env.envVersion].filter(Boolean).join(' · '),
-      tests: workerTests.TESTS.map((t) => ({ id: t.id, title: t.title, desc: t.desc, danger: !!t.danger, status: '', summary: '' })),
+      tests: workerTests.TESTS.map((t) => ({
+        id: t.id, title: t.title, desc: t.desc, danger: !!t.danger, status: '', summary: '',
+        calls: t.calls || null, call: t.call || null,
+      })),
     });
     this.restoreProbes();
     this.refreshDiag();
@@ -157,6 +168,9 @@ Page({
         },
       };
       if (picked != null && t.ctxKey) ctx[t.ctxKey] = picked * (t.ctxScale || 1);
+      // bench 探针的被测调用由页面上的一排按钮选：换调用用来判别
+      // 「所有 embind 调用都慢」还是「只有 GProp 那类慢」
+      if (t.call) ctx.call = t.call;
       res = await workerTests.runTest(id, ctx);
     } catch (err) {
       res = { ok: false, error: (err && err.message) || String(err) };
@@ -167,6 +181,13 @@ Page({
     this.appendLog('  [' + res._diag.tag + '] ' + summary + ' (' + (Date.now() - t0) + 'ms)');
     this.lastResult = res;
     this.setData({ running: false });
+  },
+
+  // 选择 bench 的被测内核调用（不启动测试，只改选中项）
+  onPickCall(e) {
+    const id = e.currentTarget.dataset.id;
+    const call = e.currentTarget.dataset.call;
+    this.setData({ tests: this.data.tests.map((t) => (t.id === id ? Object.assign({}, t, { call }) : t)) });
   },
 
   markTest(id, status, summary) {

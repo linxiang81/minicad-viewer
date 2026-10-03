@@ -698,6 +698,24 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-DIAG 指定单项只跑那一项', experimentList('B2').join() === 'B2', experimentList('B2'));
 }
 
+// ── R-BENCH：bench 的被测调用清单 ──
+// 主线程选择器（worker-tests.BENCH_CALLS）与 Worker 白名单（parse-worker.BENCH_CALLS）
+// 是两处独立清单（Worker 不能 require core/）。漂移无法用单测直接跨文件比对，
+// 因此防线是 **Worker 侧对未知调用直接报错、不静默回退**；这里守主线程这一侧的契约。
+{
+  const wt = require(path.join(ROOT, 'core/worker-tests.js'));
+  const BENCH_CALLS = wt.BENCH_CALLS;
+  const keys = BENCH_CALLS.map((c) => c.k);
+  const WANT = ['getVolume', 'getShapeType', 'getLength', 'getSurfaceArea', 'getBoundingBox'];
+  ok('R-BENCH 被测调用清单齐全（少一个就少一条判别路径）',
+    WANT.every((k) => keys.indexOf(k) >= 0) && keys.length === WANT.length, keys);
+  ok('R-BENCH 清单无重复项', new Set(keys).size === keys.length, keys);
+  ok('R-BENCH 每项都有非空中文标签（否则选择器上是空白按钮）',
+    BENCH_CALLS.every((c) => c && typeof c.label === 'string' && c.label.length > 0), BENCH_CALLS);
+  const t = wt.TESTS.filter((x) => x.id === 'bench-probe')[0];
+  ok('R-BENCH 注册项带清单且默认项在清单内', !!(t && t.calls && t.call && t.calls.some((c) => c.k === t.call)), t && t.call);
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });

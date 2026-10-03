@@ -233,11 +233,25 @@ async function memoryProbe({ mode = 'grow', targetMB = 64, iterations = 20000, s
   }
 }
 
+// bench 探针可选的被测调用（与 parse-worker 的 BENCH_CALLS 白名单一一对应）
+// 用来判别「iOS 上所有 embind 调用都慢」还是「只有 GProp 那类慢」：
+// getShapeType 是最轻的一档（只读类型），若它也 ~35ms/次 → 是调用路径本身；
+// 若它很快而 getVolume 很慢 → 是 GProp 浮点积分特有的问题。
+const BENCH_CALLS = [
+  { k: 'getVolume', label: '体积' },
+  { k: 'getShapeType', label: '形状类型' },
+  { k: 'getLength', label: '长度' },
+  { k: 'getSurfaceArea', label: '表面积' },
+  { k: 'getBoundingBox', label: '包围盒' },
+];
+
 // ── 吞吐探针：一次运行同时判 H3（解释器吞吐）与 H6（Worker 是否真并行）──
 // Worker 侧回执 ops/s（固定时长纯计算）；主线程侧同时采集心跳 maxGapMs/ticks。
 // 解读：两端各跑一次算 ops/s 比值（iOS 落后 ≥5× 即 H3）；
 //       maxGapMs ≈ bench 时长且 ticks≈0 → H6（一条长任务会冻结整个小程序）。
-async function benchProbeTest({ sampleKey = 'box.step', ms = 3000, onStage } = {}) {
+// call 切换被测调用；checkpoints 是运行内吞吐曲线（每 250ms 一个累计 μs/op 点），
+// 用来判「同一次运行内吞吐有没有爬升」——1s/3s/10s 三档看不出这个，因为每档都是独立进程。
+async function benchProbeTest({ sampleKey = 'box.step', ms = 3000, call = 'getVolume', onStage } = {}) {
   const text = sampleText(sampleKey);
   const t0 = Date.now();
   let bridge = null;
@@ -245,13 +259,16 @@ async function benchProbeTest({ sampleKey = 'box.step', ms = 3000, onStage } = {
   try {
     bridge = await createReadyBridge();
     off = bindProgress(bridge, onStage);
-    const out = await bridge.benchProbe(text, ms);
+    const out = await bridge.benchProbe(text, ms, call);
     const stats = (out && out.stats) || {};
     const hb = (out && out.heartbeat) || null;
     return {
       ok: true,
       mode: 'bench',
       ms: Date.now() - t0,
+      call: stats.call || call,
+      sampleKey,
+      checkpoints: stats.checkpoints || null,
       opsPerSec: stats.opsPerSec,
       avgUsPerOp: stats.avgUsPerOp,
       iterations: stats.iterations,
@@ -309,7 +326,7 @@ const TESTS = [
   { id: 'spin-seconds', title: '内存探针 · spin（可选时长阶梯）', desc: '零分配纯计算跑满指定秒数（15/30/60/90）。区分「墙钟/Watchdog 终止」与「内存终止」：60s 零分配也死 → H1', run: (ctx) => memoryProbe(Object.assign({ mode: 'spin', seconds: 90 }, ctx)), danger: true, durations: [15, 30, 60, 90], unit: '秒', secUnit: true, ctxKey: 'seconds', ctxScale: 1 },
   { id: 'churn-by-time', title: '内存探针 · churn（按时长）', desc: '分配密集跑满指定秒数。与 spin 同时长对照：同时长、同为死 → 指向时间而非分配次数', run: (ctx) => memoryProbe(Object.assign({ mode: 'churn', iterations: 200000, timeBudgetMs: 60000 }, ctx)), danger: true, durations: [30, 60, 90], unit: '秒', secUnit: true, ctxKey: 'timeBudgetMs', ctxScale: 1000 },
   { id: 'mem-grow-ladder', title: '内存探针 · grow（128/256/512MB）', desc: '逐页 touch 涨线性内存，测出本机 wasm 宿主天花板（不采信任何外部数字）', run: (ctx) => memoryProbe(Object.assign({ mode: 'grow', targetMB: 256 }, ctx)), danger: true, durations: [128, 256, 512], unit: 'MB', ctxKey: 'targetMB', ctxScale: 1 },
-  { id: 'bench-probe', title: '吞吐探针 · bench（ops/s + 主线程心跳）', desc: '固定时长纯计算回执 ops/s，同时采集主线程心跳 maxGapMs/ticks。一次同时判 H3（解释器吞吐）与 H6（Worker 是否真并行）', run: (ctx) => benchProbeTest(Object.assign({ ms: 3000 }, ctx)), danger: true, durations: [1000, 3000, 10000], unit: 'ms', ctxKey: 'ms', ctxScale: 1 },
+  { id: 'bench-probe', title: '吞吐探针 · bench（ops/s + 运行内曲线 + 主线程心跳）', desc: '固定时长纯计算回执 ops/s + 每 250ms 一个吞吐曲线点，同时采集主线程心跳。判 H3（吞吐）/ H6（并行）/ 有无分层编译（曲线是否爬升）。可切换被测内核调用：若「形状类型」也慢 → 调用路径本身；若只有体积/表面积慢 → GProp 积分特有', run: (ctx) => benchProbeTest(Object.assign({ ms: 3000 }, ctx)), danger: true, durations: [1000, 3000, 10000], unit: 'ms', ctxKey: 'ms', ctxScale: 1, calls: BENCH_CALLS, call: 'getVolume' },
   { id: 'evidence', title: '取证：未完成轨迹 + 设备信息', desc: '读取持久化诊断轨迹（崩溃后仍可取）', run: () => evidence() },
 ];
 
@@ -319,4 +336,4 @@ async function runTest(id, ctx) {
   return t.run(ctx || {});
 }
 
-module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest };
+module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest, BENCH_CALLS };

@@ -25,6 +25,13 @@
         <view class="row gap">
           <button class="btn {{item.danger ? 'btn-danger' : ''}} btn-block" data-id="{{item.id}}" bindtap="onRunTest" disabled="{{running}}">运行</button>
         </view>
+        <view wx:if="{{item.calls && item.calls.length}}" class="row gap callrow">
+          <view class="muted">被测调用</view>
+          <view class="callbtns">
+            <view wx:for="{{item.calls}}" wx:for-item="c" wx:key="k"
+                  class="callbtn {{item.call === c.k ? 'callbtn-on' : ''}}" data-id="{{item.id}}" data-call="{{c.k}}" bindtap="onPickCall">{{c.label}}</view>
+          </view>
+        </view>
       </view>
       <view class="row gap">
         <button class="btn btn-ghost" bindtap="copyLast">复制最近结果 JSON</button>

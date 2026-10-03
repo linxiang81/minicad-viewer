@@ -20,6 +20,19 @@ let lastEdges = null; // 缓存最近一次解析的边元信息（本线程内�
 let placeholderCalls = 0; // placeholder JS 跳板调用计数（正常应为 0；>0 说明跨模块走了 JS 转发）
 let kernelReadyWasmBytes = null; // kernel-ready 时刻的 wasm 线性内存字节数（实例化阶段占用，与后续增长区分）
 
+// bench 探针可测的内核调用（白名单：不接受任意属性名，避免 task.call 变成任意调用入口）
+// 注：标签只存在于主线程 core/worker-tests.js（BENCH_CALLS），**这里不要再来一份** ——
+// 两份清单漂移时最坏的结果是「选了 A 测了 B」。Worker 侧靠下面的「未知调用直接报错」兜底。
+// getBoundingBox 每次返回一个新 embind 对象（累积 JS 堆），getShapeType 每次返回一个新字符串，
+// 与返回标量的 getVolume/getLength/getSurfaceArea 不同类，读数时不要混在一起比。
+const BENCH_CALLS = {
+  getVolume: true,
+  getShapeType: true,
+  getLength: true,
+  getSurfaceArea: true,
+  getBoundingBox: true,
+};
+
 function post(obj, transfer) {
   try { worker.postMessage(obj, transfer || []); } catch (e) { worker.postMessage(obj); }
 }
@@ -638,9 +651,22 @@ worker.onMessage(function (obj) {
     // 吞吐探针：固定时长纯计算，回执 ops/s —— 判 H3（iOS 解释器吞吐是否是真凶）与 H6（心跳在主线程侧采集）。
     // 与 spin-probe 同一循环体（getVolume 纯计算），但改为按【时长】停止并回执吞吐：
     // 两端机型单次调用耗时不可比，可比的是 ops·s⁻¹（不同手机各跑一次即可算比值）。
-    // 零显式分配、零 embind 对象创建、零形状注册 —— 刻意与 churn 探针分离「执行模型」与「分配量」。
+    // 零显式分配、零形状注册 —— 刻意与 churn 探针分离「执行模型」与「分配量」
+    // （getBoundingBox/getShapeType 会在 embind 侧产出对象/字符串，见 BENCH_CALLS 注释）
+    //
+    // call：可切换被测内核调用。用来判别「iOS 上所有 embind 调用都慢」还是「只有 GProp 那类慢」——
+    // 1.STEP 实测 measure（5 个调用）比值 28.8×，与 bench 纯 getVolume 的 38.7× 同量级，
+    // 但无法区分这 38.7× 是「调用开销」还是「GProp 浮点积分本身」。
+    // getBoundingBox 会返回 embind 对象（每次迭代泄漏一个），与其余「零分配」的调用不同类，单独看。
     try {
       const ms = Math.max(500, Math.min(60000, task.ms || 3000));
+      // 未知调用直接报错，不静默回退到 getVolume：主线程的选择器与本白名单是两处独立清单，
+      // 一旦漂移，静默回退会让「我选了形状类型」却测了体积 —— 测错东西但不报错最难查。
+      if (task.call && !BENCH_CALLS[task.call]) {
+        post({ type: 'error', id: task.id, stage: 'bench-probe', message: '未知被测调用：' + task.call });
+        return;
+      }
+      const call = task.call || 'getVolume';
       // 计时器精度自检：连续两次 Date.now() 差值为 0 说明计时器被降频/粗化，
       // 此时 elapsedMs 系统性偏小 → ops/s 会被高估。必须与 ops/s 一起解读，不可单独引用。
       let zeroDiffs = 0;
@@ -661,19 +687,33 @@ worker.onMessage(function (obj) {
         return;
       }
       const importMs = Date.now() - tImp;
+      const invoke = call === 'getBoundingBox'
+        ? function () { return kernel.getBoundingBox(shapeId, false); }
+        : function () { return kernel[call](shapeId); };
       const benchDiag = createDiag({ scope: 'worker', runId: 'bench-' + task.id });
       const t0 = Date.now();
-      let it = 0, lastReport = 0;
+      let it = 0, lastReport = 0, lastCp = 0;
+      // 运行内吞吐曲线：每 250 ms 记一个「累计 μs/op」点。
+      // 1s/3s/10s 三档的盲区是 iOS 10 秒只跑 275 次 —— 跨档看不出分层编译，
+      // 因为每档都是各自独立进程的稳态值。曲线则能看出**同一次运行内**吞吐有没有爬升。
+      const checkpoints = [];
       while (Date.now() - t0 < ms) {
-        kernel.getVolume(shapeId); // 纯计算，无显式分配
+        invoke();
         it++;
         const el = Date.now() - t0;
+        if (el - lastCp >= 250) {
+          lastCp = el;
+          checkpoints.push({ it, ms: el, usPerOp: Math.round((el * 1000 / it) * 10) / 10 });
+        }
         if (el - lastReport >= 2000) { lastReport = el; post({ type: 'progress', id: task.id, stage: 'bench:' + Math.round(el / 1000) + 's' }); }
       }
       const elapsedMs = Date.now() - t0;
+      // 末点必记：循环退出后不再走上面的采样分支，最后一段没有点就没有曲线末端。
+      if (it > 0) checkpoints.push({ it, ms: elapsedMs, usPerOp: Math.round((elapsedMs * 1000 / it) * 10) / 10 });
       try { kernel.releaseAll(); } catch (_) {}
       const bench = {
         ms,
+        call,
         elapsedMs,
         iterations: it,
         opsPerSec: elapsedMs > 0 ? (it * 1000 / elapsedMs) : null,
@@ -684,6 +724,7 @@ worker.onMessage(function (obj) {
         kernelReadyWasmBytes,
         wasmBytes: wasmMemory ? wasmMemory.buffer.byteLength : null,
         sampleHash: hashText(task.text || ''),
+        checkpoints,
       };
       benchDiag.setGeometry({ placeholderCalls });
       benchDiag.setMemory('wasm', wasmMemory && wasmMemory.buffer);
