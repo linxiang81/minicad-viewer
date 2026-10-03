@@ -52,14 +52,53 @@ function bindProgress(bridge, onStage) {
   return () => { offProg(); offDiag(); };
 }
 
+function appInstance() {
+  try { return getApp(); } catch (e) { return null; }
+}
+
+// ── 内核就绪桥：与 viewer 的 _createReadyBridge 同一套三级兜底 ──
+// 为什么要：secondary wasm 在 **pkg-step 分包里**，Worker 实例化前必须确保分包已
+// **激活**。真机实测（bugfix/oom 轮次）：wx.loadSubpackage 报 success 之后，
+// Worker 里 WXWebAssembly.instantiate 仍可能报 load wasm failed；只有导航到
+// 分包占位页激活后才读得到。
+// 测试页原先直接 createBridge()，于是真机上每个需要内核的测试项都在
+// primary-ready 之后失败 —— 而模拟器因为分包文件就在本地磁盘上，所以测不出来。
+// 每一级失败都先 close 再重建，不留悬挂 Worker；全失败时抛最后一个错误。
+async function createReadyBridge() {
+  const app = appInstance();
+  const make = () => createBridge();
+  const kill = (b) => { try { b.close({ force: true }); } catch (e) { /* ignore */ } };
+  let b = make();
+  try { await b.ensureReady(); return b; } catch (e) { kill(b); }
+  try { if (app && app.ensurePkgStep) await app.ensurePkgStep(); } catch (e) {}
+  b = make();
+  try { await b.ensureReady(); return b; } catch (e) { kill(b); }
+  try { if (app && app.warmupPkgStepByNavigation) await app.warmupPkgStepByNavigation(); } catch (e) {}
+  b = make();
+  try { await b.ensureReady(); return b; } catch (e) { kill(b); throw e; }
+}
+
+// DWG 桥同理：LibreDWG wasm 在 pkg-dwg 分包里，语义与 ensurePkgStep 一致
+async function createReadyDwgBridge() {
+  const app = appInstance();
+  const make = () => createDwgBridge();
+  const kill = (b) => { try { b.dispose(); } catch (e) { /* ignore */ } };
+  let b = make();
+  try { await b.ensureReady(); return b; } catch (e) { kill(b); }
+  try { if (app && app.ensurePkgDwg) await app.ensurePkgDwg(); } catch (e) {}
+  b = make();
+  try { await b.ensureReady(); return b; } catch (e) { kill(b); throw e; }
+}
+
 // ── 测试 1：内核两阶段加载（primary → secondary 填充共享 table → kernel ready）──
 // 直接验证 §3.2 加载序列与 ABI 常量（SHARED_INIT/PH_MAX 改动后必跑）。
 async function kernelLoadTest({ onStage } = {}) {
-  const bridge = createBridge();
-  const off = bindProgress(bridge, onStage);
   const t0 = Date.now();
+  let bridge = null;
+  let off = () => {};
   try {
-    await bridge.ensureReady();
+    bridge = await createReadyBridge();
+    off = bindProgress(bridge, onStage);
     const ms = Date.now() - t0;
     return {
       ok: true,
@@ -70,10 +109,15 @@ async function kernelLoadTest({ onStage } = {}) {
       note: 'kernel-ready 的 instantiateMs/secondaryLoaded/placeholderCalls 见 kernel 字段',
     };
   } catch (e) {
-    return { ok: false, ms: Date.now() - t0, error: (e && e.message) || String(e), stage: bridge.getStage(), fatal: bridge.getFatal() };
+    return {
+      ok: false, ms: Date.now() - t0,
+      error: (e && e.message) || String(e),
+      stage: bridge ? bridge.getStage() : 'bridge-create',
+      fatal: bridge ? bridge.getFatal() : null,
+    };
   } finally {
     off();
-    try { await bridge.close(); } catch (e) { /* ignore */ }
+    if (bridge) { try { await bridge.close(); } catch (e) { /* ignore */ } }
   }
 }
 
@@ -81,11 +125,12 @@ async function kernelLoadTest({ onStage } = {}) {
 async function parseSmokeTest({ sampleKey = 'box.step', onStage } = {}) {
   const text = sampleText(sampleKey);
   const method = sampleKey.indexOf('.brep') >= 0 ? 'fromBREP' : 'importStep';
-  const bridge = createBridge();
-  const off = bindProgress(bridge, onStage);
   const t0 = Date.now();
+  let bridge = null;
+  let off = () => {};
   try {
-    await bridge.ensureReady();
+    bridge = await createReadyBridge();
+    off = bindProgress(bridge, onStage);
     const initMs = Date.now() - t0;
     const t1 = Date.now();
     const res = await bridge.parse({ fileName: sampleKey, method, text, statsOnly: true });
@@ -111,12 +156,18 @@ async function parseSmokeTest({ sampleKey = 'box.step', onStage } = {}) {
       metadata: (res && res.metadata) || null,
       checks,
       golden: sampleKey === 'box.step' ? BOX_GOLDEN : null,
+      // 每阶段耗时：iOS 真机上慢在哪一段（import/measure/edges/faces/tessellate）
+      stages: (bridge.getDiagnostics() && bridge.getDiagnostics().stages) || null,
     };
   } catch (e) {
-    return { ok: false, error: (e && e.message) || String(e), stage: bridge.getStage(), fatal: bridge.getFatal() };
+    return {
+      ok: false, error: (e && e.message) || String(e),
+      stage: bridge ? bridge.getStage() : 'bridge-create',
+      fatal: bridge ? bridge.getFatal() : null,
+    };
   } finally {
     off();
-    try { await bridge.close(); } catch (e) { /* ignore */ }
+    if (bridge) { try { await bridge.close(); } catch (e) { /* ignore */ } }
   }
 }
 
@@ -124,9 +175,10 @@ async function parseSmokeTest({ sampleKey = 'box.step', onStage } = {}) {
 async function dwgSmokeTest({ sampleKey = 'plan.dwg', onStage } = {}) {
   const buf = sampleBuffer(sampleKey);
   const { savedPath } = await writeBufferToUserData(buf, sampleKey.replace(/\./g, '_') + '.dwg', 'dwg');
-  const bridge = createDwgBridge();
   const t0 = Date.now();
+  let bridge = null;
   try {
+    bridge = await createReadyDwgBridge();
     if (onStage) bridge.onProgress((m) => onStage({ kind: 'progress', stage: m.stage, pct: m.pct }));
     const res = await loadModel({ savedPath, name: sampleKey, format: 'dwg', size: buf.byteLength, bridge });
     const ms = (res && res.measures) || {};
@@ -142,9 +194,14 @@ async function dwgSmokeTest({ sampleKey = 'plan.dwg', onStage } = {}) {
       note: 'entityCount>0 即线框几何可用；solids>0 会弹 3D 实体提示',
     };
   } catch (e) {
-    return { ok: false, ms: Date.now() - t0, error: (e && e.message) || String(e), wire: bridge.getWire(), fatal: bridge.getFatal() };
+    return {
+      ok: false, ms: Date.now() - t0,
+      error: (e && e.message) || String(e),
+      wire: bridge ? bridge.getWire() : null,
+      fatal: bridge ? bridge.getFatal() : null,
+    };
   } finally {
-    try { bridge.dispose(); } catch (e) { /* ignore */ }
+    if (bridge) { try { bridge.dispose(); } catch (e) { /* ignore */ } }
   }
 }
 
@@ -153,21 +210,26 @@ async function dwgSmokeTest({ sampleKey = 'plan.dwg', onStage } = {}) {
 // 页面侧必须先弹确认框。探针后 Worker 一律关闭（不可复用）。
 async function memoryProbe({ mode = 'grow', targetMB = 64, iterations = 20000, seconds = 5, timeBudgetMs = null, sampleKey = 'box.step', onStage } = {}) {
   const text = sampleText(sampleKey);
-  const bridge = createBridge();
-  const off = bindProgress(bridge, onStage);
   const t0 = Date.now();
+  let bridge = null;
+  let off = () => {};
   try {
-    await bridge.ensureReady();
+    bridge = await createReadyBridge();
+    off = bindProgress(bridge, onStage);
     let out;
     if (mode === 'grow') out = await bridge.growProbe(targetMB);
     else if (mode === 'churn') out = await bridge.churnProbe(text, iterations, 'release', timeBudgetMs);
     else out = await bridge.spinProbe(text, seconds);
     return { ok: true, mode, ms: Date.now() - t0, result: out, wire: bridge.getWire() };
   } catch (e) {
-    return { ok: false, mode, ms: Date.now() - t0, error: (e && e.message) || String(e), stage: bridge.getStage() };
+    return {
+      ok: false, mode, ms: Date.now() - t0,
+      error: (e && e.message) || String(e),
+      stage: bridge ? bridge.getStage() : 'bridge-create',
+    };
   } finally {
     off();
-    try { await bridge.close(); } catch (e) { /* ignore */ }
+    if (bridge) { try { await bridge.close(); } catch (e) { /* ignore */ } }
   }
 }
 
@@ -177,11 +239,12 @@ async function memoryProbe({ mode = 'grow', targetMB = 64, iterations = 20000, s
 //       maxGapMs ≈ bench 时长且 ticks≈0 → H6（一条长任务会冻结整个小程序）。
 async function benchProbeTest({ sampleKey = 'box.step', ms = 3000, onStage } = {}) {
   const text = sampleText(sampleKey);
-  const bridge = createBridge();
-  const off = bindProgress(bridge, onStage);
   const t0 = Date.now();
+  let bridge = null;
+  let off = () => {};
   try {
-    await bridge.ensureReady();
+    bridge = await createReadyBridge();
+    off = bindProgress(bridge, onStage);
     const out = await bridge.benchProbe(text, ms);
     const stats = (out && out.stats) || {};
     const hb = (out && out.heartbeat) || null;
@@ -208,13 +271,14 @@ async function benchProbeTest({ sampleKey = 'box.step', ms = 3000, onStage } = {
   } catch (e) {
     return {
       ok: false, mode: 'bench', ms: Date.now() - t0,
-      error: (e && e.message) || String(e), stage: bridge.getStage(),
+      error: (e && e.message) || String(e),
+      stage: bridge ? bridge.getStage() : 'bridge-create',
       // 探针失败也可能带心跳（冻结后被取消）：报错时同样要留下 H6 证据
       heartbeat: (e && e.heartbeat) || null,
     };
   } finally {
     off();
-    try { await bridge.close(); } catch (e) { /* ignore */ }
+    if (bridge) { try { await bridge.close(); } catch (e) { /* ignore */ } }
   }
 }
 

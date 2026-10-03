@@ -590,5 +590,64 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   }
 }
 
+(async () => {
+  // ── 测试页内核启动：分包兜底（真机 load wasm failed 的回归守卫）──
+// 背景：secondary wasm 在 pkg-step 分包里。wx.loadSubpackage 报 success 之后，
+// Worker 里 instantiate 仍可能报 load wasm failed；只有导航到分包占位页激活后
+// 才读得到。测试页原先直接 createBridge()，真机上每个需要内核的项都在
+// primary-ready 之后失败 —— 而模拟器因为分包文件在本地磁盘上，永远测不出来。
+// 所以这里必须用**会让前几次实例化失败**的替身来验，光跑模拟器没有意义。
+{
+  const WT = path.join(ROOT, 'core/worker-tests.js');
+  const src = fs.readFileSync(WT, 'utf8');
+  ok('R-PKG 测试页走分包兜底而非裸 createBridge',
+    /createReadyBridge/.test(src) && /ensurePkgStep/.test(src)
+    && /warmupPkgStepByNavigation/.test(src) && /ensurePkgDwg/.test(src)
+    && !/const bridge = createBridge\(\);/.test(src));
+  ok('R-PKG 兜底函数已导出（便于测试与复用）',
+    /createReadyBridge/.test(src) && /createReadyDwgBridge/.test(src));
+
+  // 行为级：第 1、2 次实例化失败（模拟 load wasm failed），导航兜底后第 3 次成功
+  delete require.cache[require.resolve(WT)];
+  let created = 0;
+  let warmed = 0;
+  let pkgStep = 0;
+  const makeFailingWorker = (failUntil) => {
+    const w = {
+      listeners: [], terminated: false,
+      onMessage(fn) { w.listeners.push(fn); },
+      postMessage(msg) {
+        if (msg && msg.type === 'init') {
+          const n = created;
+          setTimeout(() => {
+            w.listeners.forEach((fn) => fn({
+              type: n <= failUntil ? 'fatal' : 'ready',
+              error: n <= failUntil ? 'split instantiate failed: load wasm failed!' : undefined,
+              probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) },
+              instantiateMs: 1,
+            }));
+          }, 1);
+        }
+      },
+      terminate() { w.terminated = true; },
+    };
+    return w;
+  };
+  global.wx = { createWorker: () => { created++; return makeFailingWorker(2); } };
+  global.getApp = () => ({
+    ensurePkgStep: async () => { pkgStep++; },
+    warmupPkgStepByNavigation: async () => { warmed++; },
+    ensurePkgDwg: async () => {},
+  });
+  const wt = require(WT);
+  const res = await wt.runTest('kernel-load', {});
+  ok('R-PKG 实例化失败后重试到成功（不把 load wasm failed 直接抛给用户）', res && res.ok === true, res);
+  ok('R-PKG 兜底顺序：先 loadSubpackage 再导航预热', pkgStep === 1 && warmed === 1, { pkgStep, warmed });
+  ok('R-PKG 每级失败都重建 Worker（共 3 次），不留悬挂实例', created === 3, created);
+  delete global.getApp;
+  delete global.wx;
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
+})().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });
