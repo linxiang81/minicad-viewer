@@ -196,6 +196,10 @@ node tools\dwg-node-test.cjs
 
 # PC（JIT）吞吐基线：与真机 bench-probe 同输入同循环，给 iOS/Android 读数当第三个对照点
 node tools\bench-node.mjs
+
+# 两刀（area 逐面求和 / length 逐边去重）在样本上砍掉了多少 wasm 工作量（PC/JIT）
+# 自证：box.step 的 240/480/2200 必须逐位复现，否则以非零码退出
+node tools\knife-node.mjs C:\path\1.STEP C:\path\GL13035.step
 ```
 
 **WSL 侧重构建**（仅在需要重建 wasm 时）：
