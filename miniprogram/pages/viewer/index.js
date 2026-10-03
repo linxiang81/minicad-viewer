@@ -6,6 +6,7 @@ const { loadModel, normalizeResult } = require('../../core/model');
 const { classify, unsupportedFormat } = require('../../core/errors');
 const { detectFormat, saveToUserData, readFileText } = require('../../core/file-intake');
 const { createDiag, markRunStart, markRunEnd, readUnfinishedRun, persistTrail, readTrail, stampDiag } = require('../../core/diag');
+const { experimentList } = require('../../core/diag-experiments');
 const history = require('../../core/history');
 const guide = require('../../core/guide');
 const log = require('../../core/log');
@@ -826,16 +827,27 @@ Page({
   __runExperiment(name, times) {
     if (this.bridge) return Promise.resolve({ err: '加载进行中，稍后再试' });
     times = Math.max(1, Math.min(5, Number(times) || 1));
-    const list = name === 'ALL' ? ['B0', 'B1', 'B2', 'B3', 'B4', 'B5']
-      : name === 'DIAG' ? ['B0', 'B1', 'G2']
-        : [String(name || '').toUpperCase()];
+    const list = experimentList(name);
     const runs = [];
     const self = this;
     async function loop() {
       for (let i = 0; i < times; i++) {
         for (const n of list) {
           if (self.destroyed) break;
-          runs.push(await self._runOneExperiment(n, i + 1));
+          persistTrail({ kind: 'diag-start', experiment: n, seq: i + 1 });
+          const r = await self._runOneExperiment(n, i + 1);
+          runs.push(r);
+          // 每项跑完立刻落盘：真机上 B3 可能直接把进程带走，而报告只在批次末尾复制一次 ——
+          // 那样前面 B2 的耗时也跟着没了。落盘后即使被杀，重开文件 → 错误页「复制详情」
+          // 的 trail 里仍保留着已完成各项的结果。
+          try {
+            persistTrail({
+              kind: 'diag-run', experiment: n, seq: r.seq, ok: !!r.ok,
+              stage: r.stage || null, err: r.err || null,
+              totalMs: r.totalMs != null ? r.totalMs : null,
+              stages: r.stages || null, wasmBytes: r.wasmBytes || null,
+            });
+          } catch (e) {}
         }
       }
       const pass = runs.filter((r) => r.ok).length;
@@ -999,9 +1011,16 @@ Page({
         } else if (name === 'B2') {
           const r = await bridge.parse({ fileName: p.name, method, text, stopAfter: 'import' });
           rep.stage = r.stage; rep.stats = r.stats || null; rep.ok = true;
+          // 耗时不在 stats 里：finishEarly('import', {sampleHash}) 只回 sampleHash，
+          // 阶段计时在 diagnostics.stages。不取就等于白跑一趟。
+          rep.stages = (r.diagnostics && r.diagnostics.stages) || null;
+          rep.wasmBytes = (r.diagnostics && r.diagnostics.memory && r.diagnostics.memory.bytes) || null;
         } else if (name === 'B3') {
           const r = await bridge.parse({ fileName: p.name, method, text, stopAfter: 'faces' });
           rep.stage = r.stage; rep.stats = r.stats || null; rep.ok = true;
+          // B3 − B2 ≈ measure + edges + faces 的合计耗时（真文件，非样本）
+          rep.stages = (r.diagnostics && r.diagnostics.stages) || null;
+          rep.wasmBytes = (r.diagnostics && r.diagnostics.memory && r.diagnostics.memory.bytes) || null;
         } else if (name === 'B4') {
           const r = await bridge.parse({ fileName: p.name, method, text, statsOnly: true });
           rep.measures = r.measures || null; rep.mesh = r.mesh || null; rep.ok = true;

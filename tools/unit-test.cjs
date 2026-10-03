@@ -648,6 +648,20 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   delete global.wx;
 }
 
+// ── 解析诊断批次：真文件的分段计时必须留在批次里 ──
+// 这组守卫守的正是 B2/B3 曾经被静默裁掉的那次回归：不报错、不告警，报告看着一切正常，
+// 但「运行解析诊断」根本没测真文件。拆掉它的方式就是把 B2/B3 从 experimentList 里删掉。
+const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
+{
+  const diag = experimentList('DIAG');
+  ok('R-DIAG 诊断批次含 B2（真文件只跑 import，阶段分布的唯一来源）', diag.indexOf('B2') >= 0, diag);
+  ok('R-DIAG 诊断批次含 B3（跑到 faces；B3−B2 ≈ measure+edges+faces）', diag.indexOf('B3') >= 0, diag);
+  ok('R-DIAG G2 用 box.step 样本而非真文件，必须排最后兜底', diag[diag.length - 1] === 'G2', diag);
+  ok('R-DIAG B2 排在 B3 之前（import 先测，才知道崩不崩在读取）', diag.indexOf('B2') < diag.indexOf('B3'), diag);
+  ok('R-DIAG ALL 批次仍含全部 6 项', experimentList('ALL').length === 6, experimentList('ALL'));
+  ok('R-DIAG 指定单项只跑那一项', experimentList('B2').join() === 'B2', experimentList('B2'));
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });
