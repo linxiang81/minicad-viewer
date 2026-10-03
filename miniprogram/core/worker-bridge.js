@@ -20,9 +20,9 @@ const PARSE_TIMEOUT_DEFAULT = 120000; // devtools / 平台未知：保持既有�
 const CLOSE_ACK_MS = 1000;       // dispose 回执等待上限（内部常量）
 const HEARTBEAT_MS = 200;        // 主线程心跳打点间隔
 
-// 当前活跃的桥（小程序最多只能有 1 个 Worker，见 AGENTS §1.7(4)）：
-// app.js 的内存告警回调拿不到具体实例，靠这个登记做紧急释放。
-let liveBridgeRef = null;
+// 当前活跃的桥登记在 worker-registry（OCCT 与 DWG 两个桥共用），供 app.js 的
+// 内存告警回调统一释放。告警时进程内可能同时存活两类 Worker，只记一个会漏。
+const registry = require('./worker-registry');
 
 function parseTimeoutMs() {
   let p = null;
@@ -91,8 +91,8 @@ function createBridge() {
     if (worker) return;
     worker = wx.createWorker(WORKER_PATH);
     worker.onMessage(onMessage);
-    // 登记为「当前活跃桥」，供 app.js 在内存告警时紧急释放（小程序只有一个 Worker）
-    liveBridgeRef = api;
+    // 登记为「存活桥」，供内存告警时紧急释放
+    registry.register(api);
   }
 
   function emitDiag(rec) {
@@ -489,7 +489,7 @@ function createBridge() {
         try { w.terminate(); } catch (_) {}
       }
       if (worker === w) worker = null;
-      if (liveBridgeRef === api) liveBridgeRef = null;
+      registry.unregister(api);
       state = 'closed';
       readyPromise = null;
       closingPromise = Promise.resolve();
@@ -507,7 +507,7 @@ function createBridge() {
       await ack;
       try { w.terminate(); } catch (_) {}
       if (worker === w) worker = null;
-      if (liveBridgeRef === api) liveBridgeRef = null;
+      registry.unregister(api);
       state = 'closed';
       readyPromise = null;
     })();
@@ -537,16 +537,13 @@ function createBridge() {
   return api;
 }
 
-// ── 内存告警时的紧急释放（app.js 拿不到具体 bridge 实例，故登记最近一个）──
+// ── 内存告警时的紧急释放（app.js 拿不到具体 bridge 实例，改为统一登记）──
 // 告警到达时可能正有一条长任务在 Worker 里跑：dispose 消息要等同步调用返回才会被处理，
 // 因此优雅关闭在这种情况下无效 —— 唯一能立刻归还 wasm 堆的手段是 terminate。
 // 代价是在途任务被取消（分类为 cancelled，不弹错误），这正是告警时刻该接受的取舍。
+// 释放 OCCT 与 DWG 全部存活桥：只释放一个会把另一个的 wasm 堆留在进程里。
 function emergencyRelease() {
-  const b = liveBridgeRef;
-  liveBridgeRef = null;
-  if (!b) return false;
-  try { b.dispose(); } catch (_) { return false; }
-  return true;
+  return registry.releaseAll() > 0;
 }
 
 module.exports = { createBridge, emergencyRelease };

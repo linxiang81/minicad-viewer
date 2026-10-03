@@ -546,6 +546,48 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   ok('R2 阈值未标定时不拦截任何文件（不误伤已知成功点）',
     ev.calibrated === false && ev.over === false, ev);
   ok('R2 evaluate 如实回报扫描结果', ev.estimated.entities === 3 && ev.estimated.bytes === 1000, ev.estimated);
+  // 告警时进程内可能同时存活 OCCT 与 DWG 两类 Worker，只释放一个 = 漏掉另一个的 wasm 堆
+  const REG = path.join(ROOT, 'core/worker-registry.js');
+  function freshReg() {
+    delete require.cache[require.resolve(REG)];
+    return require(REG);
+  }
+  {
+    const R = freshReg();
+    let d1 = 0, d2 = 0;
+    R.register({ dispose: () => { d1++; } });
+    R.register({ dispose: () => { d2++; } });
+    ok('登记两个桥后 count=2', R.count() === 2, R.count());
+    ok('releaseAll 释放全部存活桥并返回个数', R.releaseAll() === 2 && d1 === 1 && d2 === 1, { n: R.count(), d1, d2 });
+    ok('releaseAll 后登记表为空（不重复释放）', R.count() === 0 && R.releaseAll() === 0, R.count());
+  }
+  {
+    const R = freshReg();
+    let d = 0;
+    const b = R.register({ dispose: () => { d++; } });
+    R.unregister(b);
+    ok('unregister 后不再被释放（已 dispose 的桥不重复登记）', R.releaseAll() === 0 && d === 0, { d });
+  }
+  {
+    const R = freshReg();
+    let d = 0;
+    R.register({ dispose: () => { throw new Error('dispose boom'); } });
+    R.register({ dispose: () => { d++; } });
+    let n = 0;
+    try { n = R.releaseAll(); } catch (e) { /* 不应抛出 */ }
+    ok('单个桥 dispose 抛错不影响其余桥被释放', n === 1 && d === 1, { n, d });
+  }
+  {
+    // emergencyRelease 走同一张登记表（worker-bridge 导出）
+    const R = freshReg();
+    const WB = path.join(ROOT, 'core/worker-bridge.js');
+    delete require.cache[require.resolve(WB)];
+    delete require.cache[require.resolve(path.join(ROOT, 'core/worker-bridge.js'))];
+    const wbmod = require(WB);
+    R.register({ dispose: () => {} });
+    ok('emergencyRelease 有存活桥时返回 true', wbmod.emergencyRelease() === true);
+    ok('emergencyRelease 无存活桥时返回 false', wbmod.emergencyRelease() === false);
+  }
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

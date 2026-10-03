@@ -5,6 +5,8 @@
 // 二进制通道：模拟器可能把 ArrayBuffer/typed array JSON 化成 {}，
 // 故 worker→main 按探测出的 typed/buffer/plain 还原，main→worker 先用 8 字节探针
 // 确认 ArrayBuffer 是否可用，不可用则退回 base64 字符串（字符串通道最稳）。
+const registry = require('./worker-registry');
+
 const WORKER_PATH = 'workers/dwg-worker.js';
 const INIT_TIMEOUT = 60000;    // 含分包首次下载触发
 const CONVERT_TIMEOUT = 90000; // 转换独立超时（与 12s 读文件超时分离）
@@ -51,6 +53,8 @@ function createDwgBridge() {
     if (worker) return;
     worker = wx.createWorker(WORKER_PATH);
     worker.onMessage(onMessage);
+    // 与 OCCT 桥共用登记：内存告警时两类 Worker 都要释放，否则会留下 wasm 堆
+    registry.register(api);
   }
 
   // 8 字节探针：确认主→worker 方向 ArrayBuffer 是否原样到达
@@ -203,17 +207,25 @@ function createDwgBridge() {
 
   function dispose() {
     progressCbs.clear();
-    if (!worker) return;
+    // 先拒掉在途任务再收尾：early-return 放在这之前会让 pending 永远悬着，
+    // 调用方的 convert() 既不 resolve 也不 reject
+    const err = new Error('DWG_CONVERT_FAILED: 转换已取消');
+    Array.from(pending.values()).forEach((p) => {
+      if (p.timer) clearTimeout(p.timer);
+      try { p.reject(err); } catch (e) {}
+    });
+    pending.clear();
+    registry.unregister(api);
+    if (!worker) { ready = false; readyPromise = null; return; }
     try { worker.postMessage({ type: 'dispose' }); } catch (_) {}
     // 一文件一实例：Worker 内 wasm 实例用完即 terminate 重建（LibreDWG 实例复用会挂起）
     try { worker.terminate(); } catch (_) {}
     worker = null;
     ready = false;
     readyPromise = null;
-    pending.clear();
   }
 
-  return {
+  const api = {
     ensureReady, convert, dispose,
     isReady: () => ready,
     getWire: () => wireIn + '>' + wireOut,
@@ -222,6 +234,7 @@ function createDwgBridge() {
     getStage: () => lastStage,
     onProgress: (cb) => { progressCbs.add(cb); return () => progressCbs.delete(cb); },
   };
+  return api;
 }
 
 module.exports = { createDwgBridge };
