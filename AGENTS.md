@@ -34,7 +34,7 @@
 | 8 | iOS **不暴露** wasm 导出的可变全局 | 不要依赖 `instance.exports.someGlobal`；走 JS 创建 shared globals |
 | 9 | 同一 `preloadRule` 的所有分包**总和 ≤ 2MB**（错误码 80058） | 只预下载一个分包，另一个按需导航触发下载 |
 | 10 | iOS **不接受 `Proxy`** 作为 imports 对象 | placeholder 命名空间用预填充普通对象，不要用 Proxy |
-| 11 | **移动端 wasm 吞吐比桌面低约 50×，且 iOS 与 Android 之间没有差异** | 实测（同 wasm / 同输入 / 同循环 `getVolume`）：PC/JIT **1576** ops/s、iOS **28.8**、Android **28.7** → iOS/Android = **1.00**。所以这不是 iOS 专属问题，**op 数对所有移动端都稀缺**，砍 op 数的收益覆盖全部移动用户。⚠️ 成因**未查明**：官方文档称 iOS 无 JIT 而 Android 是 JIT，实测两者持平说明这个说法不足以解释现象（或移动端还有别的共同开销）。**不要**据此断言某个机制，先拿 per-stage 实测数据 |
+| 11 | **iOS 的 wasm 计算吞吐比 Android 慢约 39×**（Android 与桌面只差 1.4×） | 实测（同 wasm / 同输入 / 同循环 `getVolume`，两端数据均带 `_diag` 盖章且 `device.platform` 已确认）：PC/JIT **1576** ops/s、Android **1103**、iOS **28.53** → iOS/Android = **0.026**。**op 数在 iOS 上是硬约束；砍 op 数的收益在 iOS 上是 Android 的 39 倍。** ⚠️ 首次测得的「iOS/Android = 1.00，移动端普遍慢 ~50×」是**假象** —— 那份未盖章的 Android bench 键序与生产代码不符（被重打过），且数值与 iOS 实测逐位不可区分；成因**未查明**。**不要**再引用那个比值，见 `doc/ios-phase1-verdict.md` §1.7 |
 | 12 | **小程序最多只能创建 1 个 Worker**（创建下一个前必须 `terminate()`）；Worker 内无 `wx` API；Worker 之间不能互相发消息 | 不能用线程池/多 Worker 分摊。所有分片、让出、降级都必须发生在**单个** Worker 内部 |
 | 13 | `wx.loadSubpackage` 报 success **不代表** Worker 内 `WXWebAssembly.instantiate` 读得到分包 wasm | 真机实测仍会 `load wasm failed`；需导航到分包占位页激活。**任何自己 `createBridge()` 的地方（测试页/诊断入口）都必须走三级兜底**，照抄 `viewer._createReadyBridge` |
 
@@ -248,9 +248,9 @@ wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh
 | iOS 微信闪退 | wasm 含 `return_call` | 禁用 `-mtail-call` |
 | 主模块启动期死循环（placeholder 递归） | secondary 实例化晚于 glue ctors | 严格按 §3.2 顺序 |
 | 真机 `split instantiate failed: ...load wasm failed`（stage=primary-ready），模拟器正常 | 自测/诊断入口直接 `createBridge()`，没做分包激活（约束 #13） | 走 `core/worker-tests.js` 的 `createReadyBridge()` 三级兜底；**不要**在别处裸建桥 |
-| 移动端打开 STEP 要几十秒~几分钟 | 移动端 wasm 吞吐比桌面低约 50×（**iOS 与 Android 同样慢**），op 数是稀缺资源（约束 #11） | 优先砍 op 数（批量 API / healing 裁剪）。**但不要**用「换更省内存的分配器」去换 op，也不要把这条当成 iOS 专属问题 |
-| 用某个调用的慢速去外推别的调用的慢速 | 惩罚**按调用类型不同**：`getVolume` 循环 50×，而 `importStep` 只有 ~10× | 外推无效。判断「op 数花在哪」必须用 per-stage 实测（解析冒烟结果里的 `stages`），不能拿单一调用的比值当全局系数 |
-| bench 探针 `timerZeroDiffRatio = 1` 看着像异常 | 两次 `Date.now()` 之间没有工作，落在同一毫秒是正常的 | 这是「分辨率 1ms」的正常读数。判断计时器是否被冻结要看 `elapsedMs` 是否与设定时长吻合（PC 与 iOS 实测均为 1，elapsed 正常） |
+| 移动端打开 STEP 要几十秒~几分钟 | **iOS 的 wasm 计算吞吐比 Android 慢约 39×**（约束 #11），op 数在 iOS 上是硬约束 | 优先砍 op 数（批量 API / healing 裁剪）。**收益在 iOS 上是 Android 的 39 倍 ⇒ 优先级按 iOS 用户排。** 但**不要**用「换更省内存的分配器」去换 op |
+| 用某个调用的慢速去外推别的调用的慢速 | 惩罚**按调用类型不同**：iOS 上 `getVolume` 循环约 55×（vs PC），而 `importStep` 只有约 9× | 外推无效。判断「op 数花在哪」必须用 per-stage 实测（解析冒烟结果里的 `stages`），不能拿单一调用的比值当全局系数 |
+| bench 探针 `timerZeroDiffRatio = 1` 看着像异常 | 两次 `Date.now()` 之间没有工作，落在同一毫秒是正常的 | 这是「分辨率 1ms」的正常读数。判断计时器是否被冻结要看 `elapsedMs` 是否与设定时长吻合（PC / iOS / Android 实测均为 1，elapsed 正常）。更强的反证是 `iterations` 差异（iOS 86 vs Android 3309）——计时器冻结不可能产生这种分化 |
 | 判别实验只跑了「一次成功」的路径就以为兜底被覆盖 | 模拟器里分包/资源在本地磁盘上，第一级必然成功 | 兜底分支的回归守卫必须用**让第一级失败**的替身（见 `tools/unit-test.cjs` 的 `R-PKG` 组） |
 
 ---
