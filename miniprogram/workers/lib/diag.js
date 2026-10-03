@@ -262,9 +262,41 @@ function readUnfinishedRun() {
   } catch (e) { return null; }
 }
 
+// 诊断盖章：任何会被复制/回传出去的 JSON，都必须自带「这是什么、哪台机器、第几次跑、几点跑」。
+// 真机数据靠人工复制，实测已被重排过键序、吞掉过 null 字段（收到过一份 stage 投影形态在本仓库
+// 里从未存在过的结果）—— 数字本身无法自证出处，标识必须随结果一起走，不能依赖复制者的自觉。
+// Worker 里 safeDevice() 返回 null（无 wx），本函数仍可调用，只是 device 为空。
+let stampSeq = 0;
+function stampDiag(type, payload) {
+  stampSeq++;
+  const t = Date.now();
+  const d = new Date(t);
+  const p = (n) => (n < 10 ? '0' + n : '' + n);
+  const atLocal = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+    + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  const dev = safeDevice();
+  const typeName = type || '';
+  return Object.assign({
+    _diag: {
+      type: typeName,
+      // tag 给肉眼看：一行说清「哪台机器 · 什么诊断 · 第几次 · 几点」
+      tag: ((dev && dev.platform) || '?') + ' · ' + typeName + ' · #' + stampSeq + ' · ' + atLocal,
+      run: stampSeq,
+      at: t,
+      atLocal,
+      device: dev ? {
+        platform: dev.platform, model: dev.model, system: dev.system,
+        wechat: dev.wechat, sdk: dev.sdk, env: dev.env,
+        benchmarkLevel: dev.benchmarkLevel, memorySize: dev.memorySize,
+      } : null,
+    },
+  }, payload || {});
+}
+
 module.exports = {
   createDiag, markRunStart, markRunEnd, readUnfinishedRun,
   persistTrail, readTrail, clearTrail, persistWarning, safeDevice,
+  stampDiag,
   TRAIL_KEY, TRAIL_MAX,
   MARK_MAX_BYTES: MAX_MARK,
 };

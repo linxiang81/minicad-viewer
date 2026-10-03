@@ -1,6 +1,7 @@
 // feedback.js — 手动反馈 UI 统一入口：可选填写描述 → 分片上报 → 展示编号并在剪贴板放全文兜底。
 // 用户填写的描述是显式授权内容，随 fb.dump 上报（仅截断，不做路径脱敏，保留原话）。
 const log = require('./log');
+const { stampDiag } = require('./diag');
 
 const NOTE_MAX = 200; // 与 log 内部 note 字段上限对齐
 
@@ -32,7 +33,9 @@ function showResult(id, note) {
     success(res) {
       if (!res.confirm) return;
       wx.setClipboardData({
-        data: id + (note ? '\n[描述] ' + note : '') + '\n' + log.dumpText(),
+        // 首行带机型与本机时间：用户反馈常常说不清是哪台设备、什么时候遇到的
+        data: id + '\n' + stampDiag('feedback-log', { id: id }).tag
+          + (note ? '\n[描述] ' + note : '') + '\n' + log.dumpText(),
         success: () => wx.showToast({ title: '已复制', icon: 'none' }),
       });
     },

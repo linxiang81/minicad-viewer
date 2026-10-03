@@ -10,7 +10,7 @@
 const debug = require('../../core/debug');
 const history = require('../../core/history');
 const { detectFormat, writeBufferToUserData } = require('../../core/file-intake');
-const { createDiag, readTrail, readUnfinishedRun } = require('../../core/diag');
+const { createDiag, readTrail, readUnfinishedRun, stampDiag } = require('../../core/diag');
 const samples = require('../../assets/samples');
 const workerTests = require('../../core/worker-tests');
 const probes = require('../../core/probes');
@@ -106,11 +106,11 @@ Page({
 
   // 复制崩溃前诊断（持久化轨迹 + 告警 + 设备信息），不依赖查看器页面存活
   copyDiag() {
-    const evidence = {
+    const evidence = stampDiag('crash-evidence', {
       unfinished: readUnfinishedRun(),
       device: createDiag({ scope: 'main' }).toJSON().device,
       trail: readTrail(),
-    };
+    });
     wx.setClipboardData({
       data: JSON.stringify(evidence),
       success: () => this.toast('诊断信息已复制，请粘贴发给开发者', 2600),
@@ -163,7 +163,8 @@ Page({
     }
     const summary = fmtResult(res);
     this.markTest(id, res && res.ok ? 'pass' : 'fail', summary);
-    this.appendLog('  ' + summary + ' (' + (Date.now() - t0) + 'ms)');
+    res = stampDiag('test:' + id, res);
+    this.appendLog('  [' + res._diag.tag + '] ' + summary + ' (' + (Date.now() - t0) + 'ms)');
     this.lastResult = res;
     this.setData({ running: false });
   },
@@ -232,8 +233,9 @@ Page({
         probeSummary: 'PASS ' + env.summary.pass + '/' + env.summary.total +
           ' · 信息项 ' + env.summary.informational + ' · 跳过 ' + env.summary.skipped,
       });
-      this.lastResult = env;
-      this.appendLog('  探针 PASS ' + env.summary.pass + '/' + env.summary.total);
+      const stamped = stampDiag('probes', env);
+      this.lastResult = stamped;
+      this.appendLog('  [' + stamped._diag.tag + '] 探针 PASS ' + env.summary.pass + '/' + env.summary.total);
     } catch (e) {
       this.setData({ probeSummary: 'FAIL: ' + ((e && e.message) || e) });
       this.appendLog('  探针 FAIL: ' + ((e && e.message) || e));

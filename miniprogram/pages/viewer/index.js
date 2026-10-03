@@ -5,7 +5,7 @@ const { createDwgBridge } = require('../../core/dwg-bridge');
 const { loadModel, normalizeResult } = require('../../core/model');
 const { classify, unsupportedFormat } = require('../../core/errors');
 const { detectFormat, saveToUserData, readFileText } = require('../../core/file-intake');
-const { createDiag, markRunStart, markRunEnd, readUnfinishedRun, persistTrail, readTrail } = require('../../core/diag');
+const { createDiag, markRunStart, markRunEnd, readUnfinishedRun, persistTrail, readTrail, stampDiag } = require('../../core/diag');
 const history = require('../../core/history');
 const guide = require('../../core/guide');
 const log = require('../../core/log');
@@ -715,13 +715,16 @@ Page({
 
   copyError() {
     // 一键取证：错误 + 崩溃前持久化轨迹（最后 enter 阶段 = 崩溃时正在执行的阶段）+ 设备/构建信息 + 诊断报告
-    const evidence = {
+    // 盖上 _diag：哪台机器、哪个文件、第几次取证、本地几点 —— 崩溃取证要与本机 .ips 对时间线，
+    // 且多份结果贴回来时不能靠猜哪份是哪台机器的。
+    const evidence = stampDiag('viewer-error', {
       build: DIAG_BUILD,
+      file: { name: this.params.name || '', format: this.params.format || '', size: this.params.size || 0 },
       unfinished: this.unfinished || null,
       device: createDiag({ scope: 'main' }).toJSON().device,
       report: this.lastDiagReport || null,
       trail: readTrail(),
-    };
+    });
     const text = this.data.error + '\n---\n' + (this.data.errorDetail || '') + '\n---\n' + JSON.stringify(evidence);
     wx.setClipboardData({ data: text });
   },
@@ -1093,13 +1096,17 @@ Page({
     markRunStart({ gen: 0, name: this.params.name + '·诊断', format: this.params.format, size: this.params.size, build: DIAG_BUILD });
     try {
       const report = await this.__runExperiment('DIAG', 1);
-      report.unfinished = this.unfinished || null;
-      report.device = createDiag({ scope: 'main' }).toJSON().device;
-      report.trail = readTrail(); // 崩溃前阶段证据随报告一起回传
+      const trail = readTrail(); // 崩溃前阶段证据随报告一起回传
       try { persistTrail({ kind: 'diag-report', pass: report.pass, total: report.total }); } catch (e) {}
       markRunEnd();
+      // 盖章：诊断类型 + 机型 + 本地时间，别让多份报告贴回来时分不清哪份是哪台机器跑的
+      const stamped = stampDiag('viewer-diag-report', Object.assign({}, report, {
+        unfinished: this.unfinished || null,
+        device: createDiag({ scope: 'main' }).toJSON().device,
+        trail,
+      }));
       wx.setClipboardData({
-        data: JSON.stringify(report),
+        data: JSON.stringify(stamped),
         success: () => wx.showToast({ title: '诊断结果已复制', icon: 'none' }),
         fail: () => {},
       });
