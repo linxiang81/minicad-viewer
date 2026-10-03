@@ -192,40 +192,23 @@ function bytesToText(buf) {
   return s;
 }
 
-// 读取本地文件为 UTF-8 文本（STEP/BREP 为 ASCII），带超时兜底（约束 #5）。
-// 与 POC 一致：直接把字符串交给 worker，避免依赖 ArrayBuffer 跨线程 transfer。
-function readFileText(filePath, timeoutMs) {
-  timeoutMs = timeoutMs || 12000;
-  return new Promise((resolve, reject) => {
-    let done = false;
-    const timer = setTimeout(() => {
-      if (done) return;
-      done = true;
-      reject(new Error('读取文件超时：' + filePath));
-    }, timeoutMs);
-    try {
-      FSM().readFile({
-        filePath,
-        encoding: 'utf8',
-        success: (res) => {
-          if (done) return; done = true; clearTimeout(timer);
-          // 不再静默吞掉非字符串结果（iOS 编码异常时返回空文本会把问题藏到 OCCT 层）
-          if (typeof res.data !== 'string') {
-            reject(new Error('STEP_READ_EMPTY: readFile 未返回文本（平台编码异常）'));
-            return;
-          }
-          resolve(res.data);
-        },
-        fail: (e) => {
-          if (done) return; done = true; clearTimeout(timer);
-          reject(new Error('读取文件失败：' + (e && e.errMsg)));
-        },
-      });
-    } catch (e) {
-      if (done) return; done = true; clearTimeout(timer);
-      reject(new Error('读取文件异常：' + (e && e.message)));
+// STEP/BREP 专用读法：**生产与诊断共用的唯一实现**。
+// ⚠️ 这里**曾经**有一个 readFileText（readFile + encoding:'utf8'）并存于本文件，
+// 生产路径早已改用字节 + 宽松解码，而诊断路径忘了跟着改 —— 结果 iOS 真机上
+// GL13035.step 被读成 0 字节，诊断实验拿着空串去 importStep，报出
+// `failed to read STEP data`：把「读文件失败」伪装成「解析失败」。
+// 该函数已删除。**不要再引入 readFile + encoding:'utf8' 读 STEP/BREP**：
+// iOS 真机的原生解码遇 GBK 等非法 UTF-8 字节会返回空串/截断，而 Android/DevTools
+// 的宽松解码正常 —— 同一文件两端行为不同，症状还推迟到 OCCT 层才显现。
+// 现在读字节 + 宽松 UTF-8 解码（bytesToText），空结果当场抛 STEP_READ_EMPTY。
+function readStepText(filePath, timeoutMs) {
+  return readFileBuffer(filePath, timeoutMs).then((buf) => {
+    const text = bytesToText(buf);
+    if (!text || !text.length) {
+      throw new Error('STEP_READ_EMPTY: 文件内容为空或读取异常（读出 0 字节）');
     }
+    return text;
   });
 }
 
-module.exports = { pickFile, saveToUserData, writeBufferToUserData, readFileBuffer, readFileText, bytesToText, detectFormat, UnsupportedError };
+module.exports = { pickFile, saveToUserData, writeBufferToUserData, readFileBuffer, readStepText, bytesToText, detectFormat, UnsupportedError };

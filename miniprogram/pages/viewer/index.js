@@ -4,7 +4,7 @@ const { createBridge } = require('../../core/worker-bridge');
 const { createDwgBridge } = require('../../core/dwg-bridge');
 const { loadModel, normalizeResult } = require('../../core/model');
 const { classify, unsupportedFormat } = require('../../core/errors');
-const { detectFormat, saveToUserData, readFileText } = require('../../core/file-intake');
+const { detectFormat, saveToUserData, readStepText } = require('../../core/file-intake');
 const { createDiag, markRunStart, markRunEnd, readUnfinishedRun, persistTrail, readTrail, stampDiag } = require('../../core/diag');
 const { experimentList } = require('../../core/diag-experiments');
 const history = require('../../core/history');
@@ -927,7 +927,13 @@ Page({
       const tr = Date.now();
       // 小样本探针不读取 06L，避免大文件字符串影响对照的进程基线。
       const probeOnly = ['B1', 'G1', 'G2', 'G2R', 'G3', 'G3Q'].indexOf(name) >= 0;
-      const text = probeOnly ? '' : await readFileText(p.savedPath);
+      // 诊断必须与生产读同一条路径（readStepText）。这里曾用 readFileText —— iOS 原生 utf8
+      // 解码遇 GBK 等非法字节返回空串，GL13035 于是被读成 0 字节，B2/B3 拿空串去
+      // importStep，报出 `failed to read STEP data`：把「读文件失败」伪装成「解析失败」。
+      let text = '';
+      if (!probeOnly) {
+        text = await readStepText(p.savedPath); // 空结果会当场抛 STEP_READ_EMPTY
+      }
       rep.fileBytes = text.length;
       rep.readMs = Date.now() - tr;
       const tInit = Date.now();

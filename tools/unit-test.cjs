@@ -648,6 +648,39 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   delete global.wx;
 }
 
+// ── R-READ：STEP/BREP 读取必须走 readStepText（字节 + 宽松解码），不能走 readFileText ──
+// 真机实测（iOS / GL13035.step）：readFileText 的原生 utf8 解码遇 GBK 等非法字节返回空串，
+// 诊断实验于是拿着 0 字节去 importStep，报出 `failed to read STEP data` ——
+// 把「读文件失败」伪装成「解析失败」，排查方向被带偏很久。这里钉住三种字节行为。
+{
+  const FI = path.join(ROOT, 'core/file-intake.js');
+  const enc = (s) => { const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 0xff; return a; };
+  function freshFileIntake(bytes) {
+    global.wx = {
+      env: { USER_DATA_PATH: '/var/user' },
+      getFileSystemManager: () => ({ readFile: (o) => o.success({ data: bytes }) }),
+    };
+    delete require.cache[require.resolve(FI)];
+    return require(FI);
+  }
+  const STEP = 'ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n';
+
+  const tAscii = await freshFileIntake(enc(STEP).buffer).readStepText('/x.json');
+  ok('R-READ 纯 ASCII STEP 读回原文', tAscii === STEP, tAscii.slice(0, 40));
+
+  // GBK「模型」的 6 个字节：0xC4/0xE3/0xBA/0xC5/0xB8/0xC6 —— 非法 UTF-8 序列
+  const gbk = new Uint8Array(STEP.length + 6);
+  gbk.set(enc(STEP), 0);
+  gbk.set([0xC4, 0xE3, 0xBA, 0xC5, 0xB8, 0xC6], STEP.length);
+  const tGbk = await freshFileIntake(gbk.buffer).readStepText('/x.json');
+  ok('R-READ 含 GBK 非法 UTF-8 字节时仍读出非空文本（原生解码会返回空串）', tGbk.length > STEP.length, tGbk.length);
+
+  let threw = null;
+  try { await freshFileIntake(new ArrayBuffer(0)).readStepText('/x.json'); } catch (e) { threw = e; }
+  ok('R-READ 0 字节文件当场抛 STEP_READ_EMPTY，不静默返回空串', !!(threw && /STEP_READ_EMPTY/.test(threw.message)), threw && threw.message);
+  delete global.wx;
+}
+
 // ── 解析诊断批次：真文件的分段计时必须留在批次里 ──
 // 这组守卫守的正是 B2/B3 曾经被静默裁掉的那次回归：不报错、不告警，报告看着一切正常，
 // 但「运行解析诊断」根本没测真文件。拆掉它的方式就是把 B2/B3 从 experimentList 里删掉。

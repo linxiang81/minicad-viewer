@@ -1,7 +1,7 @@
 // model.js — 统一模型加载入口：读文件 → 路由(STL 主线程 / STEP·BREP 走 Worker) → 产出 ParsedModel。
 // 产出形状（与 PRD §9 一致）：
 //   { metadata, mesh:{positions,normals,indices}, edges, edgePoints, edgeGroups, bbox, measures }
-const { readFileBuffer, bytesToText } = require('./file-intake');
+const { readFileBuffer, readStepText, bytesToText } = require('./file-intake');
 const { parseSTL } = require('./stl-parser');
 const { parseDXF } = require('./dxf-parser');
 const { parseGLTF } = require('./gltf-parser');
@@ -162,12 +162,8 @@ async function loadModel({ savedPath, name, format, size, bridge, profile }) {
   // 不用 readFile(encoding:'utf8')：iOS 真机原生解码遇 GBK 等非法 UTF-8 字节
   // 可能返回空串/截断 → OCCT 报「文件损坏」（Android/DevTools 宽松解码故正常）。
   const tRead = Date.now();
-  const buf = await readFileBuffer(savedPath);
+  let text = await readStepText(savedPath);
   const readMs = Date.now() - tRead;
-  let text = bytesToText(buf);
-  if (!text || !text.length) {
-    throw new Error('STEP_READ_EMPTY: 文件内容为空或读取异常');
-  }
   const method = format === 'brep' ? 'fromBREP' : 'importStep';
   // 进 Worker 前的廉价预判（护栏 R2）：当前阈值未标定，故只报告不拦截。
   // 结果随 metadata 上报，供日志/诊断与后续标定使用。
