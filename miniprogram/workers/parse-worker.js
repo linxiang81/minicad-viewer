@@ -25,12 +25,15 @@ let kernelReadyWasmBytes = null; // kernel-ready 时刻的 wasm 线性内存字�
 // 两份清单漂移时最坏的结果是「选了 A 测了 B」。Worker 侧靠下面的「未知调用直接报错」兜底。
 // getBoundingBox 每次返回一个新 embind 对象（累积 JS 堆），getShapeType 每次返回一个新字符串，
 // 与返回标量的 getVolume/getLength/getSurfaceArea 不同类，读数时不要混在一起比。
+// noop 不调 wasm，只跑循环骨架（每迭代 2 次 Date.now()）—— 它是 bench 的**对照基准**：
+// 没有它，「iOS 慢 39×」就无法排除「慢的是循环里的 Date.now() 而不是 wasm」这个替代解释。
 const BENCH_CALLS = {
   getVolume: true,
   getShapeType: true,
   getLength: true,
   getSurfaceArea: true,
   getBoundingBox: true,
+  noop: true,
 };
 
 function post(obj, transfer) {
@@ -689,7 +692,11 @@ worker.onMessage(function (obj) {
       const importMs = Date.now() - tImp;
       const invoke = call === 'getBoundingBox'
         ? function () { return kernel.getBoundingBox(shapeId, false); }
-        : function () { return kernel[call](shapeId); };
+        : call === 'noop'
+          // 对照组：故意什么都不做，只让循环骨架与两次 Date.now() 转起来。
+          // 前置 importStep 照常执行（importMs 保留），使各档之间只有「循环体」这一个变量。
+          ? function () { /* 对照组：不碰 wasm */ }
+          : function () { return kernel[call](shapeId); };
       const benchDiag = createDiag({ scope: 'worker', runId: 'bench-' + task.id });
       const t0 = Date.now();
       let it = 0, lastReport = 0, lastCp = 0;

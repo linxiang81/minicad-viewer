@@ -700,13 +700,15 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
 
 // ── R-BENCH：bench 的被测调用清单 ──
 // 主线程选择器（worker-tests.BENCH_CALLS）与 Worker 白名单（parse-worker.BENCH_CALLS）
-// 是两处独立清单（Worker 不能 require core/）。漂移无法用单测直接跨文件比对，
-// 因此防线是 **Worker 侧对未知调用直接报错、不静默回退**；这里守主线程这一侧的契约。
+// 是两处独立清单（Worker 不能 require core/）。Worker 侧对未知调用直接报错、不静默回退，
+// 但那条防线只在真机上跑该档时才生效 —— 漂移若漏到真机才发现，就是白跑一趟。
+// 因此这里直接读 Worker 源码把白名单抠出来，与主线程清单逐项比对：
+// 两份清单任一侧漏加/多加，本条立刻转红（可精确拆掉验证：从任一侧删掉 noop 即红）。
 {
   const wt = require(path.join(ROOT, 'core/worker-tests.js'));
   const BENCH_CALLS = wt.BENCH_CALLS;
   const keys = BENCH_CALLS.map((c) => c.k);
-  const WANT = ['getVolume', 'getShapeType', 'getLength', 'getSurfaceArea', 'getBoundingBox'];
+  const WANT = ['getVolume', 'getShapeType', 'getLength', 'getSurfaceArea', 'getBoundingBox', 'noop'];
   ok('R-BENCH 被测调用清单齐全（少一个就少一条判别路径）',
     WANT.every((k) => keys.indexOf(k) >= 0) && keys.length === WANT.length, keys);
   ok('R-BENCH 清单无重复项', new Set(keys).size === keys.length, keys);
@@ -714,6 +716,32 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     BENCH_CALLS.every((c) => c && typeof c.label === 'string' && c.label.length > 0), BENCH_CALLS);
   const t = wt.TESTS.filter((x) => x.id === 'bench-probe')[0];
   ok('R-BENCH 注册项带清单且默认项在清单内', !!(t && t.calls && t.call && t.calls.some((c) => c.k === t.call)), t && t.call);
+
+  // 跨文件：Worker 白名单 vs 主线程清单
+  const pwSrc = fs.readFileSync(path.join(ROOT, 'workers/parse-worker.js'), 'utf8');
+  const m = pwSrc.match(/const BENCH_CALLS = \{([\s\S]*?)\n\};/);
+  // 用捕获组取键名，不要对整行做「剥掉非字母数字」—— 那样 'getVolume: true' 会变成
+  // 'getVolumetrue'（true 也是纯字母），比对必然全红，得到的红是探针的错，不是漂移的证据。
+  const pwKeys = m
+    ? Array.from(m[1].matchAll(/^\s*([A-Za-z0-9_]+)\s*:\s*true\s*,?\s*$/gm)).map((x) => x[1])
+    : [];
+  ok('R-BENCH Worker 白名单可从源码解析（正则失配即视为解析失败，不放过空数组）',
+    pwKeys.length > 0, JSON.stringify(pwKeys));
+  const missingInWorker = keys.filter((k) => pwKeys.indexOf(k) < 0);
+  const missingInMain = pwKeys.filter((k) => keys.indexOf(k) < 0);
+  ok('R-BENCH 主线程每一项在 Worker 白名单里都有（否则真机报「未知被测调用」）',
+    missingInWorker.length === 0, JSON.stringify({ missingInWorker, pwKeys }));
+  ok('R-BENCH Worker 白名单没有多余项（多余项在选择器上选不到，等于死代码）',
+    missingInMain.length === 0, JSON.stringify({ missingInMain, keys }));
+  // noop 必须在 Worker 里真的走「不调 wasm」分支：只加白名单不加分支会静默回退到 getVolume，
+  // 那就变成了「我选了空转对照、却测了体积」—— 与本组要防的漂移是同一种病。
+  ok('R-BENCH noop 在 Worker 里走独立分支而非落到 kernel[call]',
+    /call === 'noop'/.test(pwSrc) && /不碰 wasm/.test(pwSrc), 'missing noop branch');
+  // 循环骨架的开销（每迭代 2 次 Date.now()）必须可被单独量出，否则「iOS 慢 N 倍」
+  // 无法排除「慢的是计时器」。断言循环里确实还有 Date.now()，即 noop 档测得到东西。
+  const loop = pwSrc.match(/while \(Date\.now\(\) - t0 < ms\) \{[\s\S]*?\n      \}/);
+  ok('R-BENCH 循环骨架含 Date.now()（noop 档据此才有可测的骨架开销）',
+    !!loop && (loop[0].match(/Date\.now\(\)/g) || []).length >= 2, loop ? loop[0].slice(0, 120) : 'loop not found');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
