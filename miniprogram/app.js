@@ -32,8 +32,8 @@ App({
           at: Date.now(),
         });
         log.event('mem.warning', { level: res && res.level, t: Date.now() });
-        // 告警到达立即持久化（有界），不依赖任务最终结果（plan-IOS A3）
-        try { require('./core/diag').persistWarning(res && res.level); } catch (e) {}
+        // 立即持久化 + 主动回收（告警到达时通常正有一条长任务在 Worker 里跑）
+        try { require('./core/mem-guard').handleMemoryWarning(res); } catch (e) {}
       });
     } catch (e) {
       // 老基础库无此 API，忽略

@@ -5,17 +5,32 @@
 // 生命周期（状态机）：idle → initializing → ready → parsing → closing → closed
 // 约束：关闭幂等；已关闭实例不可复用；超时/故障统一走关闭流程；迟到消息一律忽略。
 const { classify } = require('./errors');
-const { persistTrail } = require('./diag');
+const { persistTrail, safeDevice } = require('./diag');
 
 const WORKER_PATH = 'workers/parse-worker.js';
 const INIT_TIMEOUT_MS = 60000;   // 与既有行为一致，首轮不以延长等待掩盖故障
-const PARSE_TIMEOUT_MS = 120000;
+// 解析超时按平台取值（计划 §3.4 护栏 R4）：目的是让**我们自己的超时**先于系统杀进程触发，
+// 于是走「可 catch 的报错 + 释放」而不是「整个微信退出」。
+// iOS 25s 远早于观测到的 ~30~60s 死亡点。
+// ⚠️ 若 P1-1 判定 H6（iOS Worker 非真并行，整个小程序被冻结），IOS 超时须再降到 15s ——
+//    冻结期间超时是唯一的逃生口。改这一处即可，判决前不动。
+const PARSE_TIMEOUT_IOS = 25000;
+const PARSE_TIMEOUT_ANDROID = 90000;
+const PARSE_TIMEOUT_DEFAULT = 120000; // devtools / 平台未知：保持既有行为
 const CLOSE_ACK_MS = 1000;       // dispose 回执等待上限（内部常量）
 const HEARTBEAT_MS = 200;        // 主线程心跳打点间隔
 
 // 当前活跃的桥（小程序最多只能有 1 个 Worker，见 AGENTS §1.7(4)）：
 // app.js 的内存告警回调拿不到具体实例，靠这个登记做紧急释放。
 let liveBridgeRef = null;
+
+function parseTimeoutMs() {
+  let p = null;
+  try { const d = safeDevice(); p = d ? d.platform : null; } catch (e) {}
+  if (p === 'ios') return PARSE_TIMEOUT_IOS;
+  if (p === 'android') return PARSE_TIMEOUT_ANDROID;
+  return PARSE_TIMEOUT_DEFAULT;
+}
 
 // ── 主线程心跳：判定 iOS 上 Worker 是否真并行（假说 H6）──
 // 若 Worker 与逻辑层不是真独立的 OS 线程，一条长同步任务会冻结整个小程序 → 主线程定时器停跳，
@@ -314,9 +329,10 @@ function createBridge() {
       const timer = setTimeout(() => {
         if (!pending.has(id)) return;
         activeTaskId = null;
-        settlePending(id, false, new Error('解析超时（Worker 未返回结果）'));
+        // 错误码进文案映射（core/errors.js）→ 用户看到「已主动中止」而不是笼统的「处理失败」
+        settlePending(id, false, new Error('PARSE_BUDGET_EXCEEDED: 解析超时（Worker 未返回结果）'));
         close({ force: true }); // 超时后必须停止仍在执行的 Worker，否则计算与内存继续增长
-      }, PARSE_TIMEOUT_MS);
+      }, parseTimeoutMs());
       pending.set(id, { resolve, reject, timer });
       const msg = {
         type: 'parse',

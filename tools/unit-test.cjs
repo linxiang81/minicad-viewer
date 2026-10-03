@@ -457,5 +457,57 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   global.wx = saved;
 }
 
+// ── 护栏 R4/R5：错误文案与内存告警响应 ──
+{
+  // R4：主动中止必须与「处理失败」一眼可分（用户/客服据此判断该换模型还是该报障）
+  const c = translate('PARSE_BUDGET_EXCEEDED: 解析超时（Worker 未返回结果）');
+  ok('R4 主动中止走独立中文文案', /已主动中止/.test(c.zh) && /耗时过长/.test(c.zh), c.zh);
+  ok('R4 主动中止不被误判为 OOM 或普通超时',
+    classify('PARSE_BUDGET_EXCEEDED: 解析超时').category === 'parse'
+    && !/内存不足/.test(translate('PARSE_BUDGET_EXCEEDED: 解析超时').zh));
+  ok('R4 主动中止不掩盖底层 OOM 分类',
+    classify('out of memory').category === 'oom'
+    && !/已主动中止/.test(translate('out of memory').zh));
+}
+{
+  // R5：wx.triggerGC 是老基础库上不存在的 API，缺失/抛错都不能影响后续的紧急释放
+  const MG = path.join(ROOT, 'core/mem-guard.js');
+  const store = new Map();
+  function freshMemGuard(wxMock) {
+    global.wx = wxMock;
+    delete require.cache[require.resolve(MG)];
+    return require(MG);
+  }
+  const baseWx = (extra) => Object.assign({
+    getStorageSync: (k) => (store.has(k) ? store.get(k) : ''),
+    setStorageSync: (k, v) => { store.set(k, v); },
+    removeStorageSync: (k) => { store.delete(k); },
+  }, extra || {});
+
+  // (1) 老基础库：没有 triggerGC → 不得抛异常，告警仍须落盘
+  const G1 = freshMemGuard(baseWx());
+  let r1 = null, threw = null;
+  try { r1 = G1.handleMemoryWarning({ level: 10 }); } catch (e) { threw = e; }
+  ok('R5 无 wx.triggerGC 时 handler 不抛异常', threw === null, threw && threw.message);
+  ok('R5 缺 triggerGC 时如实报告未触发 GC', r1 && r1.gc === false, r1);
+  ok('R5 告警仍持久化（进程被杀后仍可取证）',
+    r1 && r1.warned === true
+    && store.get('diag.stageTrail').some((x) => x.kind === 'warning' && x.level === 10), r1);
+
+  // (2) 有 triggerGC → 被调用，且不影响 released 判定
+  let gcCalls = 0;
+  const G2 = freshMemGuard(baseWx({ triggerGC: () => { gcCalls++; } }));
+  const r2 = G2.handleMemoryWarning({ level: 5 });
+  ok('R5 调用 wx.triggerGC', gcCalls === 1 && r2.gc === true, { gcCalls, r2 });
+
+  // (3) triggerGC 抛错 → 仍须继续走释放，并把错误收集起来（不静默吞）
+  const G3 = freshMemGuard(baseWx({ triggerGC: () => { throw new Error('gc boom'); } }));
+  const r3 = G3.handleMemoryWarning({ level: 5 });
+  ok('R5 triggerGC 抛错不中断后续释放', r3 && r3.errors.indexOf('gc') >= 0 && r3.released === false, r3);
+
+  // (4) 无活跃 Worker 时 emergencyRelease 返回 false（不谎报已释放）
+  ok('R5 无活跃桥时 released=false', r3 && r3.released === false, r3);
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

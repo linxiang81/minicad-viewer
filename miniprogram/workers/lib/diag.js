@@ -264,7 +264,7 @@ function readUnfinishedRun() {
 
 module.exports = {
   createDiag, markRunStart, markRunEnd, readUnfinishedRun,
-  persistTrail, readTrail, clearTrail, persistWarning,
+  persistTrail, readTrail, clearTrail, persistWarning, safeDevice,
   TRAIL_KEY, TRAIL_MAX,
   MARK_MAX_BYTES: MAX_MARK,
 };

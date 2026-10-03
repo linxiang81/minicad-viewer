@@ -452,6 +452,42 @@ global.WXWebAssembly = {
     });
   }
 
+  // 护栏 R4：解析超时按平台取值 —— 让「我们自己的超时」先于系统杀进程触发
+  {
+    const runTimeoutCase = async (platform) => {
+      const fw = makeFakeWorker();
+      fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
+      global.wx = {
+        createWorker: () => fw,
+        getDeviceInfo: () => ({ model: 'test', platform, system: 'sys' }),
+        getAccountInfoSync: () => ({ miniProgram: { envVersion: 'develop' } }),
+      };
+      const bridge = createBridge();
+      await bridge.ensureReady();
+      // 记录实际配置的超时值，同时把真实等待压到 1ms 免得测试干等
+      const realST = global.setTimeout;
+      const delays = [];
+      global.setTimeout = (f, ms, ...rest) => { delays.push(ms); return realST(f, 1, ...rest); };
+      let rejected = null;
+      try { await bridge.parse({ method: 'fromBREP', text: 'x' }); } catch (e) { rejected = e; }
+      global.setTimeout = realST;
+      return { delays, rejected, state: bridge.getState(), term: fw.terminated };
+    };
+    const ios = await runTimeoutCase('ios');
+    const android = await runTimeoutCase('android');
+    const devtools = await runTimeoutCase('devtools');
+    ok('R4 iOS 解析超时 = 25s（远早于观测到的 30~60s 死亡点）', ios.delays.indexOf(25000) >= 0, ios.delays);
+    ok('R4 Android 解析超时 = 90s', android.delays.indexOf(90000) >= 0, android.delays);
+    ok('R4 devtools/未知平台保留 120s 原值', devtools.delays.indexOf(120000) >= 0, devtools.delays);
+    ok('R4 平台取值互不串用（iOS 不取 Android/默认档）',
+      ios.delays.indexOf(90000) < 0 && ios.delays.indexOf(120000) < 0
+      && android.delays.indexOf(25000) < 0 && devtools.delays.indexOf(25000) < 0,
+      { ios: ios.delays, android: android.delays, devtools: devtools.delays });
+    ok('R4 超时以可 catch 的错误码中止并终止 Worker（而非进程消失）',
+      ios.rejected && /PARSE_BUDGET_EXCEEDED/.test(ios.rejected.message)
+      && /解析超时/.test(ios.rejected.message) && ios.state === 'closed' && ios.term, ios.rejected && ios.rejected.message);
+  }
+
   // 关闭后迟到消息忽略 + 进度监听清理
   {
     const fw = makeFakeWorker();
