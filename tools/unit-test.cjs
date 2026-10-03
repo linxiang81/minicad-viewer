@@ -656,7 +656,10 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const diag = experimentList('DIAG');
   ok('R-DIAG 诊断批次含 B2（真文件只跑 import，阶段分布的唯一来源）', diag.indexOf('B2') >= 0, diag);
   ok('R-DIAG 诊断批次含 B3（跑到 faces；B3−B2 ≈ measure+edges+faces）', diag.indexOf('B3') >= 0, diag);
-  ok('R-DIAG G2 用 box.step 样本而非真文件，必须排最后兜底', diag[diag.length - 1] === 'G2', diag);
+  // G2 是 box.step 上 20 万次 churn（~2 分钟纯分配压力），真机上观察到整批诊断停在它的
+  // 第 8192 次迭代 —— 排前面会让前面的实验全白跑，排最后也要白等 2 分钟。默认批次不留它。
+  ok('R-DIAG G2 不在默认批次（20 万次 churn 会拖死/打断整批诊断）', diag.indexOf('G2') < 0, diag);
+  ok('R-DIAG G2 仍可按名单独运行', experimentList('G2').join() === 'G2', experimentList('G2'));
   ok('R-DIAG B2 排在 B3 之前（import 先测，才知道崩不崩在读取）', diag.indexOf('B2') < diag.indexOf('B3'), diag);
   ok('R-DIAG ALL 批次仍含全部 6 项', experimentList('ALL').length === 6, experimentList('ALL'));
   ok('R-DIAG 指定单项只跑那一项', experimentList('B2').join() === 'B2', experimentList('B2'));

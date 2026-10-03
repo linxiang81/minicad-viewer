@@ -9,11 +9,14 @@
 //   B1  建桥 + 初始化后立即关闭（只测内核启动）
 //   B2  stopAfter:'import'  —— 只跑 STEP 读取，拿到真文件的 import 耗时
 //   B3  stopAfter:'faces'   —— 跑到面信息为止；B3 − B2 ≈ measure + edges + faces
-//   G2  arena 句柄释放实验，**用 box.step 样本**而非真文件，排最后兜底
+//
+// G2 刻意**不进**默认批次：它是 box.step 上的 20 万次 churn（约 2 分钟的纯分配压力），
+// 既不回答「真文件阶段分布」这个问题，又会在 iOS 上把进程带走 —— 真机上观察到整批诊断
+// 停在它的第 8192 次迭代，导致前面所有结果都拿不到。要跑请显式传 `__runExperiment('G2')`。
 function experimentList(name) {
   const n = String(name || '').toUpperCase();
   if (n === 'ALL') return ['B0', 'B1', 'B2', 'B3', 'B4', 'B5'];
-  if (n === 'DIAG') return ['B0', 'B1', 'B2', 'B3', 'G2'];
+  if (n === 'DIAG') return ['B0', 'B1', 'B2', 'B3'];
   return [n];
 }
 
