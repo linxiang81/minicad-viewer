@@ -43,7 +43,9 @@ function normalizeResult(res) {
 }
 
 // 从 history/chooseMessageFile 落盘后的 savedPath 加载
-async function loadModel({ savedPath, name, format, size, bridge }) {
+// profile: 'lite' 走自动降级档（计划 §3.3 护栏 R3）：跳过边采样与面信息，
+// 网格改相对挠度粗起点、三角面上限降到 12 万，测量与渲染保留。
+async function loadModel({ savedPath, name, format, size, bridge, profile }) {
   const t0 = Date.now();
 
   // STL：主线程纯 JS 解析（二进制，读 ArrayBuffer）
@@ -172,7 +174,7 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
   let res;
   const tParse = Date.now();
   try {
-    res = await bridge.parse({ fileName: name, method, text });
+    res = await bridge.parse({ fileName: name, method, text, profile });
   } catch (e) {
     const t = translate(e);
     const err = new Error(t.zh); err.raw = t.raw; err.translated = true;
@@ -187,6 +189,8 @@ async function loadModel({ savedPath, name, format, size, bridge }) {
   res.metadata.sourceFile = name;
   res.metadata.fileSize = size;
   res.metadata.format = format === 'brep' ? 'BREP' : 'STEP';
+  // lite 标记兜底：Worker 未回传时以入参为准（viewer 据此关闭边/面拾取入口）
+  if (res.metadata.lite == null) res.metadata.lite = profile === 'lite';
   res.timings = { readMs, parseMs };
   return res;
 }

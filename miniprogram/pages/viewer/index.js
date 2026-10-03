@@ -407,6 +407,11 @@ Page({
         log.event('measure.zero', { loadId: this.loadId, fmt: p.format });
       }
       this.buildModelInfo(ms, this.parsed.bbox);
+      // lite 档：边/面拾取数据不存在，入口整体隐藏（不留「点了没反应」的按钮）
+      if (meta.lite) {
+        this.setData({ liteMode: true });
+        log.event('load.lite', { loadId: this.loadId, fmt: p.format, tri, lod: meta.lod });
+      }
       // DWG 含 3D 实体（ACIS）：当前无法渲染实体，给出可关闭的一次性提示。
       // 首次引导（showGuide）优先，避免两个弹层叠在一起。
       if (meta.solids > 0) {
@@ -609,6 +614,9 @@ Page({
   },
 
   tapEdge(x, y) {
+    // lite 档没有边几何（edges 阶段被跳过）：入口已隐藏，这里再挡一次，
+    // 避免残留 UI 变成「点了没反应」的按钮
+    if (this.data.liteMode) { this.clearPanel(); return; }
     const idx = this.viewer.pickEdge(x, y);
     if (idx < 0) { this.clearPanel(); return; }
     const edge = this.parsed.edges[idx];
@@ -627,6 +635,9 @@ Page({
   },
 
   tapFace(x, y) {
+    // lite 档没有面表（faces 阶段被跳过）→ 无面积/类型可展示。
+    // 测距仍可用：pickFace 在无面表时退化为「只取命中点」的伪面。
+    if (this.data.liteMode) { this.clearPanel(); return; }
     const r = this.viewer.pickFace(x, y);
     if (!r) { this.clearPanel(); return; }
     this.raw.face = { area: r.face.area, surfaceType: r.face.surfaceType };

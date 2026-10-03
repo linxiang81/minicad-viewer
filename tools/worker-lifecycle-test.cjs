@@ -757,6 +757,75 @@ global.WXWebAssembly = {
     } finally { tr.restore(); }
   }
 
+  // 护栏 R3：lite 档的任务参数映射（bridge 侧）
+  {
+    const fw = makeFakeWorker();
+    fw.autoRespond = (msg, w) => {
+      if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
+      if (msg.type === 'parse') setTimeout(() => w.emit({ type: 'result', id: msg.id, edges: null, diagnostics: { bench: null } }), 1);
+    };
+    global.wx = { createWorker: () => fw };
+    const bridge = createBridge();
+    await bridge.ensureReady();
+    await bridge.parse({ method: 'importStep', text: 'x', profile: 'lite' });
+    const liteMsg = fw.posted.find((m) => m.type === 'parse');
+    ok('R3 lite 档把 profile 传给 Worker', liteMsg && liteMsg.profile === 'lite', liteMsg);
+    ok('R3 lite 档不带 stopAfter（避免与降级逻辑冲突）', liteMsg && liteMsg.stopAfter === undefined, liteMsg && liteMsg.stopAfter);
+    await bridge.parse({ method: 'importStep', text: 'x' });
+    const fullMsg = fw.posted.filter((m) => m.type === 'parse')[1];
+    ok('R3 默认档不带 profile（full 路径与既有行为一致）', fullMsg && fullMsg.profile === undefined, fullMsg && fullMsg.profile);
+    await bridge.close();
+  }
+
+  // 护栏 R3：lite 档的 Worker 行为（跳过 edges/faces、降网格档、保留测量）
+  // 上面 dispose 用例已把 kernel 置空，这里重建一份再跑（沿用文件内既有重建模式）
+  {
+    delete require.cache[require.resolve(path.join(MP, 'workers/parse-worker.js'))];
+    messages.length = 0;
+    require(path.join(MP, 'workers/parse-worker.js'));
+    workerOnMessage({ type: 'init' });
+    await waitFor(() => messages.find((m) => m.type === 'ready'));
+    const KL = kernels[kernels.length - 1];
+    reset();
+    workerOnMessage({ type: 'parse', id: 40, method: 'fromBREP', text: 'ISO-10303-21;', profile: 'lite' });
+    const liteRes = await waitFor(() => messages.find((m) => m.type === 'result' || m.type === 'error'), 20000);
+    ok('R3 lite 解析成功', liteRes.type === 'result', liteRes && liteRes.message);
+    if (liteRes.type === 'result') {
+      ok('R3 lite 不返回边/面数据且不传大数组',
+        liteRes.edges === null && liteRes.faces === null
+        && liteRes.edgePoints === null && liteRes.edgeGroups === null, {
+          edges: liteRes.edges, faces: liteRes.faces, ep: liteRes.edgePoints,
+        });
+      ok('R3 lite 标记写进 metadata（viewer 据此隐藏拾取入口）', liteRes.metadata && liteRes.metadata.lite === true, liteRes.metadata);
+      ok('R3 lite 测量与渲染保留（三角形>0、体积/面积/长度有效）',
+        liteRes.measures && liteRes.measures.triangleCount > 0
+        && typeof liteRes.measures.volume === 'number' && typeof liteRes.measures.area === 'number'
+        && typeof liteRes.measures.length === 'number', liteRes.measures);
+      ok('R3 lite 网格用相对挠度粗起点', /relative\/0\.008/.test(liteRes.metadata.lod), liteRes.metadata.lod);
+      ok('R3 lite edges/faces 阶段记为 skipped（不是失败）',
+        liteRes.diagnostics && liteRes.diagnostics.stages
+        && liteRes.diagnostics.stages.filter((s) => s.name === 'edges' || s.name === 'faces')
+          .every((s) => s.status === 'skipped'),
+        liteRes.diagnostics && liteRes.diagnostics.stages);
+      ok('R3 lite 跳过边/面采样（getSubShapes 只在网格化外被调用 0 次）',
+        (KL.state.calls.getSubShapes || 0) === 0, KL.state.calls);
+      ok('R3 lite 仍走完整释放（arena 清空）', KL.kernel.getShapeCount() === 0, KL.kernel.getShapeCount());
+    }
+  }
+
+  // full 档回归：lite 改造不得改变既有结果
+  {
+    reset();
+    workerOnMessage({ type: 'parse', id: 41, method: 'fromBREP', text: 'ISO-10303-21;' });
+    const fullRes = await waitFor(() => messages.find((m) => m.type === 'result' || m.type === 'error'), 20000);
+    ok('R3 full 档仍返回边/面（回归安全）',
+      fullRes.type === 'result' && Array.isArray(fullRes.edges) && fullRes.edges.length > 0
+      && Array.isArray(fullRes.faces) && fullRes.faces.length > 0
+      && fullRes.metadata.lite === false, {
+        type: fullRes.type, edges: fullRes.edges && fullRes.edges.length, lite: fullRes.metadata && fullRes.metadata.lite,
+      });
+  }
+
   console.log(`\nLIFECYCLE ${pass} passed, ${fail} failed`);
   process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', e && e.stack || e); process.exit(1); });

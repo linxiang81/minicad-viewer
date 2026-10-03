@@ -224,6 +224,8 @@ async function runParse(task) {
   const { id, method, linearDeflection, angularDeflection } = task;
   const stopAfter = task.stopAfter || null;   // 'import'|'measure'|'edges'|'faces'|'tessellate'：诊断实验提前收尾
   const statsOnly = !!task.statsOnly;         // 只返回统计，不传大数组（实验 B4）
+  // lite 档（计划 §3.3 护栏 R3）：预判超限时用户选「仍要尝试」走的自动降级档
+  const profile = task.profile === 'lite' ? 'lite' : 'full';
   let fileText = typeof task.text === 'string' ? task.text : null;
   let fileData = task.data;
   const diag = createDiag({ scope: 'worker', runId: 'task-' + id });
@@ -290,131 +292,151 @@ async function runParse(task) {
     }
 
     // ── 边采样（先于网格化，shape 仍在 arena）──
-    prog('edges', 45);
-    await guardStage(id, 'edges');
-    const stEdges = diag.beginStage('edges');
-    const edgeVec = ownObj(owned, diag, kernel.getSubShapes(shapeId, 'edge'));
-    const edgeCount = edgeVec.size();
+    // lite 档整段跳过：4,461 条边约 2 万次跨界调用 + 全部折线生成，就是 edges 阶段的成本。
+    // 诚实说明：lite **不**降低 importStep 的成本，而 importStep 才是主导项 ——
+    // lite 只救「刚好卡在预算边界」的文件，真正让大文件可用要靠 Phase 3 砍 op 数。
+    let edgeCount = 0, totalPoints = 0, scale = 1, edgePos = null, edgeGrp = null, edgeMeta = null;
+    if (profile === 'lite') {
+      prog('edges', 45);
+      const stSkipEdges = diag.beginStage('edges');
+      stSkipEdges.end('skipped', { reason: 'lite-profile' });
+      diag.setGeometry({ edgeCount: 0, edgePoints: 0, edgePointBudget: 'skipped/lite' });
+    } else {
+      prog('edges', 45);
+      await guardStage(id, 'edges');
+      const stEdges = diag.beginStage('edges');
+      const edgeVec = ownObj(owned, diag, kernel.getSubShapes(shapeId, 'edge'));
+      edgeCount = edgeVec.size();
 
-    // 预扫：读取类型/长度/参数，计算期望采样数，并按预算等比缩放
-    const edgesInfo = [];
-    let desiredTotal = 0;
-    for (let i = 0; i < edgeCount; i++) {
-      const eid = edgeVec.get(i);
-      const type = safe(() => kernel.curveType(eid) || 'other', 'other');
-      const len = safe(() => kernel.curveLength(eid), 0);
-      const closed = safe(() => kernel.curveIsClosed(eid), false);
-      let first = 0, last = 1;
-      const pr = safe(() => kernel.curveParameters(eid), null);
-      if (pr) {
-        trackObj(diag);
-        try { first = pr.get(0); last = pr.get(1); } finally { deleteObj(pr, diag); }
+      // 预扫：读取类型/长度/参数，计算期望采样数，并按预算等比缩放
+      const edgesInfo = [];
+      let desiredTotal = 0;
+      for (let i = 0; i < edgeCount; i++) {
+        const eid = edgeVec.get(i);
+        const type = safe(() => kernel.curveType(eid) || 'other', 'other');
+        const len = safe(() => kernel.curveLength(eid), 0);
+        const closed = safe(() => kernel.curveIsClosed(eid), false);
+        let first = 0, last = 1;
+        const pr = safe(() => kernel.curveParameters(eid), null);
+        if (pr) {
+          trackObj(diag);
+          try { first = pr.get(0); last = pr.get(1); } finally { deleteObj(pr, diag); }
+        }
+        const segs = edgeSampleCount(type, len);
+        desiredTotal += segs + 1 + (closed ? 1 : 0);
+        edgesInfo.push({ eid, type, len, closed, first, last, segs });
       }
-      const segs = edgeSampleCount(type, len);
-      desiredTotal += segs + 1 + (closed ? 1 : 0);
-      edgesInfo.push({ eid, type, len, closed, first, last, segs });
-    }
-    const scale = desiredTotal > EDGE_POINT_BUDGET ? (EDGE_POINT_BUDGET / desiredTotal) : 1;
+      scale = desiredTotal > EDGE_POINT_BUDGET ? (EDGE_POINT_BUDGET / desiredTotal) : 1;
 
-    // 先算出最终点数，直接一次分配 Float32Array（避免 edgePts 普通数组中转导致的双份数据）
-    let totalPoints = 0;
-    for (let i = 0; i < edgesInfo.length; i++) {
-      const e = edgesInfo[i];
-      e.finalSegs = Math.max(2, Math.floor(e.segs * scale));
-      totalPoints += e.finalSegs + 1 + (e.closed ? 1 : 0);
-    }
-    const edgePos = new Float32Array(totalPoints * 3);
-    const edgeGrp = new Int32Array(edgeCount * 3);
-    const edgeMeta = [];
-    let ptCursor = 0; // 已写入的顶点数
+      // 先算出最终点数，直接一次分配 Float32Array（避免 edgePts 普通数组中转导致的双份数据）
+      for (let i = 0; i < edgesInfo.length; i++) {
+        const e = edgesInfo[i];
+        e.finalSegs = Math.max(2, Math.floor(e.segs * scale));
+        totalPoints += e.finalSegs + 1 + (e.closed ? 1 : 0);
+      }
+      edgePos = new Float32Array(totalPoints * 3);
+      edgeGrp = new Int32Array(edgeCount * 3);
+      edgeMeta = [];
+      let ptCursor = 0; // 已写入的顶点数
 
-    for (let i = 0; i < edgesInfo.length; i++) {
-      const e = edgesInfo[i];
-      const segs = e.finalSegs;
-      const start = ptCursor;
-      let v0 = null, v1 = null;
-      // 批量采样：一次 curvePointsBatch 返回打包坐标（1 VectorDouble + 1 BRepAdaptor_Curve），
-      // 替代逐点 curvePointAtParam（N VectorDouble + N BRepAdaptor_Curve）。
-      // 旧 wasm 产物无 curvePointsBatch → 降级逐点。
-      if (typeof kernel.curvePointsBatch === 'function') {
-        const pts = kernel.curvePointsBatch(e.eid, e.first, e.last, segs);
-        trackObj(diag);
-        try {
-          for (let s = 0; s <= segs; s++) {
-            const k = s * 3;
-            edgePos[ptCursor * 3] = pts.get(k);
-            edgePos[ptCursor * 3 + 1] = pts.get(k + 1);
-            edgePos[ptCursor * 3 + 2] = pts.get(k + 2);
-            ptCursor++;
-          }
-          v0 = [pts.get(0), pts.get(1), pts.get(2)];
-          v1 = [pts.get(segs * 3), pts.get(segs * 3 + 1), pts.get(segs * 3 + 2)];
-        } finally { deleteObj(pts, diag); }
-      } else {
-        for (let s = 0; s <= segs; s++) {
-          const t = e.first + (e.last - e.first) * s / segs;
-          const p = kernel.curvePointAtParam(e.eid, t);
+      for (let i = 0; i < edgesInfo.length; i++) {
+        const e = edgesInfo[i];
+        const segs = e.finalSegs;
+        const start = ptCursor;
+        let v0 = null, v1 = null;
+        // 批量采样：一次 curvePointsBatch 返回打包坐标（1 VectorDouble + 1 BRepAdaptor_Curve），
+        // 替代逐点 curvePointAtParam（N VectorDouble + N BRepAdaptor_Curve）。
+        // 旧 wasm 产物无 curvePointsBatch → 降级逐点。
+        if (typeof kernel.curvePointsBatch === 'function') {
+          const pts = kernel.curvePointsBatch(e.eid, e.first, e.last, segs);
           trackObj(diag);
           try {
-            edgePos[ptCursor * 3] = p.get(0);
-            edgePos[ptCursor * 3 + 1] = p.get(1);
-            edgePos[ptCursor * 3 + 2] = p.get(2);
-          } finally { deleteObj(p, diag); }
+            for (let s = 0; s <= segs; s++) {
+              const k = s * 3;
+              edgePos[ptCursor * 3] = pts.get(k);
+              edgePos[ptCursor * 3 + 1] = pts.get(k + 1);
+              edgePos[ptCursor * 3 + 2] = pts.get(k + 2);
+              ptCursor++;
+            }
+            v0 = [pts.get(0), pts.get(1), pts.get(2)];
+            v1 = [pts.get(segs * 3), pts.get(segs * 3 + 1), pts.get(segs * 3 + 2)];
+          } finally { deleteObj(pts, diag); }
+        } else {
+          for (let s = 0; s <= segs; s++) {
+            const t = e.first + (e.last - e.first) * s / segs;
+            const p = kernel.curvePointAtParam(e.eid, t);
+            trackObj(diag);
+            try {
+              edgePos[ptCursor * 3] = p.get(0);
+              edgePos[ptCursor * 3 + 1] = p.get(1);
+              edgePos[ptCursor * 3 + 2] = p.get(2);
+            } finally { deleteObj(p, diag); }
+            ptCursor++;
+          }
+          const pStart = safe(() => kernel.curvePointAtParam(e.eid, e.first), null);
+          if (pStart) { trackObj(diag); try { v0 = [pStart.get(0), pStart.get(1), pStart.get(2)]; } finally { deleteObj(pStart, diag); } }
+          const pEnd = safe(() => kernel.curvePointAtParam(e.eid, e.last), null);
+          if (pEnd) { trackObj(diag); try { v1 = [pEnd.get(0), pEnd.get(1), pEnd.get(2)]; } finally { deleteObj(pEnd, diag); } }
+        }
+        // 闭合曲线：补回首点
+        if (e.closed) {
+          edgePos[ptCursor * 3] = edgePos[start * 3];
+          edgePos[ptCursor * 3 + 1] = edgePos[start * 3 + 1];
+          edgePos[ptCursor * 3 + 2] = edgePos[start * 3 + 2];
           ptCursor++;
         }
-        const pStart = safe(() => kernel.curvePointAtParam(e.eid, e.first), null);
-        if (pStart) { trackObj(diag); try { v0 = [pStart.get(0), pStart.get(1), pStart.get(2)]; } finally { deleteObj(pStart, diag); } }
-        const pEnd = safe(() => kernel.curvePointAtParam(e.eid, e.last), null);
-        if (pEnd) { trackObj(diag); try { v1 = [pEnd.get(0), pEnd.get(1), pEnd.get(2)]; } finally { deleteObj(pEnd, diag); } }
-      }
-      // 闭合曲线：补回首点
-      if (e.closed) {
-        edgePos[ptCursor * 3] = edgePos[start * 3];
-        edgePos[ptCursor * 3 + 1] = edgePos[start * 3 + 1];
-        edgePos[ptCursor * 3 + 2] = edgePos[start * 3 + 2];
-        ptCursor++;
-      }
-      const count = ptCursor - start;
+        const count = ptCursor - start;
 
-      edgeMeta.push({ index: i, id: e.eid, type: e.type, length: e.len, closed: e.closed, vertices: [v0, v1], range: [start, count] });
-      edgeGrp[i * 3] = start; edgeGrp[i * 3 + 1] = count; edgeGrp[i * 3 + 2] = e.eid;
+        edgeMeta.push({ index: i, id: e.eid, type: e.type, length: e.len, closed: e.closed, vertices: [v0, v1], range: [start, count] });
+        edgeGrp[i * 3] = start; edgeGrp[i * 3 + 1] = count; edgeGrp[i * 3 + 2] = e.eid;
+      }
+      lastEdges = edgeMeta;
+      stEdges.end('ok');
+      diag.setGeometry({ edgeCount, edgePoints: totalPoints, edgePointBudget: scale < 1 ? 'scaled/' + scale.toFixed(3) : 'full' });
     }
-    lastEdges = edgeMeta;
-    stEdges.end('ok');
-    diag.setGeometry({ edgeCount, edgePoints: totalPoints, edgePointBudget: scale < 1 ? 'scaled/' + scale.toFixed(3) : 'full' });
     if (stopAfter === 'edges') { await finishEarly('edges', { edgeCount, samplePoints: totalPoints, sampleHash }); return; }
 
     // ── 面信息（面积/类型/hash；triStart/triCount 在网格化后按 hash 对齐 faceGroups）──
-    prog('faces', 55);
-    await guardStage(id, 'faces');
-    const stFaces = diag.beginStage('faces');
-    const faceVec = ownObj(owned, diag, kernel.getSubShapes(shapeId, 'face'));
-    const faceCount = faceVec.size();
+    // lite 档跳过：面拾取在 lite 下整体关闭（无面即无高亮目标），不是「显示不出来」而是设计如此。
+    let faceCount = 0;
     const faces = [];
     const hashToFace = new Map();
-    for (let i = 0; i < faceCount; i++) {
-      const fid = faceVec.get(i);
-      const f = {
-        index: i,
-        id: fid,
-        area: safe(() => kernel.getSurfaceArea(fid), 0),
-        surfaceType: safe(() => kernel.surfaceType(fid), 'other'),
-        hash: safe(() => kernel.hashCode(fid, 2147483647), -1),
-        triStart: -1,
-        triCount: 0,
-      };
-      faces.push(f);
-      if (f.hash >= 0) hashToFace.set(f.hash, f);
+    if (profile === 'lite') {
+      prog('faces', 55);
+      const stSkipFaces = diag.beginStage('faces');
+      stSkipFaces.end('skipped', { reason: 'lite-profile' });
+      diag.setGeometry({ faceCount: 0 });
+    } else {
+      prog('faces', 55);
+      await guardStage(id, 'faces');
+      const stFaces = diag.beginStage('faces');
+      const faceVec = ownObj(owned, diag, kernel.getSubShapes(shapeId, 'face'));
+      faceCount = faceVec.size();
+      for (let i = 0; i < faceCount; i++) {
+        const fid = faceVec.get(i);
+        const f = {
+          index: i,
+          id: fid,
+          area: safe(() => kernel.getSurfaceArea(fid), 0),
+          surfaceType: safe(() => kernel.surfaceType(fid), 'other'),
+          hash: safe(() => kernel.hashCode(fid, 2147483647), -1),
+          triStart: -1,
+          triCount: 0,
+        };
+        faces.push(f);
+        if (f.hash >= 0) hashToFace.set(f.hash, f);
+      }
+      stFaces.end('ok');
     }
-    stFaces.end('ok');
     if (stopAfter === 'faces') { await finishEarly('faces', { edgeCount, faceCount, sampleHash }); return; }
 
     // ── 网格化（自动 LOD：大模型改相对挠度；三角面超限则加粗重网格化）──
     prog('tessellate', 65);
     const diagMath = Math.hypot(bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]) || 1;
-    const MAX_TRIS = 400000;
-    let useRelative = diagMath > 500;
-    let deflect = 0.003;
+    // lite 档固定用相对挠度并从较粗的起点开始：相对挠度与模型尺寸无关，是 lite 唯一能保证的开销削减
+    const MAX_TRIS = profile === 'lite' ? 120000 : 400000;
+    let useRelative = profile === 'lite' ? true : diagMath > 500;
+    let deflect = profile === 'lite' ? 0.008 : 0.003;
     let mesh = null;
     let remesh = 0;
     const runTessellate = (relative, linear, angular, stageName) => {
@@ -535,6 +557,8 @@ async function runParse(task) {
       remesh,
       diag: diagMath,
       edgePointBudget: scale < 1 ? ('scaled/' + scale.toFixed(3)) : 'full',
+      // lite 标记：viewer 据此整体关闭边/面拾取入口（不留「点了没反应」的按钮）
+      lite: profile === 'lite',
     };
 
     prog('done', 100);
@@ -563,10 +587,10 @@ async function runParse(task) {
       mesh: statsOnly
         ? { positionBytes: positions.byteLength, normalBytes: normals.byteLength, indexBytes: indices.byteLength }
         : { positions: pack(positions), normals: pack(normals), indices: pack(indices) },
-      edges: statsOnly ? null : edgeMeta,
-      faces: statsOnly ? null : faces,
-      edgePoints: packOrBytes(edgePos),
-      edgeGroups: packOrBytes(edgeGrp),
+      edges: (statsOnly || profile === 'lite') ? null : edgeMeta,
+      faces: (statsOnly || profile === 'lite') ? null : faces,
+      edgePoints: edgePos ? packOrBytes(edgePos) : null,
+      edgeGroups: edgeGrp ? packOrBytes(edgeGrp) : null,
       faceGroups: faceGroups ? packOrBytes(faceGroups) : null,
       bbox,
       measures,

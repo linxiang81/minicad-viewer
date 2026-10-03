@@ -101,8 +101,8 @@
       <view class="tbtn" data-view="fit" bindtap="setView">适配</view>
     </block>
     <block wx:elif="{{showMeasureMenu}}">
-      <view wx:if="{{modelKind==='occt'}}" class="tbtn {{measureMode && measureKind==='edge'?'on':''}}" data-kind="edge" bindtap="chooseMeasureKind">选边</view>
-      <view wx:if="{{modelKind==='occt'}}" class="tbtn {{measureMode && measureKind==='face'?'on':''}}" data-kind="face" bindtap="chooseMeasureKind">选面</view>
+      <view wx:if="{{modelKind==='occt' && !liteMode}}" class="tbtn {{measureMode && measureKind==='edge'?'on':''}}" data-kind="edge" bindtap="chooseMeasureKind">选边</view>
+      <view wx:if="{{modelKind==='occt' && !liteMode}}" class="tbtn {{measureMode && measureKind==='face'?'on':''}}" data-kind="face" bindtap="chooseMeasureKind">选面</view>
       <view class="tbtn {{measureMode && measureKind==='distance'?'on':''}}" data-kind="distance" bindtap="chooseMeasureKind">测距</view>
       <view class="tbtn {{!measureMode?'on':''}}" data-kind="off" bindtap="chooseMeasureKind">关闭</view>
     </block>

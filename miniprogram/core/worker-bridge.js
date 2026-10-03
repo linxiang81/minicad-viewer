@@ -346,6 +346,8 @@ function createBridge() {
       // 诊断实验开关（plan-IOS B 系列）：仅诊断路径使用
       if (opts.stopAfter) msg.stopAfter = opts.stopAfter;
       if (opts.statsOnly) msg.statsOnly = true;
+      // lite 降级档（计划 §3.3）：预判超限时用户选「仍要尝试」后走此档
+      if (opts.profile === 'lite') msg.profile = 'lite';
       // 文本直传（与 POC 一致：微信 worker 对字符串最稳，不用 transfer list）
       if (typeof opts.text === 'string') {
         msg.text = opts.text;
