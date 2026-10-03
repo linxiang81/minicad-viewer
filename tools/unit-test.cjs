@@ -110,6 +110,27 @@ ok('classify 网格化失败', classify('tessellate: meshing failed').category =
   const workerSrc = fs.readFileSync(path.join(ROOT, 'workers/lib/diag.js'), 'utf8');
   const bodyOf = (s) => s.slice(s.indexOf('const MAX_STAGES'));
   ok('core/worker diag 实现保持同步', bodyOf(coreSrc) === bodyOf(workerSrc));
+
+  // 逐键断言 toJSON 形状：源码比对防「改了一边」，本条防「字段形状不一致」
+  // （Worker 侧字段缺失会让主线程拿到的 diagnostics 少一块，探针证据静默丢失）
+  const coreMod = require(path.join(ROOT, 'core/diag.js'));
+  const workerMod = require(path.join(ROOT, 'workers/lib/diag.js'));
+  const shape = (m) => Object.keys(m.createDiag({ scope: 'worker', runId: 'shape' }).toJSON()).sort();
+  const coreKeys = shape(coreMod);
+  const workerKeys = shape(workerMod);
+  ok('diag toJSON 字段逐键一致（主线程版 vs Worker 版）',
+    coreKeys.length === workerKeys.length && coreKeys.every((k, i) => k === workerKeys[i]),
+    { core: coreKeys, worker: workerKeys });
+  ok('diag toJSON 含 bench 字段（吞吐/心跳证据的落点）', coreKeys.indexOf('bench') >= 0, coreKeys);
+  // bench 合并语义：后写的键覆盖先写的（主线程把 heartbeat 合并进 Worker 写的 bench）
+  const d2 = coreMod.createDiag({ scope: 'worker', runId: 'bench-merge' });
+  d2.setBench({ opsPerSec: 100, timerResolutionMs: 1 });
+  d2.setBench({ heartbeat: { ticks: 3, maxGapMs: 240 } });
+  const b2 = d2.toJSON().bench;
+  ok('diag bench 为合并而非覆盖，且默认 null',
+    b2 && b2.opsPerSec === 100 && b2.timerResolutionMs === 1
+    && b2.heartbeat && b2.heartbeat.ticks === 3, b2);
+  ok('diag 未设置 bench 时为 null', coreMod.createDiag({ scope: 'main' }).toJSON().bench === null);
 }
 const { createDiag, markRunStart, readUnfinishedRun } = require(path.join(ROOT, 'core/diag.js'));
 {

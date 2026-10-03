@@ -151,7 +151,7 @@ async function dwgSmokeTest({ sampleKey = 'plan.dwg', onStage } = {}) {
 // ── 测试 4/5/6：内存探针（grow / churn / spin）──
 // 注意：churn/spin 是**故意压力测试**，真机（尤其 iOS）可能触发进程被杀；
 // 页面侧必须先弹确认框。探针后 Worker 一律关闭（不可复用）。
-async function memoryProbe({ mode = 'grow', targetMB = 64, iterations = 20000, seconds = 5, sampleKey = 'box.step', onStage } = {}) {
+async function memoryProbe({ mode = 'grow', targetMB = 64, iterations = 20000, seconds = 5, timeBudgetMs = null, sampleKey = 'box.step', onStage } = {}) {
   const text = sampleText(sampleKey);
   const bridge = createBridge();
   const off = bindProgress(bridge, onStage);
@@ -160,11 +160,58 @@ async function memoryProbe({ mode = 'grow', targetMB = 64, iterations = 20000, s
     await bridge.ensureReady();
     let out;
     if (mode === 'grow') out = await bridge.growProbe(targetMB);
-    else if (mode === 'churn') out = await bridge.churnProbe(text, iterations, 'release');
+    else if (mode === 'churn') out = await bridge.churnProbe(text, iterations, 'release', timeBudgetMs);
     else out = await bridge.spinProbe(text, seconds);
     return { ok: true, mode, ms: Date.now() - t0, result: out, wire: bridge.getWire() };
   } catch (e) {
     return { ok: false, mode, ms: Date.now() - t0, error: (e && e.message) || String(e), stage: bridge.getStage() };
+  } finally {
+    off();
+    try { await bridge.close(); } catch (e) { /* ignore */ }
+  }
+}
+
+// ── 吞吐探针：一次运行同时判 H3（解释器吞吐）与 H6（Worker 是否真并行）──
+// Worker 侧回执 ops/s（固定时长纯计算）；主线程侧同时采集心跳 maxGapMs/ticks。
+// 解读：两端各跑一次算 ops/s 比值（iOS 落后 ≥5× 即 H3）；
+//       maxGapMs ≈ bench 时长且 ticks≈0 → H6（一条长任务会冻结整个小程序）。
+async function benchProbeTest({ sampleKey = 'box.step', ms = 3000, onStage } = {}) {
+  const text = sampleText(sampleKey);
+  const bridge = createBridge();
+  const off = bindProgress(bridge, onStage);
+  const t0 = Date.now();
+  try {
+    await bridge.ensureReady();
+    const out = await bridge.benchProbe(text, ms);
+    const stats = (out && out.stats) || {};
+    const hb = (out && out.heartbeat) || null;
+    return {
+      ok: true,
+      mode: 'bench',
+      ms: Date.now() - t0,
+      opsPerSec: stats.opsPerSec,
+      avgUsPerOp: stats.avgUsPerOp,
+      iterations: stats.iterations,
+      elapsedMs: stats.elapsedMs,
+      importMs: stats.importMs,
+      timerZeroDiffRatio: stats.timerZeroDiffRatio,
+      timerResolutionMs: stats.timerResolutionMs,
+      kernelReadyWasmBytes: stats.kernelReadyWasmBytes,
+      wasmBytes: stats.wasmBytes,
+      // H6 判据：Worker 计算期间主线程心跳的最大空档与总打点数
+      maxGapMs: hb ? hb.maxGapMs : null,
+      ticks: hb ? hb.ticks : null,
+      heartbeatDurationMs: hb ? hb.durationMs : null,
+      result: out,
+      wire: bridge.getWire(),
+    };
+  } catch (e) {
+    return {
+      ok: false, mode: 'bench', ms: Date.now() - t0,
+      error: (e && e.message) || String(e), stage: bridge.getStage(),
+      // 探针失败也可能带心跳（冻结后被取消）：报错时同样要留下 H6 证据
+      heartbeat: (e && e.heartbeat) || null,
+    };
   } finally {
     off();
     try { await bridge.close(); } catch (e) { /* ignore */ }
@@ -191,6 +238,14 @@ const TESTS = [
   { id: 'mem-grow', title: '内存探针 · grow（+64MB）', desc: '让 Worker 直接增长线性内存，观察 memory.grow 行为', run: (ctx) => memoryProbe(Object.assign({ mode: 'grow', targetMB: 64 }, ctx)), danger: true },
   { id: 'mem-churn', title: '内存探针 · churn（2 万次分配释放）', desc: '小形状循环分配/释放；iOS 上历史上会杀进程（确认后运行）', run: (ctx) => memoryProbe(Object.assign({ mode: 'churn', iterations: 20000 }, ctx)), danger: true },
   { id: 'mem-spin', title: '内存探针 · spin（5s 纯计算）', desc: '纯 wasm 计算持续 5 秒，观察超时/被杀行为', run: (ctx) => memoryProbe(Object.assign({ mode: 'spin', seconds: 5 }, ctx)), danger: true },
+  // ── Phase 1 判别实验（P1-1~P1-9）：加长/按时长停止的探针阶梯 ──
+  // durations + ctxKey/ctxScale：测试页据此弹时长选择框，并把所选值写进对应 ctx 字段覆盖默认值。
+  // secUnit=true 表示 durations 的单位是秒 → 页面据此对 >30s 的项强制二次确认。
+  // spin：固定 200,000 次对两端不可比，改为按【时长】阶梯推进，越界即记录最后 spin:<N>s
+  { id: 'spin-seconds', title: '内存探针 · spin（可选时长阶梯）', desc: '零分配纯计算跑满指定秒数（15/30/60/90）。区分「墙钟/Watchdog 终止」与「内存终止」：60s 零分配也死 → H1', run: (ctx) => memoryProbe(Object.assign({ mode: 'spin', seconds: 90 }, ctx)), danger: true, durations: [15, 30, 60, 90], unit: '秒', secUnit: true, ctxKey: 'seconds', ctxScale: 1 },
+  { id: 'churn-by-time', title: '内存探针 · churn（按时长）', desc: '分配密集跑满指定秒数。与 spin 同时长对照：同时长、同为死 → 指向时间而非分配次数', run: (ctx) => memoryProbe(Object.assign({ mode: 'churn', iterations: 200000, timeBudgetMs: 60000 }, ctx)), danger: true, durations: [30, 60, 90], unit: '秒', secUnit: true, ctxKey: 'timeBudgetMs', ctxScale: 1000 },
+  { id: 'mem-grow-ladder', title: '内存探针 · grow（128/256/512MB）', desc: '逐页 touch 涨线性内存，测出本机 wasm 宿主天花板（不采信任何外部数字）', run: (ctx) => memoryProbe(Object.assign({ mode: 'grow', targetMB: 256 }, ctx)), danger: true, durations: [128, 256, 512], unit: 'MB', ctxKey: 'targetMB', ctxScale: 1 },
+  { id: 'bench-probe', title: '吞吐探针 · bench（ops/s + 主线程心跳）', desc: '固定时长纯计算回执 ops/s，同时采集主线程心跳 maxGapMs/ticks。一次同时判 H3（解释器吞吐）与 H6（Worker 是否真并行）', run: (ctx) => benchProbeTest(Object.assign({ ms: 3000 }, ctx)), danger: true, durations: [1000, 3000, 10000], unit: 'ms', ctxKey: 'ms', ctxScale: 1 },
   { id: 'evidence', title: '取证：未完成轨迹 + 设备信息', desc: '读取持久化诊断轨迹（崩溃后仍可取）', run: () => evidence() },
 ];
 
@@ -200,4 +255,4 @@ async function runTest(id, ctx) {
   return t.run(ctx || {});
 }
 
-module.exports = { TESTS, runTest, evidence, BOX_GOLDEN };
+module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest };

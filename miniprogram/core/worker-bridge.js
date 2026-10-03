@@ -11,6 +11,37 @@ const WORKER_PATH = 'workers/parse-worker.js';
 const INIT_TIMEOUT_MS = 60000;   // 与既有行为一致，首轮不以延长等待掩盖故障
 const PARSE_TIMEOUT_MS = 120000;
 const CLOSE_ACK_MS = 1000;       // dispose 回执等待上限（内部常量）
+const HEARTBEAT_MS = 200;        // 主线程心跳打点间隔
+
+// 当前活跃的桥（小程序最多只能有 1 个 Worker，见 AGENTS §1.7(4)）：
+// app.js 的内存告警回调拿不到具体实例，靠这个登记做紧急释放。
+let liveBridgeRef = null;
+
+// ── 主线程心跳：判定 iOS 上 Worker 是否真并行（假说 H6）──
+// 若 Worker 与逻辑层不是真独立的 OS 线程，一条长同步任务会冻结整个小程序 → 主线程定时器停跳，
+// maxGapMs ≈ 整个计算时长（且 ticks 几乎为 0）；若 Worker 是真线程，maxGapMs 稳定在 200~400ms。
+// 这个心跳与 ops/s 吞吐探针**同时**跑：同一个探针一次给出 H3 与 H6 两个判据，成本几乎为零。
+// 刻意只用 Date.now()：真机无 performance.now()（沿用项目现有惯例）。
+function startHeartbeat() {
+  const marks = [Date.now()];
+  let ticks = 0;
+  let iv = setInterval(() => { marks.push(Date.now()); ticks++; }, HEARTBEAT_MS);
+  return {
+    stop() {
+      if (iv != null) { clearInterval(iv); iv = null; }
+      const end = Date.now();
+      let maxGap = 0;
+      for (let i = 1; i < marks.length; i++) {
+        const g = marks[i] - marks[i - 1];
+        if (g > maxGap) maxGap = g;
+      }
+      // 尾部空档也要计入：冻结可能发生在最后一次打点之后（marks 只有起点的情形即为此）
+      const tail = end - marks[marks.length - 1];
+      if (tail > maxGap) maxGap = tail;
+      return { ticks, maxGapMs: maxGap, durationMs: end - marks[0] };
+    },
+  };
+}
 
 function createBridge() {
   let worker = null;
@@ -45,6 +76,8 @@ function createBridge() {
     if (worker) return;
     worker = wx.createWorker(WORKER_PATH);
     worker.onMessage(onMessage);
+    // 登记为「当前活跃桥」，供 app.js 在内存告警时紧急释放（小程序只有一个 Worker）
+    liveBridgeRef = api;
   }
 
   function emitDiag(rec) {
@@ -52,11 +85,30 @@ function createBridge() {
     diagCbs.forEach((cb) => { try { cb(rec); } catch (_) {} });
   }
 
+  // 停止并取出某任务的心跳（幂等）：所有结束路径（成功/错误/超时/关闭）都走这里，
+  // 保证定时器绝不泄漏到下一次探针 —— 泄漏会让下一次的 maxGapMs 变成假证据。
+  function takeHeartbeat(id) {
+    const p = pending.get(id);
+    if (!p || !p.heartbeat) return null;
+    const r = p.heartbeat.stop();
+    p.heartbeat = null;
+    p.heartbeatResult = r;
+    return r;
+  }
+
   function settlePending(id, ok, value) {
     const p = pending.get(id);
     if (!p) return;
     pending.delete(id);
     if (p.timer) clearTimeout(p.timer);
+    // 心跳直接从任务对象收，不能回头查 pending —— 本函数已把条目删掉，
+    // 回头查会得到 undefined，于是错误/超时路径上的定时器永远停不掉（会污染下一次 bench）。
+    if (p.heartbeat) {
+      const r = p.heartbeat.stop();
+      p.heartbeat = null;
+      if (ok && value && typeof value === 'object') value.heartbeat = r;
+      else if (!ok && value instanceof Error) value.heartbeat = r;
+    }
     if (ok) p.resolve(value); else p.reject(value);
   }
 
@@ -66,6 +118,7 @@ function createBridge() {
     pending.clear();
     items.forEach((p) => {
       if (p.timer) clearTimeout(p.timer);
+      if (p.heartbeat) { p.heartbeat.stop(); p.heartbeat = null; }
       try { p.reject(err); } catch (_) {}
     });
   }
@@ -95,8 +148,8 @@ function createBridge() {
         if (obj.stage) lastStage = obj.stage;
         // 带任务 ID 的进度：只接受当前任务，避免旧 Worker 消息污染新任务
         if (obj.id != null && activeTaskId != null && obj.id !== activeTaskId) break;
-        // grow:<N>MB / churn:<N> / spin:<N>s 进度即时持久化：进程死亡时轨迹停在最后达到的容量/次数/时长
-        if (obj.stage && (String(obj.stage).indexOf('grow:') === 0 || String(obj.stage).indexOf('churn:') === 0 || String(obj.stage).indexOf('spin:') === 0)) {
+        // grow:<N>MB / churn:<N> / spin:<N>s / bench:<N>s 进度即时持久化：进程死亡时轨迹停在最后达到的容量/次数/时长
+        if (obj.stage && (String(obj.stage).indexOf('grow:') === 0 || String(obj.stage).indexOf('churn:') === 0 || String(obj.stage).indexOf('spin:') === 0 || String(obj.stage).indexOf('bench:') === 0)) {
           const rec = { kind: 'stage', taskId: obj.id == null ? null : obj.id, stage: obj.stage, phase: 'grow' };
           if (typeof obj.wasmBytes === 'number') rec.wasmBytes = obj.wasmBytes;
           if (typeof obj.shapeCount === 'number') rec.shapeCount = obj.shapeCount;
@@ -138,10 +191,18 @@ function createBridge() {
         break;
       }
       case 'stage-result': {
-        // 诊断实验提前收尾（stopAfter）：按结果处理，附带阶段统计
+        // 诊断实验提前收尾（stopAfter）与探针回执：按结果处理，附带阶段统计
         if (obj.id !== activeTaskId) break;
         activeTaskId = null;
         if (state === 'parsing') state = 'ready';
+        // 心跳先收：主线程此刻若仍被冻结，maxGapMs 才是真值
+        const hb = takeHeartbeat(obj.id);
+        if (hb) {
+          obj.heartbeat = hb;
+          // 合并进 diagnostics.bench：Worker 侧只知道自己那半（ops/s、计时器自检），
+          // 心跳是主线程侧测量，进程被杀时只剩持久化轨迹这一条证据。
+          if (obj.diagnostics) obj.diagnostics.bench = Object.assign({}, obj.diagnostics.bench || {}, { heartbeat: hb });
+        }
         if (obj.diagnostics) emitDiag(obj.diagnostics);
         persistTrail({
           kind: 'stage', taskId: obj.id, stage: obj.stage, phase: 'done-early',
@@ -206,6 +267,16 @@ function createBridge() {
     if (obj.mode === 'release' || obj.mode === 'retain') out.mode = obj.mode;
     if (d && d.memory && typeof d.memory.bytes === 'number') out.wasmBytes = d.memory.bytes;
     if (d && d.geometry && typeof d.geometry.placeholderCalls === 'number') out.placeholderCalls = d.geometry.placeholderCalls;
+    // 吞吐与心跳：进程被杀后无法再查内存，只能靠这两项判断「解释器慢」与「是否真并行」
+    const b = d && d.bench;
+    if (b) {
+      if (typeof b.opsPerSec === 'number') out.opsPerSec = b.opsPerSec;
+      if (typeof b.avgUsPerOp === 'number') out.avgUsPerOp = b.avgUsPerOp;
+      if (b.heartbeat && typeof b.heartbeat.maxGapMs === 'number') {
+        out.maxGapMs = b.heartbeat.maxGapMs;
+        out.ticks = b.heartbeat.ticks;
+      }
+    }
     return out;
   }
 
@@ -308,7 +379,8 @@ function createBridge() {
   }
 
   // D3 实验：让 Worker 在小形状上循环分配/释放（探针后 Worker 应关闭）
-  function churnProbe(text, iterations, mode) {
+  // timeBudgetMs 传值时按【时长】停止（两端可比）；不传则保持旧的按迭代数语义。
+  function churnProbe(text, iterations, mode, timeBudgetMs) {
     if (state === 'closed') return Promise.reject(new Error('桥接层已关闭，不能复用'));
     if (state !== 'ready') return Promise.reject(new Error('3D 内核未就绪'));
     const id = nextId++;
@@ -316,9 +388,30 @@ function createBridge() {
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject, timer: null });
       try {
-        worker.postMessage({ type: 'churn-probe', id, text, iterations, mode: mode === 'retain' ? 'retain' : 'release' });
+        const msg = { type: 'churn-probe', id, text, iterations, mode: mode === 'retain' ? 'retain' : 'release' };
+        if (timeBudgetMs) msg.timeBudgetMs = timeBudgetMs;
+        worker.postMessage(msg);
       } catch (e) {
         settlePending(id, false, new Error('发送 churn 探针失败：' + (e && e.message)));
+      }
+    });
+  }
+
+  // 吞吐探针：Worker 侧固定时长纯计算回执 ops/s，主线程侧同时采集心跳 maxGapMs/ticks。
+  // 一次运行同时判 H3（解释器吞吐）与 H6（Worker 是否真并行）——这是判定链里成本最低的一步。
+  function benchProbe(text, ms) {
+    if (state === 'closed') return Promise.reject(new Error('桥接层已关闭，不能复用'));
+    if (state !== 'ready') return Promise.reject(new Error('3D 内核未就绪'));
+    const id = nextId++;
+    activeTaskId = id;
+    return new Promise((resolve, reject) => {
+      // 心跳必须在 postMessage **之前**起：Worker 若与主线程同线程，首个 tick 就会因冻结而迟到，
+      // 这正是我们要测的量；起晚了会丢掉「起点→首个 tick」这段空档。
+      pending.set(id, { resolve, reject, timer: null, heartbeat: startHeartbeat() });
+      try {
+        worker.postMessage({ type: 'bench-probe', id, text, ms });
+      } catch (e) {
+        settlePending(id, false, new Error('发送吞吐探针失败：' + (e && e.message)));
       }
     });
   }
@@ -378,6 +471,7 @@ function createBridge() {
         try { w.terminate(); } catch (_) {}
       }
       if (worker === w) worker = null;
+      if (liveBridgeRef === api) liveBridgeRef = null;
       state = 'closed';
       readyPromise = null;
       closingPromise = Promise.resolve();
@@ -395,6 +489,7 @@ function createBridge() {
       await ack;
       try { w.terminate(); } catch (_) {}
       if (worker === w) worker = null;
+      if (liveBridgeRef === api) liveBridgeRef = null;
       state = 'closed';
       readyPromise = null;
     })();
@@ -408,8 +503,8 @@ function createBridge() {
     return close({ force: true });
   }
 
-  return {
-    ensureReady, parse, getEdgeInfo, dispose, close, growProbe, churnProbe, spinProbe,
+  const api = {
+    ensureReady, parse, getEdgeInfo, dispose, close, growProbe, churnProbe, spinProbe, benchProbe,
     isReady: () => state === 'ready' || state === 'parsing',
     getState: () => state,
     getWire: () => wireMode,
@@ -421,6 +516,19 @@ function createBridge() {
     onProgress: (cb) => { progressCbs.add(cb); return () => progressCbs.delete(cb); },
     onDiag: (cb) => { diagCbs.add(cb); return () => diagCbs.delete(cb); },
   };
+  return api;
 }
 
-module.exports = { createBridge };
+// ── 内存告警时的紧急释放（app.js 拿不到具体 bridge 实例，故登记最近一个）──
+// 告警到达时可能正有一条长任务在 Worker 里跑：dispose 消息要等同步调用返回才会被处理，
+// 因此优雅关闭在这种情况下无效 —— 唯一能立刻归还 wasm 堆的手段是 terminate。
+// 代价是在途任务被取消（分类为 cancelled，不弹错误），这正是告警时刻该接受的取舍。
+function emergencyRelease() {
+  const b = liveBridgeRef;
+  liveBridgeRef = null;
+  if (!b) return false;
+  try { b.dispose(); } catch (_) { return false; }
+  return true;
+}
+
+module.exports = { createBridge, emergencyRelease };

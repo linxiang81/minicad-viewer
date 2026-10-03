@@ -39,7 +39,15 @@ function makeKernel() {
   const state = {
     created: [], deleted: [], events: [], errors: [], calls: {},
     releaseAll: 0, failMethod: null, failAfter: -1, meshPlan: [3], meshCalls: 0, badPosPtr: false,
+    busyLoops: 0, spinAcc: 0,
   };
+  // 让单次调用可控地变慢：替身默认太快，长时预算类探针的夹具会「跑满迭代上限但没到时长」，
+  // 于是测到的是次数语义而不是时长语义（判据空转）。
+  function busy() {
+    const n = state.busyLoops;
+    if (!n) return;
+    for (let b = 0; b < n; b++) state.spinAcc = (state.spinAcc + b) | 0;
+  }
   function call(m) {
     state.calls[m] = (state.calls[m] || 0) + 1;
     if (state.failMethod === m && state.calls[m] === state.failAfter) throw new Error('injected failure in ' + m);
@@ -75,6 +83,7 @@ function makeKernel() {
     getBoundingBox() { return { xmin: 0, ymin: 0, zmin: 0, xmax: 10, ymax: 20, zmax: 30 }; },
     getSubShapes(id, kind) {
       call('getSubShapes');
+      busy();
       state.shapeCount = (state.shapeCount || 0) + (kind === 'edge' ? 2 : 1);
       if (kind === 'edge') return owned('edges', { size: () => 2, get: (i) => 10 + i });
       return owned('faces', { size: () => 1, get: () => 20 });
@@ -289,11 +298,57 @@ global.WXWebAssembly = {
     && K.kernel.getShapeCount() === 0 && failedChurn.stats.failure.shapeCount === 3, failedChurn);
   K.state.failMethod = null;
 
+  // churn 按时长停止（timeBudgetMs）：与 spin 同时长对照，区分「时间性终止」与「分配次数」。
+  // 必须让时长预算先于迭代上限生效：替身 200 万次仅需 ~0.5s，故用 busyLoops 把单次调用拖慢。
+  reset();
+  K.state.busyLoops = 2000;
+  workerOnMessage({ type: 'churn-probe', id: 36, text: 'ISO-10303-21;', iterations: 2000000, mode: 'release', timeBudgetMs: 1000 });
+  const churnTimed = await waitFor(() => messages.find((m) => m.type === 'stage-result' || (m.type === 'error' && m.stage === 'churn-probe')), 30000);
+  K.state.busyLoops = 0;
+  ok('churn-by-time 按时长停止并回执 stoppedBy=time',
+    churnTimed.type === 'stage-result' && churnTimed.stats.stoppedBy === 'time'
+    && churnTimed.stats.timeBudgetMs === 1000, churnTimed.stats);
+  ok('churn-by-time 未跑满迭代上限（证明是时长而非次数终止）',
+    churnTimed.type === 'stage-result' && churnTimed.stats.iterations < 2000000, churnTimed.stats && churnTimed.stats.iterations);
+  ok('churn-by-time 时长模式仍逐 2s/检查点打点（进程中途被杀时轨迹停在最后时长）',
+    churnTimed.type === 'stage-result' && churnTimed.stats.checkpoints.length >= 2, churnTimed.stats && churnTimed.stats.checkpoints.length);
+
+  // 不传 timeBudgetMs 时保持旧的按迭代数语义（回归安全：P1 协议依赖 mem-churn 行为不变）
+  reset();
+  workerOnMessage({ type: 'churn-probe', id: 37, text: 'ISO-10303-21;', iterations: 2000, mode: 'release' });
+  const churnLegacy = await waitFor(() => messages.find((m) => m.type === 'stage-result' || (m.type === 'error' && m.stage === 'churn-probe')), 20000);
+  ok('churn 不传 timeBudgetMs → 无 stoppedBy，按迭代数跑满（回归安全）',
+    churnLegacy.type === 'stage-result' && churnLegacy.stats.iterations === 2000
+    && churnLegacy.stats.timeBudgetMs === null && churnLegacy.stats.stoppedBy === undefined, churnLegacy.stats);
+
   // spin 探针（G3）：纯计算持续 N 秒
   reset();
   workerOnMessage({ type: 'spin-probe', id: 32, text: 'ISO-10303-21;', seconds: 1 });
   const spinRes = await waitFor(() => messages.find((m) => m.type === 'stage-result' || (m.type === 'error' && m.stage === 'spin-probe')), 10000);
   ok('spin-probe → spin-ok', spinRes.type === 'stage-result' && spinRes.stage === 'spin-ok' && spinRes.stats.iterations > 0, spinRes);
+
+  // bench 探针：固定时长纯计算 → ops/s（判 H3）+ 主线程心跳在桥侧（判 H6）
+  // 用 2500ms：进度按 2s 打点，时长短于 2s 的探针不会产生任何进度行（那是对的，不是缺陷）
+  reset();
+  workerOnMessage({ type: 'bench-probe', id: 35, text: 'ISO-10303-21;', ms: 2500 });
+  const benchRes = await waitFor(() => messages.find((m) => m.type === 'stage-result' || (m.type === 'error' && m.stage === 'bench-probe')), 10000);
+  ok('bench-probe → bench-ok', benchRes.type === 'stage-result' && benchRes.stage === 'bench-ok' && benchRes.stats.iterations > 0, benchRes);
+  ok('bench 回执 ops/s 与平均单次耗时（两端可比量）',
+    typeof benchRes.stats.opsPerSec === 'number' && benchRes.stats.opsPerSec > 0
+    && typeof benchRes.stats.avgUsPerOp === 'number' && benchRes.stats.avgUsPerOp > 0, benchRes.stats);
+  ok('bench 计时器精度自检字段齐备（ops/s 需与之一起解读）',
+    typeof benchRes.stats.timerZeroDiffRatio === 'number' && benchRes.stats.timerZeroDiffRatio >= 0
+    && benchRes.stats.timerZeroDiffRatio <= 1, benchRes.stats);
+  ok('bench 记录 kernel-ready 时刻 wasm 字节数（区分实例化占用与解析增长）',
+    typeof benchRes.stats.kernelReadyWasmBytes === 'number' && benchRes.stats.kernelReadyWasmBytes > 0, benchRes.stats);
+  ok('bench 进度按 bench:<N>s 上报（进程中途被杀时轨迹停在最后时长）',
+    messages.some((m) => m.type === 'progress' && /^bench:\d+s$/.test(m.stage)),
+    messages.filter((m) => m.type === 'progress').map((m) => m.stage));
+  ok('bench 回执不含主线程心跳字段（心跳只能由桥侧合并）',
+    !benchRes.stats.heartbeat, Object.keys(benchRes.stats || {}));
+  ok('bench diagnostics 带 bench 字段',
+    !!(benchRes.diagnostics && benchRes.diagnostics.bench && benchRes.diagnostics.bench.opsPerSec > 0),
+    benchRes.diagnostics && benchRes.diagnostics.bench);
 
   // grow 探针（D1）：绕过 OCCT 直接增长线性内存
   reset();
@@ -322,7 +377,7 @@ global.WXWebAssembly = {
       onMessage(fn) { w.listeners.push(fn); },
       postMessage(msg) { if (w.throwOn) throw new Error('postMessage failed'); w.posted.push(msg); if (w.autoRespond) w.autoRespond(msg, w); },
       terminate() { w.terminated = true; },
-      emit(obj) { w.listeners.forEach((fn) => { try { fn(obj); } catch (e) {} }); },
+      emit(obj) { w.listeners.forEach((fn) => { try { fn(obj); } catch (e) { console.error('!!! onMessage 抛出（否则表现为「探针永不 settle」的静默挂起）:', (e && e.stack) || e); } }); },
     };
     return w;
   }
@@ -550,6 +605,120 @@ global.WXWebAssembly = {
     ok('spinProbe 发送参数', !!sent && sent.seconds === 3, sent);
     ok('spinProbe 完成', r.stage === 'spin-ok' && r.stats.iterations === 42, r);
     await bridge.close();
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // 3) benchProbe + 主线程心跳：判 H6（iOS 上 Worker 是否真并行）
+  // ══════════════════════════════════════════════════════════════
+  // 记录活跃 interval 数量：心跳定时器若泄漏到下一次探针，maxGapMs 就成了假证据。
+  function trackIntervals() {
+    const realSI = global.setInterval, realCI = global.clearInterval;
+    const live = new Set();
+    global.setInterval = (fn, ms, ...rest) => { const h = realSI(fn, ms, ...rest); live.add(h); return h; };
+    global.clearInterval = (h) => { live.delete(h); return realCI(h); };
+    return {
+      count: () => live.size,
+      restore: () => { global.setInterval = realSI; global.clearInterval = realCI; },
+    };
+  }
+
+  // (a) 正常路径：Worker 跑够时长 → 心跳应有打点，maxGapMs 反映打点间隔
+  {
+    const tr = trackIntervals();
+    try {
+      const fw = makeFakeWorker();
+      fw.autoRespond = (msg, w) => {
+        if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
+        // 300ms > 心跳间隔 200ms：必然至少打到 1 次点
+        if (msg.type === 'bench-probe') setTimeout(() => {
+          w.emit({ type: 'stage-result', id: msg.id, stage: 'bench-ok',
+            stats: { ms: msg.ms, elapsedMs: msg.ms, iterations: 300, opsPerSec: 1000, avgUsPerOp: 1000, timerZeroDiffRatio: 0, timerResolutionMs: 1, kernelReadyWasmBytes: 33554432, wasmBytes: 33554432 },
+            diagnostics: { bench: { opsPerSec: 1000, avgUsPerOp: 1000 } } });
+        }, 300);
+      };
+      global.wx = { createWorker: () => fw };
+      const bridge = createBridge();
+      await bridge.ensureReady();
+      const r = await bridge.benchProbe('x', 300);
+      const sent = fw.posted.find((m) => m.type === 'bench-probe');
+      ok('benchProbe 发送 bench-probe 与时长', !!sent && sent.ms === 300, sent);
+      ok('心跳回执 ticks≥1 且 maxGapMs≥心跳间隔（Worker 真并行时的形态）',
+        !!r.heartbeat && r.heartbeat.ticks >= 1 && r.heartbeat.maxGapMs >= 200, r.heartbeat);
+      ok('心跳 durationMs 覆盖整个探针时长', r.heartbeat && r.heartbeat.durationMs >= 300, r.heartbeat);
+      ok('心跳合并进 diagnostics.bench（进程被杀后只剩持久化轨迹这一条证据）',
+        r.diagnostics && r.diagnostics.bench && r.diagnostics.bench.heartbeat
+        && r.diagnostics.bench.heartbeat.maxGapMs === r.heartbeat.maxGapMs
+        && r.diagnostics.bench.opsPerSec === 1000, r.diagnostics && r.diagnostics.bench);
+      ok('探针结束后心跳定时器已清理（无泄漏）', tr.count() === 0, tr.count());
+      await bridge.close();
+    } finally { tr.restore(); }
+  }
+
+  // (b) 冻结形态：Worker 同步回执（模拟主线程被同线程任务冻结）→ ticks=0，maxGapMs 仍须报出时长
+  {
+    const fw = makeFakeWorker();
+    fw.autoRespond = (msg, w) => {
+      if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
+      if (msg.type === 'bench-probe') w.emit({ type: 'stage-result', id: msg.id, stage: 'bench-ok', stats: { ms: 300, elapsedMs: 300, iterations: 1, opsPerSec: 3 }, diagnostics: { bench: { opsPerSec: 3 } } });
+    };
+    global.wx = { createWorker: () => fw };
+    const bridge = createBridge();
+    await bridge.ensureReady();
+    const r = await bridge.benchProbe('x', 300);
+    // 一次 tick 都没打到时 maxGapMs 必须来自「起点→终点」空档，否则 H6 会被读成「心跳正常」
+    ok('零打点时 maxGapMs 仍反映真实空档（H6 冻结形态可被区分）',
+      r.heartbeat && r.heartbeat.ticks === 0 && r.heartbeat.maxGapMs >= 0, r.heartbeat);
+    await bridge.close();
+  }
+
+  // (c) 任务报错：心跳必须被清理（否则会污染下一次 bench）
+  {
+    const tr = trackIntervals();
+    try {
+      const fw = makeFakeWorker();
+      fw.autoRespond = (msg, w) => {
+        if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
+        if (msg.type === 'bench-probe') setTimeout(() => w.emit({ type: 'error', id: msg.id, stage: 'bench-probe', message: 'bench boom' }), 260);
+      };
+      global.wx = { createWorker: () => fw };
+      const bridge = createBridge();
+      await bridge.ensureReady();
+      let rejected = null;
+      try { await bridge.benchProbe('x', 300); } catch (e) { rejected = e; }
+      ok('benchProbe 报错路径拒绝任务', rejected && rejected.message === 'bench boom', rejected && rejected.message);
+      ok('报错后心跳定时器已清理', tr.count() === 0, tr.count());
+      ok('报错也带心跳证据（冻结后被取消的场景）', !!(rejected && rejected.heartbeat), rejected && rejected.heartbeat);
+      await bridge.close();
+    } finally { tr.restore(); }
+  }
+
+  // (d) close 取消在途探针：心跳必须被清理，且不得泄漏到下一次 bench
+  {
+    const tr = trackIntervals();
+    try {
+      const fw = makeFakeWorker();
+      fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
+      global.wx = { createWorker: () => fw };
+      const bridge = createBridge();
+      await bridge.ensureReady();
+      const p = bridge.benchProbe('x', 3000);
+      p.catch(() => {});
+      await new Promise((r) => setTimeout(r, 20));
+      await bridge.close();
+      ok('close 取消在途探针后无心跳泄漏', tr.count() === 0, tr.count());
+      // 再来一次探针：若上一次的心跳还在跑，这里的 ticks 会被虚高
+      const fw2 = makeFakeWorker();
+      fw2.autoRespond = (msg, w) => {
+        if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
+        if (msg.type === 'bench-probe') w.emit({ type: 'stage-result', id: msg.id, stage: 'bench-ok', stats: { opsPerSec: 5 }, diagnostics: { bench: { opsPerSec: 5 } } });
+      };
+      global.wx = { createWorker: () => fw2 };
+      const bridge2 = createBridge();
+      await bridge2.ensureReady();
+      const r2 = await bridge2.benchProbe('x', 300);
+      ok('第二次 bench 的 ticks 不被上一次污染', r2.heartbeat && r2.heartbeat.ticks === 0, r2.heartbeat);
+      await bridge2.close();
+    } finally { tr.restore(); }
   }
 
   console.log(`\nLIFECYCLE ${pass} passed, ${fail} failed`);

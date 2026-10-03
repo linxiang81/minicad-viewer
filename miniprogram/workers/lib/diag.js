@@ -80,6 +80,7 @@ function createDiag(opts) {
   const created = new Map(); // kind → 累计创建
   let geometry = null;
   let memory = null;         // { label, bytes, at }
+  let bench = null;          // 吞吐探针指标（ops/s、计时器自检；心跳由主线程合并，见 worker-bridge）
   let failure = null;        // { category, stage, raw, at }
   let lastStage = null;
   let closed = false;
@@ -133,6 +134,11 @@ function createDiag(opts) {
     if (!memory || memory.bytes == null || bytes > memory.bytes) memory = { label: label || 'wasm', bytes, at: now() };
   }
 
+  function setBench(b) {
+    if (!b) return;
+    bench = Object.assign({}, bench || {}, b);
+  }
+
   // 统计多份 TypedArray 去重后的真实副本量（同一 ArrayBuffer 只算一次）
   function uniqueBuffers(entries) {
     const seen = new Set();
@@ -174,6 +180,7 @@ function createDiag(opts) {
       objects: { live: objCounts, peak: objPeaks, created: objCreated },
       geometry,
       memory,
+      bench,
       failure,
       device: scope === 'main' ? safeDevice() : null,
     };
@@ -191,7 +198,7 @@ function createDiag(opts) {
     untrack: (kind, n) => bump(kind, -(n == null ? 1 : n)),
     alive: (kind) => counts.get(kind) || 0,
     peak: (kind) => peaks.get(kind) || 0,
-    setGeometry, setMemory, uniqueBuffers,
+    setGeometry, setMemory, setBench, uniqueBuffers,
     fail, clearFailure,
     lastStage: () => lastStage,
     toJSON, close,

@@ -18,6 +18,7 @@ let Module = null;
 let wasmMemory = null; // primary 实例导出的 WebAssembly.Memory（读取 mesh 指针用）
 let lastEdges = null; // 缓存最近一次解析的边元信息（本线程内复用）
 let placeholderCalls = 0; // placeholder JS 跳板调用计数（正常应为 0；>0 说明跨模块走了 JS 转发）
+let kernelReadyWasmBytes = null; // kernel-ready 时刻的 wasm 线性内存字节数（实例化阶段占用，与后续增长区分）
 
 function post(obj, transfer) {
   try { worker.postMessage(obj, transfer || []); } catch (e) { worker.postMessage(obj); }
@@ -161,6 +162,8 @@ async function initKernel() {
     return;
   }
   progress('kernel-ready', undefined, (Date.now() - t0) + 'ms');
+  // 记录实例化完成后的 wasm 占用：之后任何增长都归因于解析/探针，而非实例化本身
+  kernelReadyWasmBytes = wasmMemory ? wasmMemory.buffer.byteLength : null;
   try {
     kernel = new Module.OcctKernel();
   } catch (e) {
@@ -607,6 +610,66 @@ worker.onMessage(function (obj) {
     });
     return;
   }
+  if (task.type === 'bench-probe') {
+    // 吞吐探针：固定时长纯计算，回执 ops/s —— 判 H3（iOS 解释器吞吐是否是真凶）与 H6（心跳在主线程侧采集）。
+    // 与 spin-probe 同一循环体（getVolume 纯计算），但改为按【时长】停止并回执吞吐：
+    // 两端机型单次调用耗时不可比，可比的是 ops·s⁻¹（不同手机各跑一次即可算比值）。
+    // 零显式分配、零 embind 对象创建、零形状注册 —— 刻意与 churn 探针分离「执行模型」与「分配量」。
+    try {
+      const ms = Math.max(500, Math.min(60000, task.ms || 3000));
+      // 计时器精度自检：连续两次 Date.now() 差值为 0 说明计时器被降频/粗化，
+      // 此时 elapsedMs 系统性偏小 → ops/s 会被高估。必须与 ops/s 一起解读，不可单独引用。
+      let zeroDiffs = 0;
+      let minDiff = Infinity;
+      const SAMPLES = 400;
+      for (let i = 0; i < SAMPLES; i++) {
+        const a = Date.now();
+        const b = Date.now();
+        const d = b - a;
+        if (d === 0) zeroDiffs++;
+        else if (d < minDiff) minDiff = d;
+      }
+      const tImp = Date.now();
+      let shapeId = null;
+      try { shapeId = kernel.importStep(task.text); } catch (e) { shapeId = null; }
+      if (shapeId == null) {
+        post({ type: 'error', id: task.id, stage: 'bench-probe', message: 'bench 前置 import 失败' });
+        return;
+      }
+      const importMs = Date.now() - tImp;
+      const benchDiag = createDiag({ scope: 'worker', runId: 'bench-' + task.id });
+      const t0 = Date.now();
+      let it = 0, lastReport = 0;
+      while (Date.now() - t0 < ms) {
+        kernel.getVolume(shapeId); // 纯计算，无显式分配
+        it++;
+        const el = Date.now() - t0;
+        if (el - lastReport >= 2000) { lastReport = el; post({ type: 'progress', id: task.id, stage: 'bench:' + Math.round(el / 1000) + 's' }); }
+      }
+      const elapsedMs = Date.now() - t0;
+      try { kernel.releaseAll(); } catch (_) {}
+      const bench = {
+        ms,
+        elapsedMs,
+        iterations: it,
+        opsPerSec: elapsedMs > 0 ? (it * 1000 / elapsedMs) : null,
+        avgUsPerOp: it > 0 ? (elapsedMs * 1000 / it) : null,
+        timerZeroDiffRatio: zeroDiffs / SAMPLES,
+        timerResolutionMs: minDiff === Infinity ? null : minDiff,
+        importMs,
+        kernelReadyWasmBytes,
+        wasmBytes: wasmMemory ? wasmMemory.buffer.byteLength : null,
+        sampleHash: hashText(task.text || ''),
+      };
+      benchDiag.setGeometry({ placeholderCalls });
+      benchDiag.setMemory('wasm', wasmMemory && wasmMemory.buffer);
+      benchDiag.setBench(bench);
+      post({ type: 'stage-result', id: task.id, stage: 'bench-ok', stats: bench, diagnostics: benchDiag.toJSON() });
+    } catch (e) {
+      post({ type: 'error', id: task.id, stage: 'bench-probe', message: decodeError(e) });
+    }
+    return;
+  }
   if (task.type === 'spin-probe') {
     // G3 实验：纯 wasm 计算（几乎不分配）持续 N 秒 —— 区分「时长/Watchdog」与「分配次数/原生泄漏」
     try {
@@ -643,6 +706,10 @@ worker.onMessage(function (obj) {
     try {
       const shapeId = kernel.importStep(task.text);
       const total = Math.max(1000, Math.min(2000000, task.iterations || 200000));
+      // timeBudgetMs：按【时长】停止（两端可比）。不传时行为与旧探针完全一致（按迭代数）。
+      // 固定 200,000 次在两端的含义完全不同：慢的一端远达不到，快的一端几毫秒就跑完。
+      const timeBudgetMs = task.timeBudgetMs ? Math.max(1000, Math.min(300000, task.timeBudgetMs)) : null;
+      stats.timeBudgetMs = timeBudgetMs;
       const interval = Math.max(8192, Math.ceil(total / 32));
       stats.before = snapshot();
       const checkpoint = () => {
@@ -656,6 +723,7 @@ worker.onMessage(function (obj) {
         }
       };
       checkpoint();
+      let lastTickAt = 0;
       for (let i = 0; i < total; i++) {
         const v = kernel.getSubShapes(shapeId, 'edge');
         try {
@@ -663,7 +731,14 @@ worker.onMessage(function (obj) {
           if (mode === 'release') for (let j = 0; j < n; j++) kernel.release(v.get(j));
         } finally { v.delete(); }
         stats.iterations = i + 1;
-        if (stats.iterations % interval === 0 || stats.iterations === total) checkpoint();
+        const el = Date.now() - t0;
+        // 时长预算下额外按 2s 打点：进程若在中途被杀，轨迹要停在「最后达到的时长」
+        const byTime = timeBudgetMs != null && el - lastTickAt >= 2000;
+        if (stats.iterations % interval === 0 || byTime || stats.iterations === total) {
+          lastTickAt = el;
+          checkpoint();
+        }
+        if (timeBudgetMs != null && el >= timeBudgetMs) { stats.stoppedBy = 'time'; break; }
       }
       stats.beforeReleaseAll = snapshot();
       kernel.releaseAll();

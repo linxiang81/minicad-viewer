@@ -36,6 +36,19 @@ function fmtResult(r) {
   if (r.measures) parts.push('measures=' + JSON.stringify(r.measures).slice(0, 160));
   if (r.entityCount != null) parts.push('entities=' + r.entityCount);
   if (r.solids != null) parts.push('solids=' + r.solids);
+  // 吞吐探针：ops/s 是 H3 的量，心跳 maxGapMs/ticks 是 H6 的量，两者必须一起看
+  if (r.opsPerSec != null) {
+    parts.push('ops/s=' + (Math.round(r.opsPerSec * 10) / 10));
+    if (r.avgUsPerOp != null) parts.push('avg=' + (Math.round(r.avgUsPerOp * 100) / 100) + 'µs');
+    if (r.iterations != null) parts.push('n=' + r.iterations);
+  }
+  if (r.timerZeroDiffRatio != null) {
+    parts.push('计时器零差=' + (Math.round(r.timerZeroDiffRatio * 1000) / 10) + '%'
+      + (r.timerResolutionMs != null ? '(分辨率≥' + r.timerResolutionMs + 'ms)' : ''));
+  }
+  if (r.maxGapMs != null) parts.push('心跳 maxGap=' + r.maxGapMs + 'ms ticks=' + r.ticks);
+  if (r.heartbeat && r.maxGapMs == null) parts.push('心跳 maxGap=' + r.heartbeat.maxGapMs + 'ms ticks=' + r.heartbeat.ticks);
+  if (r.kernelReadyWasmBytes != null) parts.push('wasm@ready=' + (r.kernelReadyWasmBytes / 1048576).toFixed(0) + 'MB');
   if (r.checks) {
     const bad = r.checks.filter((c) => !c.ok);
     parts.push('golden ' + (r.checks.length - bad.length) + '/' + r.checks.length + (bad.length ? ' 不符: ' + bad.map((b) => b.field).join(',') : ''));
@@ -111,23 +124,40 @@ Page({
     const id = e.currentTarget.dataset.id;
     const t = workerTests.TESTS.filter((x) => x.id === id)[0];
     if (!t) return;
+    // 时长类探针先选规模（探针默认时长在 core/worker-tests.js 的注册表里，这里只覆盖所选值）
+    let picked = null;
+    if (t.durations && t.durations.length) {
+      const v = await this.pickDuration(t);
+      if (v == null) return; // 用户取消
+      picked = v;
+    }
     // 危险测试（内存探针）先确认：真机可能被杀
     if (t.danger) {
       const go = await this.confirm('该测试为压力探针，真机（尤其 iOS）可能触发进程被杀，且运行期间不可中断。继续？');
       if (!go) return;
     }
+    // 超过 30s 的探针再加一道确认：P1 协议要求单次执行、死亡后不重跑，起手前必须让操作者明确知情
+    if (t.secUnit && picked != null && picked > 30) {
+      const go = await this.confirm(
+        '本次将连续运行 ' + picked + ' 秒且无法中途停止。\n'
+        + '若进程在此期间被系统杀死，属于本次探针的预期观测结果，不会丢数据（进度已落盘）。\n'
+        + '死亡后请立刻取证，不要重跑。确认继续？');
+      if (!go) return;
+    }
     this.setData({ running: true });
     this.markTest(id, 'running', '运行中…');
-    this.appendLog('▶ ' + t.title);
+    this.appendLog('▶ ' + t.title + (picked != null ? '（' + picked + (t.unit || '') + '）' : ''));
     const t0 = Date.now();
     let res;
     try {
-      res = await workerTests.runTest(id, {
+      const ctx = {
         onStage: (m) => {
           const s = m.kind === 'diag' ? 'diag ' + JSON.stringify(m.diag).slice(0, 80) : m.stage + (m.pct != null ? ' ' + m.pct + '%' : '');
           this.markTest(id, 'running', s);
         },
-      });
+      };
+      if (picked != null && t.ctxKey) ctx[t.ctxKey] = picked * (t.ctxScale || 1);
+      res = await workerTests.runTest(id, ctx);
     } catch (err) {
       res = { ok: false, error: (err && err.message) || String(err) };
     }
@@ -146,6 +176,22 @@ Page({
   confirm(content) {
     return new Promise((resolve) => {
       wx.showModal({ title: '确认', content, success: (r) => resolve(!!r.confirm), fail: () => resolve(false) });
+    });
+  },
+
+  // 规模选择：返回所选值（已含 ctxScale 换算前的原始档位），取消返回 null
+  pickDuration(t) {
+    return new Promise((resolve) => {
+      const items = t.durations.map((v) => v + (t.unit || ''));
+      try {
+        wx.showActionSheet({
+          itemList: items,
+          success: (r) => resolve(t.durations[r.tapIndex]),
+          fail: () => resolve(null),
+        });
+      } catch (e) {
+        resolve(t.durations[0]);
+      }
     });
   },
 
