@@ -900,12 +900,25 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const po = /const probeOnly = \[([^\]]*)\]/.exec(vsrc);
   ok('R-B8 B8 不在 probeOnly 里（否则不读文件，拿不到真文件数据）',
     !!po && po[1].indexOf("'B8'") < 0, po ? po[1] : 'not found');
-  // ⚠️ 与 §1.16 直接相关：area/length 现在靠 edges/faces 阶段逐项求和，
-  // 而 stopAfter='measure' 在那之前就收尾 ⇒ 必须走整形状兜底，否则 B8 报出 null 是假象。
+  // ⚠️ 这条断言 2026-10-03 反转过一次，方向是「B8 不走整形状兜底」。
+  // 原来的守卫要求 stopAfter='measure' 走兜底，理由是「否则 area/length 报 null 是假象」——
+  // 但那等于让 B8 去跑**被两刀删掉的那两刀**，量到的是整改前的 measure，
+  // 于是「省了多少」恒等于 0，看起来像整改无效。仪器本身测错了对象。
+  //
+  // 断言必须只看**活代码**：整行 // 注释剥掉再匹配。注释里写着一行「曾经这样写」就足以
+  // 让守卫误判 —— 这条守卫自己就踩过同族的坑（R-AREA 的 sumLen 行）。
   const pwsrc = fs.readFileSync(path.join(ROOT, 'workers', 'parse-worker.js'), 'utf8');
-  ok('R-B8 stopAfter=measure 走整形状兜底（否则 B8 的 area/length 为 null 且看不出是兜底）',
-    /needWholeShapeArea\s*=\s*\(\s*stopAfter === 'measure'\s*\)/.test(pwsrc),
-    /needWholeShapeArea\s*=[^;]*/.exec(pwsrc) || 'not found');
+  const liveSrc = pwsrc.split('\n').filter((l) => l.trim().indexOf('//') !== 0).join('\n');
+  const wsDecl = /const needWholeShapeArea = ([^;]*);/.exec(liveSrc);
+  ok('R-B8 needWholeShapeArea 的定义可从活代码解析（正则失配即视为解析失败）',
+    !!wsDecl, wsDecl ? wsDecl[1] : 'not found');
+  ok('R-B8 B8 不走整形状兜底（走了就量到整改前的 measure，收益恒等于 0）',
+    !!wsDecl && !/stopAfter/.test(wsDecl[1]) && /lite/.test(wsDecl[1]),
+    wsDecl ? wsDecl[1] : 'not found');
+  // 反向也钉住：整形状面积分仍然存在（lite 档要用），不能被连根删掉。
+  ok('R-B8 整形状面积分仍然保留（lite 档需要它，不能连根删掉）',
+    (liveSrc.match(/getSurfaceArea\(shapeId\)/g) || []).length === 1,
+    'occurrences=' + (liveSrc.match(/getSurfaceArea\(shapeId\)/g) || []).length);
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

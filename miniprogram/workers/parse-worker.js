@@ -303,9 +303,15 @@ async function runParse(task) {
     //
     // 体积没有等价替代（没有「逐面体积」），必须整形状算。
     //
-    // 另有两条路拿不到逐项数据，退回整形状算法：
-    // stopAfter='measure'（在 edges/faces 之前就提前收尾）与 lite 档（整段跳过 edges/faces）。
-    const needWholeShapeArea = (stopAfter === 'measure') || (profile === 'lite');
+    // lite 档拿不到逐项数据（整段跳过 edges/faces），退回整形状算法。
+    //
+    // ⚠️ stopAfter='measure'（诊断实验 B8）**故意不走**兜底，尽管它同样在 edges/faces
+    // 之前就收尾。理由：B8 这个实验存在的**全部意义**就是量「两刀之后 measure 还剩多少」，
+    // 而整形状兜底恰恰是被两刀删掉的那两刀 —— 走兜底的 B8 量到的是**整改前**的 measure，
+    // 报出来的数字会让「省了多少」恒等于 0，看起来像整改无效。
+    // 代价是 B8 的 area/length 为 null（回执 areaSource='unavailable'），这是设计如此，
+    // 与 lite 同类；页面的信息卡按字段逐行隐藏（R-AREA 守着），不会显示「—」。
+    const needWholeShapeArea = (profile === 'lite');
     try {
       shapeType = kernel.getShapeType(shapeId);
       volume = kernel.getVolume(shapeId);
