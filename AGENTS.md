@@ -251,6 +251,7 @@ wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh
 | 移动端打开 STEP 要几十秒~几分钟 | **iOS 的 wasm 计算吞吐比 Android 慢约 39×**（约束 #11），op 数在 iOS 上是硬约束 | 优先砍 **wasm 工作量**（少积分的段/面、少生成的三角形、干脆不跑该阶段）。**收益在 iOS 上是 Android 的 39 倍 ⇒ 优先级按 iOS 用户排。** 但**不要**用「换更省内存的分配器」去换 op（arena 换的是内存不是工作量）；也**不要**去「减少 embind 调用次数」—— 每次调用开销 ≤ `getVolume` 的 0.027%，那个杠杆方向是错的 |
 | 用某个调用的慢速去外推别的调用的慢速 | 惩罚**按调用类型不同**：iOS 上 `getVolume` 循环约 55×（vs PC），而 `importStep` 只有约 9× | 外推无效。判断「op 数花在哪」必须用 per-stage 实测（解析冒烟结果里的 `stages`），不能拿单一调用的比值当全局系数 |
 | bench 探针 `timerZeroDiffRatio = 1` 看着像异常 | 两次 `Date.now()` 之间没有工作，落在同一毫秒是正常的 | 这是「分辨率 1ms」的正常读数。判断计时器是否被冻结要看 `elapsedMs` 是否与设定时长吻合（PC / iOS / Android 实测均为 1，elapsed 正常）。更强的反证是 `iterations` 差异（iOS 86 vs Android 3309）——计时器冻结不可能产生这种分化 |
+| 想把「总边长」改成逐边 `curveLength` 之和来省一次整形状 GProp | **`getSubShapes(...,'edge')` 对边去重，而 `BRepGProp::LinearProperties` 把每条共享边按相邻面数重复计入** —— 方盒实测 240 vs 480（正好差一个相邻面数因子） | **别改。** 面积（`area`）可以改成逐面求和（faces 阶段已逐面算过，golden 一致）；**边长不行**。附带结论：产品当前的「总边长」对闭合实体是真实值的 2 倍，属产品语义问题，改它需单独决策（`doc/ios-phase1-verdict.md` §1.16） |
 | 判别实验只跑了「一次成功」的路径就以为兜底被覆盖 | 模拟器里分包/资源在本地磁盘上，第一级必然成功 | 兜底分支的回归守卫必须用**让第一级失败**的替身（见 `tools/unit-test.cjs` 的 `R-PKG` 组） |
 
 ---

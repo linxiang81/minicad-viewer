@@ -799,6 +799,12 @@ Page({
       tri: ms.triangleCount || 0,
       edges: ms.edgeCount || 0,
       faces: this.parsed && this.parsed.faces ? this.parsed.faces.length : 0,
+      // 逐行可用性，而不是合并成一个 isSolid：
+      // area/length 现在是逐面/逐边求和得来的，lite 档整段跳过 edges/faces 时拿不到，
+      // 这时「有实体但表面积是 —」比「干脆不显示这一行」更让人困惑。
+      hasVol: ms.volume != null && !isNaN(ms.volume),
+      hasArea: ms.area != null && !isNaN(ms.area),
+      hasLength: ms.length != null && !isNaN(ms.length),
       isSolid: ms.volume != null || ms.area != null,
       entities: (this.parsed && this.parsed.entities) ? this.parsed.entities.length : 0,
       layers: (this.parsed && this.parsed.layers) ? this.parsed.layers.length : 0,

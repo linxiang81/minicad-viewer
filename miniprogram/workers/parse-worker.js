@@ -289,12 +289,23 @@ async function runParse(task) {
     prog('measure', 35);
     await guardStage(id, 'measure');
     const stMeasure = diag.beginStage('measure');
-    let shapeType, volume, area, length, bbox;
+    let shapeType, volume, area = null, length = null, bbox;
+    // **表面积不在这里整形状算** —— faces 阶段已经逐面调过 getSurfaceArea，
+    // 整形状再算一遍就是把同一份面积分做第二遍（对 GL13035 是 1701+1 次）。
+    // §1.15 已证明 iOS 的惩罚随 wasm 工作量放大 39×，砍掉的就是最贵的那部分工作量。
+    //
+    // **总边长是例外**：OCCT 的 LinearProperties 与「逐边求和」语义不同（共享边重复计入），
+    // 详见 edges 阶段后的注释 —— 换算法会改掉用户看到的数值，所以保留整形状调用。
+    // 体积同理：没有「逐面体积」这种等价替代，必须整形状算。
+    //
+    // 另有两条路拿不到逐面数据，退回整形状算法：
+    // stopAfter='measure'（在 edges/faces 之前就提前收尾）与 lite 档（整段跳过 edges/faces）。
+    const needWholeShapeArea = (stopAfter === 'measure') || (profile === 'lite');
     try {
       shapeType = kernel.getShapeType(shapeId);
       volume = kernel.getVolume(shapeId);
-      area = kernel.getSurfaceArea(shapeId);
       length = kernel.getLength(shapeId);
+      if (needWholeShapeArea) area = kernel.getSurfaceArea(shapeId);
       const bboxRaw = kernel.getBoundingBox(shapeId, false); // 普通对象，无需 delete
       bbox = {
         min: [bboxRaw.xmin, bboxRaw.ymin, bboxRaw.zmin],
@@ -412,6 +423,14 @@ async function runParse(task) {
     }
     if (stopAfter === 'edges') { await finishEarly('edges', { edgeCount, samplePoints: totalPoints, sampleHash }); return; }
 
+    // ⚠️ 总边长**不能**用「逐边 curveLength 之和」代替整形状 LinearProperties。
+    // 实测（box.step，golden 抓出来的）：getSubShapes(shapeId,'edge') 对边**去重**（12 条），
+    // 而 BRepGProp::LinearProperties 遍历拓扑时**每条共享边按相邻面数重复计入**
+    // （每边 2 面 ⇒ 12×20 = 240 变成 480）。两者差一个「相邻面数」因子。
+    // 换算法会改掉用户看到的数值（对一个 10×20×30 的方盒，240 才是几何上正确的总边长，
+    // 480 是重复计数），属产品语义变更，不在本次性能整改里悄悄改。
+    // ⇒ length 一律走整形状；要改语义需单独决策（见 doc/ios-phase1-verdict.md）。
+
     // ── 面信息（面积/类型/hash；triStart/triCount 在网格化后按 hash 对齐 faceGroups）──
     // lite 档跳过：面拾取在 lite 下整体关闭（无面即无高亮目标），不是「显示不出来」而是设计如此。
     let faceCount = 0;
@@ -445,6 +464,14 @@ async function runParse(task) {
       stFaces.end('ok');
     }
     if (stopAfter === 'faces') { await finishEarly('faces', { edgeCount, faceCount, sampleHash }); return; }
+
+    // 总表面积 = 逐面面积之和（faces 阶段已经逐面调过 kernel.getSurfaceArea）。
+    // 对闭合实体，面的两两交集只有边（零面积），故各面面积之和即整形状表面积。
+    if (area == null && faces.length) {
+      let sumArea = 0;
+      for (let i = 0; i < faces.length; i++) sumArea += (faces[i].area || 0);
+      area = sumArea;
+    }
 
     // ── 网格化（自动 LOD：大模型改相对挠度；三角面超限则加粗重网格化）──
     prog('tessellate', 65);
@@ -573,6 +600,10 @@ async function runParse(task) {
       remesh,
       diag: diagMath,
       edgePointBudget: scale < 1 ? ('scaled/' + scale.toFixed(3)) : 'full',
+      // area / length 的来源：整形状 GProp 还是逐面求和。
+      // 读诊断时据此判断这两个数可不可信 —— lite 档两者都拿不到（null）。
+      areaSource: area == null ? 'unavailable' : (needWholeShapeArea ? 'whole-shape' : 'sum-of-faces'),
+      lengthSource: length == null ? 'unavailable' : 'whole-shape',
       // lite 标记：viewer 据此整体关闭边/面拾取入口（不留「点了没反应」的按钮）
       lite: profile === 'lite',
     };

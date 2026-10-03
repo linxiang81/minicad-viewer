@@ -40,9 +40,9 @@
       <view class="mclose" data-which="showInfo" bindtap="toggleSide">×</view>
     </view>
     <view class="mrow"><text class="mlab">类型</text><text class="mval">{{modelInfo.shapeType}}</text></view>
-    <view wx:if="{{modelInfo.isSolid}}" class="mrow"><text class="mlab">体积</text><text class="mval mono">{{modelInfo.volumeText}}</text></view>
-    <view wx:if="{{modelInfo.isSolid}}" class="mrow"><text class="mlab">表面积</text><text class="mval mono">{{modelInfo.areaText}}</text></view>
-    <view class="mrow"><text class="mlab">总边长</text><text class="mval mono">{{modelInfo.edgeLenText}}</text></view>
+    <view wx:if="{{modelInfo.hasVol}}" class="mrow"><text class="mlab">体积</text><text class="mval mono">{{modelInfo.volumeText}}</text></view>
+    <view wx:if="{{modelInfo.hasArea}}" class="mrow"><text class="mlab">表面积</text><text class="mval mono">{{modelInfo.areaText}}</text></view>
+    <view wx:if="{{modelInfo.hasLength}}" class="mrow"><text class="mlab">总边长</text><text class="mval mono">{{modelInfo.edgeLenText}}</text></view>
     <view class="mrow"><text class="mlab">外形尺寸</text><text class="mval mono">{{modelInfo.bboxSizeText}}</text></view>
     <view wx:if="{{modelKind==='dxf'}}" class="mrow"><text class="mlab">图元/图层</text><text class="mval mono">{{modelInfo.entities}} / {{modelInfo.layers}}</text></view>
     <view wx:else class="mrow"><text class="mlab">三角面/边/面</text><text class="mval mono">{{modelInfo.tri}} / {{modelInfo.edges}} / {{modelInfo.faces}}</text></view>

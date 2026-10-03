@@ -783,6 +783,52 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
       && /call/.test(pickBody[1]), pickBody ? pickBody[1].trim().slice(0, 120) : 'not found');
 }
 
+// ── R-AREA：表面积不再做「整形状 + 逐面」两遍 GProp 面积分 ──
+// faces 阶段已经逐面调过 getSurfaceArea，整形状再调一次就是把同一份积分做第二遍
+// （GL13035 是 1701+1 次）。§1.15 已证明 iOS 惩罚随 wasm 工作量放大 39×，砍重复就是砍工作量。
+// 这条**行为上无法用 golden 区分**：多算一遍得到的是同一个数，golden 照样 5/5。
+// 因此只能守源码——「整形状面积分必须且只能在守卫分支里出现」。
+{
+  const src = fs.readFileSync(path.join(ROOT, 'workers/parse-worker.js'), 'utf8');
+  // 只数整形状那次（faces 阶段逐面那次传的是 fid，不是 shapeId，天然区分开）
+  const whole = (src.match(/getSurfaceArea\(shapeId\)/g) || []).length;
+  ok('R-AREA 整形状 getSurfaceArea 只出现一次，且在守卫分支里',
+    whole === 1 && /if \(needWholeShapeArea\)[^\n]*getSurfaceArea\(shapeId\)/.test(src),
+    'occurrences=' + whole);
+  // 必须把 measure 阶段的 try 块抠出来再看：spin-probe 里也有 kernel.getVolume(shapeId)，
+  // 全文件正则会匹配到探针而不是 measure 阶段，断言就成了空转的。
+  const mBlock = /const stMeasure = diag\.beginStage\('measure'\);([\s\S]*?)\n    \} catch \(e\) \{ stMeasure\.end\('error'/.exec(src);
+  ok('R-AREA measure 阶段 try 块可从源码解析（正则失配即视为解析失败）',
+    !!mBlock, mBlock ? 'ok' : 'not found');
+  ok('R-AREA 整形状体积与总边长仍在 measure 阶段（没有等价替代，不能一起砍掉）',
+    !!mBlock && /getVolume\(shapeId\)/.test(mBlock[1]) && /getLength\(shapeId\)/.test(mBlock[1]),
+    mBlock ? mBlock[1].trim().slice(0, 200) : 'not found');
+  ok('R-AREA measure 阶段不再无条件调整形状面积分',
+    !!mBlock && !/\n\s*area = kernel\.getSurfaceArea\(shapeId\);/.test(mBlock[1]),
+    mBlock ? mBlock[1].trim().slice(0, 200) : 'not found');
+  // ⚠️ 反向陷阱：总边长**不能**改成「逐边 curveLength 之和」。
+  // getSubShapes(...,'edge') 对边去重，而 BRepGProp::LinearProperties 每条共享边
+  // 按相邻面数重复计入 —— box.step 实测 240 vs golden 480（正好差一个相邻面数因子）。
+  // 换过去会悄悄改掉用户看到的数值。这条守「没有引入逐边求和」。
+  const sumLen = /sumLen|edgeMeta\[i\]\.length\s*\|\|\s*0/.test(src);
+  ok('R-AREA 未把总边长改成逐边求和（会与 OCCT 语义不符：共享边重复计入）',
+    !sumLen, sumLen ? '发现逐边求和代码' : 'clean');
+  // 逐面求和必须在 faces 之后（faces 数组那时才填好）
+  const facesFill = src.indexOf('faces.push(f)');
+  const areaSum = src.indexOf('sumArea += (faces[i].area || 0)');
+  ok('R-AREA 逐面求和发生在 faces 填好之后', facesFill > 0 && areaSum > facesFill,
+    'faces.push@' + facesFill + ' sumArea@' + areaSum);
+  // viewer：area/length 拿不到时必须**整行隐藏**，不能显示「—」
+  const wxml = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxml'), 'utf8');
+  ok('R-AREA 信息卡按字段逐行降级（体积/表面积/总边长各自有 wx:if）',
+    /wx:if="\{\{modelInfo\.hasVol\}\}"/.test(wxml)
+    && /wx:if="\{\{modelInfo\.hasArea\}\}"/.test(wxml)
+    && /wx:if="\{\{modelInfo\.hasLength\}\}"/.test(wxml), 'missing wx:if');
+  const vjs = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
+  ok('R-AREA buildModelInfoTexts 提供 hasVol/hasArea/hasLength 三个信号',
+    /hasVol:/.test(vjs) && /hasArea:/.test(vjs) && /hasLength:/.test(vjs), 'missing flags');
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });
