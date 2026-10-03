@@ -294,18 +294,25 @@ async function runParse(task) {
     // 整形状再算一遍就是把同一份面积分做第二遍（对 GL13035 是 1701+1 次）。
     // §1.15 已证明 iOS 的惩罚随 wasm 工作量放大 39×，砍掉的就是最贵的那部分工作量。
     //
-    // **总边长是例外**：OCCT 的 LinearProperties 与「逐边求和」语义不同（共享边重复计入），
-    // 详见 edges 阶段后的注释 —— 换算法会改掉用户看到的数值，所以保留整形状调用。
-    // 体积同理：没有「逐面体积」这种等价替代，必须整形状算。
+    // **总边长也不整形状算** —— 两重理由：
+    // ① 语义：BRepGProp::LinearProperties 遍历拓扑时按「边出现次数」积分，
+    //    闭合实体每条边有 2 个相邻面 ⇒ 同一条边被积分两次，数值是去重和的 2 倍。
+    //    10×20×30 的方盒，去重和 4×10+4×20+4×30=240，它给 480。已改用去重求和。
+    // ② 开销：既然 edges 阶段已经逐条调过 curveLength（采样本来就需要），
+    //    整形状那次等于白做一遍，而且因为重复积分，实际做的是 2 倍的曲线积分。
     //
-    // 另有两条路拿不到逐面数据，退回整形状算法：
+    // 体积没有等价替代（没有「逐面体积」），必须整形状算。
+    //
+    // 另有两条路拿不到逐项数据，退回整形状算法：
     // stopAfter='measure'（在 edges/faces 之前就提前收尾）与 lite 档（整段跳过 edges/faces）。
     const needWholeShapeArea = (stopAfter === 'measure') || (profile === 'lite');
     try {
       shapeType = kernel.getShapeType(shapeId);
       volume = kernel.getVolume(shapeId);
-      length = kernel.getLength(shapeId);
-      if (needWholeShapeArea) area = kernel.getSurfaceArea(shapeId);
+      if (needWholeShapeArea) {
+        area = kernel.getSurfaceArea(shapeId);
+        length = kernel.getLength(shapeId);
+      }
       const bboxRaw = kernel.getBoundingBox(shapeId, false); // 普通对象，无需 delete
       bbox = {
         min: [bboxRaw.xmin, bboxRaw.ymin, bboxRaw.zmin],
@@ -423,13 +430,17 @@ async function runParse(task) {
     }
     if (stopAfter === 'edges') { await finishEarly('edges', { edgeCount, samplePoints: totalPoints, sampleHash }); return; }
 
-    // ⚠️ 总边长**不能**用「逐边 curveLength 之和」代替整形状 LinearProperties。
-    // 实测（box.step，golden 抓出来的）：getSubShapes(shapeId,'edge') 对边**去重**（12 条），
-    // 而 BRepGProp::LinearProperties 遍历拓扑时**每条共享边按相邻面数重复计入**
-    // （每边 2 面 ⇒ 12×20 = 240 变成 480）。两者差一个「相邻面数」因子。
-    // 换算法会改掉用户看到的数值（对一个 10×20×30 的方盒，240 才是几何上正确的总边长，
-    // 480 是重复计数），属产品语义变更，不在本次性能整改里悄悄改。
-    // ⇒ length 一律走整形状；要改语义需单独决策（见 doc/ios-phase1-verdict.md）。
+    // 总边长 = 逐边长度之和（edges 阶段为了采样已经逐条调过 kernel.curveLength，这里白捡）。
+    // 与整形状 BRepGProp::LinearProperties 的差别是**语义**而非精度：后者按「边出现次数」
+    // 积分，闭合实体的每条边被算两次（10×20×30 的方盒：去重和 240，它给 480）。
+    // 取去重和，因为「总边长」对用户而言就是每条边加一次。
+    // 注：curveLength 走的是 safe(..., 0) —— 单条边求长失败时记 0，与该阶段既有的
+    // 逐边容错行为一致（失败边不参与采样）；整形状调用则会整条失败。
+    if (length == null && edgeMeta && edgeMeta.length) {
+      let sumLen = 0;
+      for (let i = 0; i < edgeMeta.length; i++) sumLen += (edgeMeta[i].length || 0);
+      length = sumLen;
+    }
 
     // ── 面信息（面积/类型/hash；triStart/triCount 在网格化后按 hash 对齐 faceGroups）──
     // lite 档跳过：面拾取在 lite 下整体关闭（无面即无高亮目标），不是「显示不出来」而是设计如此。
@@ -600,10 +611,10 @@ async function runParse(task) {
       remesh,
       diag: diagMath,
       edgePointBudget: scale < 1 ? ('scaled/' + scale.toFixed(3)) : 'full',
-      // area / length 的来源：整形状 GProp 还是逐面求和。
+      // area / length 的来源：整形状 GProp 还是逐项求和。
       // 读诊断时据此判断这两个数可不可信 —— lite 档两者都拿不到（null）。
       areaSource: area == null ? 'unavailable' : (needWholeShapeArea ? 'whole-shape' : 'sum-of-faces'),
-      lengthSource: length == null ? 'unavailable' : 'whole-shape',
+      lengthSource: length == null ? 'unavailable' : (needWholeShapeArea ? 'whole-shape' : 'sum-of-edges'),
       // lite 标记：viewer 据此整体关闭边/面拾取入口（不留「点了没反应」的按钮）
       lite: profile === 'lite',
     };

@@ -21,11 +21,19 @@ const SOLID_NOTICE = { 'solid.dwg': true };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // golden 期望（mvp/miniprogram/assets/golden.json + 阶段5 新增格式）
+//
+// ⚠️ length 是**去重**边长，不是历史记录里的 480/960 —— 2026-10-03 的基线变更。
+// 旧值来自 BRepGProp::LinearProperties：它按「边出现次数」积分，闭合实体每条边有
+// 2 个相邻面 ⇒ 同一条边积分两次。
+//   box     10×20×30，12 条边 = 4×10+4×20+4×30 = 240（旧值 480 = 2×）
+//   compound 两个不相邻的同尺寸盒子，24 条边 = 2×240 = 480（旧值 960 = 2×）
+// 与 core/worker-tests.js 的 BOX_GOLDEN 保持一致；mvp/ 下那份归档基线是 POC 时期的
+// 历史产物，按 R1 不改。
 const GOLDEN = {
-  'box.step': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 480, bbox: [0, 0, 0, 10, 20, 30] },
-  'box.brep': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 480, bbox: [0, 0, 0, 10, 20, 30] },
-  'compound.step': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 960, bbox: [0, 0, 0, 30, 20, 30] },
-  'compound.brep': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 960, bbox: [0, 0, 0, 30, 20, 30] },
+  'box.step': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 240, bbox: [0, 0, 0, 10, 20, 30] },
+  'box.brep': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 240, bbox: [0, 0, 0, 10, 20, 30] },
+  'compound.step': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 480, bbox: [0, 0, 0, 30, 20, 30] },
+  'compound.brep': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 480, bbox: [0, 0, 0, 30, 20, 30] },
   // STL / glTF：仅网格，无边/无体积
   'box.stl': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
   'box.gltf': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },

@@ -13,7 +13,14 @@ const { createDiag, readTrail, readUnfinishedRun } = require('./diag');
 const samples = require('../assets/samples');
 
 // 与 p05 golden 一致的方盒期望值（回归断言用；相对误差 1e-6）
-const BOX_GOLDEN = { volume: 6000, area: 2200, length: 480, edgeCount: 12, triangleCount: 12 };
+//
+// ⚠️ length 是 240，不是历史记录里的 480 —— 这是 2026-10-03 的一次**故意的基线变更**。
+// 方盒尺寸 10×20×30（由 geoBB [0,0,0,10,20,30]、volume 6000、area 2200 三者互洽确认），
+// 12 条边 = 4×10 + 4×20 + 4×30 = **240**，可独立算出、不依赖被测代码。
+// 旧值 480 来自 BRepGProp::LinearProperties：它按「边出现次数」积分，闭合实体的每条边
+// 有 2 个相邻面 ⇒ 同一条边被积分两次。「总边长」对用户就是每条边加一次，故取 240。
+// 见 doc/ios-phase1-verdict.md §1.16。
+const BOX_GOLDEN = { volume: 6000, area: 2200, length: 240, edgeCount: 12, triangleCount: 12 };
 
 function strToBuf(s) {
   const a = new Uint8Array(s.length);

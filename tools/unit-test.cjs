@@ -790,30 +790,70 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
 // 因此只能守源码——「整形状面积分必须且只能在守卫分支里出现」。
 {
   const src = fs.readFileSync(path.join(ROOT, 'workers/parse-worker.js'), 'utf8');
+  // BOX_GOLDEN 在 core/worker-tests.js（R-AREA 是独立作用域，这里得自己 require）
+  const wtA = require(path.join(ROOT, 'core/worker-tests.js'));
   // 只数整形状那次（faces 阶段逐面那次传的是 fid，不是 shapeId，天然区分开）
-  const whole = (src.match(/getSurfaceArea\(shapeId\)/g) || []).length;
-  ok('R-AREA 整形状 getSurfaceArea 只出现一次，且在守卫分支里',
-    whole === 1 && /if \(needWholeShapeArea\)[^\n]*getSurfaceArea\(shapeId\)/.test(src),
-    'occurrences=' + whole);
+  ok('R-AREA 整形状 getSurfaceArea 在整个 Worker 里只出现一次',
+    (src.match(/getSurfaceArea\(shapeId\)/g) || []).length === 1,
+    'occurrences=' + (src.match(/getSurfaceArea\(shapeId\)/g) || []).length);
   // 必须把 measure 阶段的 try 块抠出来再看：spin-probe 里也有 kernel.getVolume(shapeId)，
   // 全文件正则会匹配到探针而不是 measure 阶段，断言就成了空转的。
   const mBlock = /const stMeasure = diag\.beginStage\('measure'\);([\s\S]*?)\n    \} catch \(e\) \{ stMeasure\.end\('error'/.exec(src);
   ok('R-AREA measure 阶段 try 块可从源码解析（正则失配即视为解析失败）',
     !!mBlock, mBlock ? 'ok' : 'not found');
-  ok('R-AREA 整形状体积与总边长仍在 measure 阶段（没有等价替代，不能一起砍掉）',
-    !!mBlock && /getVolume\(shapeId\)/.test(mBlock[1]) && /getLength\(shapeId\)/.test(mBlock[1]),
-    mBlock ? mBlock[1].trim().slice(0, 200) : 'not found');
-  ok('R-AREA measure 阶段不再无条件调整形状面积分',
-    !!mBlock && !/\n\s*area = kernel\.getSurfaceArea\(shapeId\);/.test(mBlock[1]),
-    mBlock ? mBlock[1].trim().slice(0, 200) : 'not found');
-  // ⚠️ 反向陷阱：总边长**不能**改成「逐边 curveLength 之和」。
-  // getSubShapes(...,'edge') 对边去重，而 BRepGProp::LinearProperties 每条共享边
-  // 按相邻面数重复计入 —— box.step 实测 240 vs golden 480（正好差一个相邻面数因子）。
-  // 换过去会悄悄改掉用户看到的数值。这条守「没有引入逐边求和」。
-  const sumLen = /sumLen|edgeMeta\[i\]\.length\s*\|\|\s*0/.test(src);
-  ok('R-AREA 未把总边长改成逐边求和（会与 OCCT 语义不符：共享边重复计入）',
-    !sumLen, sumLen ? '发现逐边求和代码' : 'clean');
-  // 逐面求和必须在 faces 之后（faces 数组那时才填好）
+  // 判定「在守卫分支内」要按**位置**，不能按行布局或缩进：
+  // 守卫是 `if (needWholeShapeArea) { … }` 多行块时，`[^\n]*` 跨不过换行，
+  // 而 `\n\s*` 又分不清「在守卫内」和「无条件」—— 两种写法都会误判。
+  const mb = mBlock ? mBlock[1] : '';
+  // 判定「在守卫的花括号内」要抠出守卫块的**函数体**，不能只比文本位置 ——
+  // 只判「出现在 if 之后」的话，把调用挪到 if 外面、守卫块留空，它照样通过（扰动实测）。
+  const gBlock = /if \(needWholeShapeArea\) \{([\s\S]*?)\n {6}\}/.exec(mb);
+  ok('R-AREA 守卫块 if (needWholeShapeArea) 的花括号体可从源码解析',
+    !!gBlock, gBlock ? 'ok' : 'not found');
+  const inGuard = (re) => (gBlock ? (gBlock[1].match(re) || []).length : -1);
+  const inAll = (re) => (mb.match(re) || []).length;
+  const contained = (re) => inGuard(re) === 1 && inAll(re) === 1;
+  ok('R-AREA 整形状体积仍在 measure 阶段（没有「逐面体积」这种等价替代，不能砍）',
+    /getVolume\(shapeId\)/.test(mb), mb.trim().slice(0, 200));
+  ok('R-AREA 整形状面积分整块待在守卫的花括号内',
+    contained(/getSurfaceArea\(shapeId\)/g),
+    'inGuard=' + inGuard(/getSurfaceArea\(shapeId\)/g) + ' inAll=' + inAll(/getSurfaceArea\(shapeId\)/g));
+  // 总边长：2026-10-03 起改用「逐边去重求和」。
+  // 旧做法是整形状 BRepGProp::LinearProperties，它按「边出现次数」积分 ——
+  // 闭合实体每条边有 2 个相邻面 ⇒ 同一条边积分两次，10×20×30 的方盒给出 480
+  // 而正确值是 240。改成去重求和同时修掉数字与那 2 倍的重复曲线积分。
+  ok('R-AREA 整形状边长积分整块待在守卫的花括号内（重复积分已去掉）',
+    contained(/getLength\(shapeId\)/g),
+    'inGuard=' + inGuard(/getLength\(shapeId\)/g) + ' inAll=' + inAll(/getLength\(shapeId\)/g));
+  // 逐边求和那一行必须是**活代码**：正则会匹配到被 // 注释掉的同一串文本，
+  // 那样「代码还在但已经不执行」会被判成通过（扰动实测）。
+  const lenSumLine = src.split('\n').filter((l) => l.indexOf('sumLen +=') >= 0)[0] || '';
+  ok('R-AREA 总边长由逐边去重求和得到，且该行未被注释掉',
+    /sumLen \+= \(edgeMeta\[i\]\.length \|\| 0\)/.test(lenSumLine) && lenSumLine.indexOf('//') < 0,
+    JSON.stringify(lenSumLine.trim()));
+  // 求和必须在 edges 填好之后（edgeMeta 那时才填好）
+  const edgeFill = src.indexOf('edgeMeta.push(');
+  const lenSum = src.indexOf('sumLen += (edgeMeta[i].length || 0)');
+  ok('R-AREA 逐边求和发生在 edgeMeta 填好之后', edgeFill > 0 && lenSum > edgeFill,
+    'edgeMeta.push@' + edgeFill + ' sumLen@' + lenSum);
+  // golden 的 length 必须是 240（去重和），不是 480（LinearProperties 的重复计数）。
+  // 240 可独立算出：方盒 10×20×30，12 条边 = 4×10+4×20+4×30。
+  ok('R-AREA golden 总边长是去重值 240（480 是相邻面数重复计数的产物）',
+    wtA.BOX_GOLDEN && wtA.BOX_GOLDEN.length === 240, wtA.BOX_GOLDEN && wtA.BOX_GOLDEN.length);
+
+  // 同一组 golden 在两个文件里各写了一份（core/worker-tests.js 与 tools/product-automator.cjs）。
+  // 今天已经在这类「两份副本」上栽过两次（bench 被测调用清单、这次的 length 基线），
+  // 所以这里直接跨文件比对，不靠人记得同步。
+  // product-automator.cjs 有顶层副作用（会拉起开发者工具），不能 require，只解析源码。
+  const paSrc = fs.readFileSync(path.join(__dirname, 'product-automator.cjs'), 'utf8');
+  const paBox = /'box\.step':\s*\{([^}]*)\}/.exec(paSrc);
+  ok('R-AREA product-automator 的 box.step golden 可从源码解析（正则失配即视为解析失败）',
+    !!paBox, paBox ? 'ok' : 'not found');
+  const paLen = paBox && /length:\s*([\d.]+)/.exec(paBox[1]);
+  ok('R-AREA 两份 golden 的总边长一致（漂移会让 9/10 变红而没人知道是基线改了）',
+    !!paLen && Number(paLen[1]) === wtA.BOX_GOLDEN.length,
+    'automator=' + (paLen && paLen[1]) + ' worker-tests=' + wtA.BOX_GOLDEN.length);
+  // 逐面求和必须在 faces 填好之后（faces 数组那时才填好）
   const facesFill = src.indexOf('faces.push(f)');
   const areaSum = src.indexOf('sumArea += (faces[i].area || 0)');
   ok('R-AREA 逐面求和发生在 faces 填好之后', facesFill > 0 && areaSum > facesFill,
