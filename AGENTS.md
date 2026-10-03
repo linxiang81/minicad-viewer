@@ -34,6 +34,13 @@
 | 8 | iOS **不暴露** wasm 导出的可变全局 | 不要依赖 `instance.exports.someGlobal`；走 JS 创建 shared globals |
 | 9 | 同一 `preloadRule` 的所有分包**总和 ≤ 2MB**（错误码 80058） | 只预下载一个分包，另一个按需导航触发下载 |
 | 10 | iOS **不接受 `Proxy`** 作为 imports 对象 | placeholder 命名空间用预填充普通对象，不要用 Proxy |
+| 11 | **iOS 上标准小程序模式的 wasm 是无 JIT 解释执行**（小游戏的高性能模式才开 JIT，小程序用不了） | iOS 的算力预算 = **op 数**。实测同 wasm/同输入/同循环：PC(JIT) 1510 ops/s vs iOS 28.7 ops/s ≈ **50×**。任何整改先问「省了多少 op」，而不是「省了多少内存」 |
+| 12 | **小程序最多只能创建 1 个 Worker**（创建下一个前必须 `terminate()`）；Worker 内无 `wx` API；Worker 之间不能互相发消息 | 不能用线程池/多 Worker 分摊。所有分片、让出、降级都必须发生在**单个** Worker 内部 |
+| 13 | `wx.loadSubpackage` 报 success **不代表** Worker 内 `WXWebAssembly.instantiate` 读得到分包 wasm | 真机实测仍会 `load wasm failed`；需导航到分包占位页激活。**任何自己 `createBridge()` 的地方（测试页/诊断入口）都必须走三级兜底**，照抄 `viewer._createReadyBridge` |
+
+> 第 11/12/13 条的数据与来源见 `doc/ios-phase1-verdict.md`。第 13 条的回归守卫在
+> `tools/unit-test.cjs`（`R-PKG` 组，替身让前两次实例化失败才走兜底分支 —— 模拟器里
+> 分包在本地磁盘上，第一级必然成功，**兜底路径在模拟器上是零覆盖**）。
 
 ---
 
@@ -186,6 +193,9 @@ node mvp\tools\wasm-globals.mjs  <file.wasm>
 
 # DWG（LibreDWG）纯 Node 回归：产物 wasm.br + glue 转换 fixture 并与 golden 比对（误差 <1e-6）
 node tools\dwg-node-test.cjs
+
+# PC（JIT）吞吐基线：与真机 bench-probe 同输入同循环，给 iOS/Android 读数当第三个对照点
+node tools\bench-node.mjs
 ```
 
 **WSL 侧重构建**（仅在需要重建 wasm 时）：
@@ -237,6 +247,10 @@ wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh
 | 模拟器报 `RENDER FAIL` 但截图有线框 | `probeRender` 原先只采样 64 个单像素，2D 细线会被整体漏采 | 已改为整帧读回统计非背景像素（`render/viewer-render.js`）；勿退回点采样 |
 | iOS 微信闪退 | wasm 含 `return_call` | 禁用 `-mtail-call` |
 | 主模块启动期死循环（placeholder 递归） | secondary 实例化晚于 glue ctors | 严格按 §3.2 顺序 |
+| 真机 `split instantiate failed: ...load wasm failed`（stage=primary-ready），模拟器正常 | 自测/诊断入口直接 `createBridge()`，没做分包激活（约束 #13） | 走 `core/worker-tests.js` 的 `createReadyBridge()` 三级兜底；**不要**在别处裸建桥 |
+| iOS 上 STEP 打开要几十秒~几分钟 | 无 JIT 解释执行，op 数是稀缺资源（约束 #11，实测 ~50×） | 优先砍 op 数（3-A 批量 API / healing 裁剪），**不要**用「换更省内存的分配器」去换 op |
+| bench 探针 `timerZeroDiffRatio = 1` 看着像异常 | 两次 `Date.now()` 之间没有工作，落在同一毫秒是正常的 | 这是「分辨率 1ms」的正常读数。判断计时器是否被冻结要看 `elapsedMs` 是否与设定时长吻合（PC 与 iOS 实测均为 1，elapsed 正常） |
+| 判别实验只跑了「一次成功」的路径就以为兜底被覆盖 | 模拟器里分包/资源在本地磁盘上，第一级必然成功 | 兜底分支的回归守卫必须用**让第一级失败**的替身（见 `tools/unit-test.cjs` 的 `R-PKG` 组） |
 
 ---
 
