@@ -742,6 +742,45 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const loop = pwSrc.match(/while \(Date\.now\(\) - t0 < ms\) \{[\s\S]*?\n      \}/);
   ok('R-BENCH 循环骨架含 Date.now()（noop 档据此才有可测的骨架开销）',
     !!loop && (loop[0].match(/Date\.now\(\)/g) || []).length >= 2, loop ? loop[0].slice(0, 120) : 'loop not found');
+
+  // ── 被测调用的数据流：页面选择 → ctx ──
+  // 曾经真的坏过：onPickCall 把选择写进 this.data.tests（只用于渲染高亮），
+  // 而 onRunTest 读的是模块注册表里硬编码的 t.call ⇒ 选择器成了纯装饰，
+  // 按钮高亮了、跑的却永远是 getVolume。UI 给了正向反馈，值却没走到 Worker。
+  const resolveCall = wt.resolveCall;
+  ok('R-BENCH resolveCall 已导出（页面唯一的取档入口）', typeof resolveCall === 'function', typeof resolveCall);
+  if (typeof resolveCall === 'function') {
+    ok('R-BENCH 页面上选的那一档优先于注册表默认值',
+      resolveCall('bench-probe', [{ id: 'bench-probe', call: 'getShapeType' }]) === 'getShapeType',
+      resolveCall('bench-probe', [{ id: 'bench-probe', call: 'getShapeType' }]));
+    ok('R-BENCH 页面没有该项时回落注册表默认值',
+      resolveCall('bench-probe', []) === 'getVolume', resolveCall('bench-probe', []));
+    ok('R-BENCH 页面传入白名单外的值时返回 null（宁可让 Worker 报错也不静默回退）',
+      resolveCall('bench-probe', [{ id: 'bench-probe', call: '__proto__' }]) === null,
+      String(resolveCall('bench-probe', [{ id: 'bench-probe', call: '__proto__' }])));
+    ok('R-BENCH 页面传入 null/未定义时也回落默认值（不被脏数据卡住）',
+      resolveCall('bench-probe', [{ id: 'bench-probe', call: null }]) === 'getVolume',
+      String(resolveCall('bench-probe', [{ id: 'bench-probe', call: null }])));
+    ok('R-BENCH 非 bench 项解析为 null（不该被塞进 ctx.call）',
+      resolveCall('parse-step', []) === null, String(resolveCall('parse-step', [])));
+  }
+  // 源码断言：证明页面真的走了 resolveCall，而不是又绕回注册表。
+  // 两条都可精确拆掉验证：把 onRunTest 改回 `ctx.call = t.call` 并删掉 resolveCall 调用即转红。
+  const pageSrc = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  ok('R-BENCH 页面 onRunTest 用 resolveCall(id, this.data.tests) 取档（而非只读注册表）',
+    /resolveCall\(\s*id\s*,\s*this\.data\.tests\s*\)/.test(pageSrc),
+    /resolveCall[^\n]*/.exec(pageSrc) || 'not found');
+  ok('R-BENCH 页面已无「ctx.call = t.call」这一纯装饰写法',
+    !/ctx\.call\s*=\s*t\.call/.test(pageSrc), '仍有 ctx.call = t.call');
+  // 注意：必须把 onPickCall 的**函数体**抠出来再匹配，不能用 /onPickCall[\s\S]{0,400}?…/
+  // 这种跨边界的写法 —— 紧随其后的 markTest 里也有一模一样的 this.data.tests.map，
+  // 断言会匹配到那一句而空转（扰动对照抓到的就是这一条）。
+  const pickBody = /onPickCall\(e\)\s*\{([\s\S]*?)\n  \}/.exec(pageSrc);
+  ok('R-BENCH onPickCall 函数体可从源码解析（正则失配即视为解析失败）',
+    !!pickBody, pickBody ? 'ok' : 'not found');
+  ok('R-BENCH onPickCall 把选择写进 this.data.tests（resolveCall 读的就是它）',
+    !!pickBody && /this\.data\.tests\.map/.test(pickBody[1])
+      && /call/.test(pickBody[1]), pickBody ? pickBody[1].trim().slice(0, 120) : 'not found');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

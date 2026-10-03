@@ -339,4 +339,18 @@ async function runTest(id, ctx) {
   return t.run(ctx || {});
 }
 
-module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest, BENCH_CALLS };
+// ── 解析「本次该跑哪个被测调用」──
+// **必须经过这个函数**，不能直接读注册表的 t.call。
+// 页面上的选择器把选择写进 this.data.tests（另一份副本，只用于渲染高亮）；
+// 若运行路径只读注册表，选择器就成了纯装饰 —— 按钮会高亮，跑的却永远是硬编码的默认档。
+// 这不是假想：它真的发生过（点了「形状类型」，回执里 call 仍是 getVolume）。
+// 白名单兜底：解析结果必须是 BENCH_CALLS 里的键，否则返回 null（Worker 侧会直接报错，
+// 宁可报错也不要静默回退到 getVolume —— 测错东西但不报错最难查）。
+function resolveCall(id, pageItems) {
+  const fromPage = (pageItems || []).filter((x) => x && x.id === id)[0];
+  const reg = TESTS.filter((x) => x.id === id)[0];
+  const k = (fromPage && fromPage.call) || (reg && reg.call) || null;
+  return BENCH_CALLS.some((c) => c.k === k) ? k : null;
+}
+
+module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest, BENCH_CALLS, resolveCall };

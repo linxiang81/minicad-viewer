@@ -157,7 +157,11 @@ Page({
     }
     this.setData({ running: true });
     this.markTest(id, 'running', '运行中…');
-    this.appendLog('▶ ' + t.title + (picked != null ? '（' + picked + (t.unit || '') + '）' : ''));
+    // 被测调用必须经 workerTests.resolveCall 解析：它读的是页面上那份 this.data.tests，
+    // 而不是注册表里硬编码的默认值。直接用 t.call 会让选择器变成纯装饰。
+    const call = workerTests.resolveCall(id, this.data.tests);
+    this.appendLog('▶ ' + t.title + (picked != null ? '（' + picked + (t.unit || '') + '）' : '')
+      + (call ? ' · 被测调用：' + call : ''));
     const t0 = Date.now();
     let res;
     try {
@@ -168,9 +172,7 @@ Page({
         },
       };
       if (picked != null && t.ctxKey) ctx[t.ctxKey] = picked * (t.ctxScale || 1);
-      // bench 探针的被测调用由页面上的一排按钮选：换调用用来判别
-      // 「所有 embind 调用都慢」还是「只有 GProp 那类慢」
-      if (t.call) ctx.call = t.call;
+      if (call) ctx.call = call;
       res = await workerTests.runTest(id, ctx);
     } catch (err) {
       res = { ok: false, error: (err && err.message) || String(err) };
