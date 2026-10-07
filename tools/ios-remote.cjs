@@ -108,6 +108,36 @@ function envReady() {
   }
 }
 
+// ---- 代码指纹：账本必须知道「这份 pass 是哪份代码跑出来的」----
+//
+// 为什么需要：2026-10-07 22:39 实测 —— 我改了 evidence() 本身，账本仍记着
+// status:'pass' ⇒ 下一轮直接跳过 ⇒ 新代码一次都没被执行，读数却像「已验证」。
+// 账本原本只记状态。**一个结论必须带着它的生成条件。**
+//
+// 为什么范围是窄的：只收「决定测试项做什么」与「结果怎么报」的文件。
+// 把整个 miniprogram/ 都算进来的话，改一句无关 UI 的文案就会作废整份账本，
+// 真机重跑（每次都要人扫码）会退化成「每改一行全部重来」—— 那等于没有账本。
+const BUILD_FILES = [
+  'miniprogram/pages/test/index.js',        // 结果怎么报（fmtResult）
+  'miniprogram/core/worker-tests.js',        // 测试项做什么（注册表与实现）
+  'miniprogram/core/worker-bridge.js',       // 测试项经它驱动内核
+  'miniprogram/core/diag.js',                // 取证数据源
+  'miniprogram/workers/parse-worker.js',     // 被测的解析实现
+  'miniprogram/workers/lib/diag.js',         // 同上（worker 侧副本）
+  'tools/ios-remote.cjs',                    // 驱动本身（怎么发起、怎么判）
+];
+let BUILD = 'unknown';
+function codeFingerprint() {
+  let h = 0x811c9dc5;
+  for (const rel of BUILD_FILES) {
+    let s = '';
+    try { s = fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch (e) { continue; }
+    for (let i = 0; i < rel.length; i++) { h ^= rel.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  }
+  return 'fnv1a-' + (h >>> 0).toString(16);
+}
+
 // ---- 账本：崩溃后续跑的唯一依据。放 PC 侧而不是手机侧 ——
 // 手机 storage 负责「崩在哪个阶段」（取证），账本负责「哪些测试项已 PASS」（进度）。两件事，别混。
 function loadLedger() {
@@ -115,7 +145,7 @@ function loadLedger() {
     const j = JSON.parse(fs.readFileSync(LEDGER, 'utf8'));
     if (j && j.port === PORT && j.done) return j;
   } catch (e) { /* 无账本或读不了 → 从头跑 */ }
-  return { at: new Date().toISOString(), port: PORT, device: null, done: {} };
+  return { at: new Date().toISOString(), port: PORT, device: null, done: {}, build: codeFingerprint() };
 }
 function saveLedger(l) {
   try {
@@ -318,7 +348,9 @@ async function waitTest(page, id, timeoutMs) {
 }
 
 async function modeTestPage(mini) {
-  const ledger = has('fresh') ? { at: new Date().toISOString(), port: PORT, device: null, done: {} } : loadLedger();
+  const ledger = has('fresh') ? { at: new Date().toISOString(), port: PORT, device: null, done: {}, build: codeFingerprint() } : loadLedger();
+  // 指纹在每次运行开始时取一次：同一轮里代码不会变，取多次只会引入「读到一半被改」的歧义。
+  BUILD = ledger.build || 'unknown';
   const only = flag('only', '');
   const suite = only ? only.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_SUITE;
 
@@ -351,13 +383,26 @@ async function modeTestPage(mini) {
   for (const id of suite) {
     if (known.indexOf(id) < 0) { out.skipped.push({ id, why: 'not-registered' }); continue; }
     const prev = ledger.done[id];
-    // 续跑判据：账本里这一项已是 pass 才跳过。fail/timeout 一律重跑 ——
-    // 崩在它后面 ≠ 它没过，重跑才是有信息量的动作。
-    if (prev && prev.status === 'pass' && !has('keep-ledger')) {
+    // 续跑判据：账本里这一项已是 pass **且出自同一份代码**才跳过。
+    // fail/timeout 一律重跑 —— 崩在它后面 ≠ 它没过，重跑才是有信息量的动作。
+    //
+    // ⚠️ 为什么要比对代码指纹（2026-10-07 22:39 实测踩到）：我改了 evidence() 本身，
+    // 账本仍记着 status:'pass' ⇒ 下一轮直接跳过 ⇒ **新代码一次都没被执行**，
+    // 而读数看上去是「已验证」。账本原本只记状态、不记这份状态由哪份代码产生。
+    // 与「测试路径 ≡ 生产路径」「跨会话比数字要找没被改动碰过的内对照」同源：
+    // **一个结论必须带着它的生成条件，否则换个条件它就不再成立、却仍被当成成立。**
+    // 取指纹的文件范围是**窄的**（只含决定「测试项做什么」与「结果怎么报」的那些）：
+    // 改无关的 UI 不该作废整份账本 —— 那会让真机重跑变成每次都要全部重来。
+    // ⚠️ `prev.build !== BUILD` 故意**不**写成「undefined 时不算过期」：
+    //   没有 build 戳的旧条目恰恰是**最不可信**的（它可能出自修复前的实现），
+    //   若判它有效就会照常跳过 —— 那正是本条要修的那个 bug 自己。
+    const stale = prev && prev.build !== BUILD;
+    if (prev && prev.status === 'pass' && !stale && !has('keep-ledger')) {
       out.skipped.push({ id, why: 'already-pass', prev: prev.at });
       console.log(`⏭ ${id} —— 账本已 pass，跳过（--fresh 可强制重跑）`);
       continue;
     }
+    if (stale) console.log(`↻ ${id} —— 账本的 pass 来自另一份代码（build ${prev.build} ≠ ${BUILD}），重跑`);
     console.log(`▶ ${id} …`);
     const t0 = Date.now();
     // 断线时要能回答「它是在哪一项、跑了多久之后死的」。**必须在发起之前**打点：
@@ -375,7 +420,7 @@ async function modeTestPage(mini) {
     const t = await waitTest(page, id, TEST_TIMEOUT);
     markLinkActivity(); // 断线时最后一条「有响应」的时刻，用来把死亡区间收窄
     if (LINK && LINK.inFlightTest === id) { LINK.inFlightTest = null; LINK.inFlightTestStartedAt = null; }
-    const rec = { id, status: t.status, summary: t.summary, ms: Date.now() - t0, at: new Date().toISOString() };
+    const rec = { id, status: t.status, summary: t.summary, ms: Date.now() - t0, at: new Date().toISOString(), build: BUILD };
     out.done.push(rec);
     ledger.done[id] = rec; // 每项立刻记账 —— 崩了也不丢前面的进度
     ledger.device = envText;

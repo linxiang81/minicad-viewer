@@ -1176,6 +1176,44 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     !!frF && /memoryWarnings\.length \?/.test(frF[1]) && /JSON\.stringify\(r\.memoryWarnings/.test(frF[1]), 'missing content');
   ok('R-FORENSIC fmtResult 带出未完成标记的来源（否则读不出是哪次崩的）',
     !!frF && /r\.unfinished\.name/.test(frF[1]), 'missing unfinished.name');
+
+  // ── 账本必须知道「这份 pass 是哪份代码跑出来的」──
+  // 2026-10-07 22:39 实测：我改了 evidence() 本身，账本仍记 status:'pass'
+  // ⇒ 下一轮直接跳过 ⇒ 新代码一次都没被执行，读数却像「已验证」。
+  // 与「测试路径 ≡ 生产路径」「跨会话比数字要找内对照」同源：
+  // 一个结论必须带着它的生成条件，否则换个条件它就不再成立、却仍被当成成立。
+  const irL = fs.readFileSync(path.join(__dirname, 'ios-remote.cjs'), 'utf8');
+  const irLLive = irL.split('\n').filter((l) => l.trim().indexOf('//') !== 0).join('\n');
+  const bfL = /const BUILD_FILES = \[([\s\S]*?)\]/.exec(irLLive);
+  ok('R-FORENSIC ios-remote 声明了 BUILD_FILES（账本要靠它判「这份 pass 出自哪份代码」）',
+    !!bfL, bfL ? bfL[1].trim().slice(0, 80) : 'not found');
+  // 范围窄是**设计要求**，不是偷懒：把整个 miniprogram/ 算进来，改一句无关 UI 文案
+  // 就会作废整份账本，真机重跑（每次要人扫码）退化成「每改一行全部重来」= 没有账本。
+  // 扰动 B2 实测：把无关的 pages/welcome/index.js 加进范围，指纹不变 ⇒ 账本作废面失控。
+  const needIn = ['pages/test/index.js', 'core/worker-tests.js', 'workers/parse-worker.js', 'tools/ios-remote.cjs'];
+  ok('R-FORENSIC 指纹范围覆盖「测试项做什么 + 结果怎么报 + 驱动本身」',
+    !!bfL && needIn.every((f) => bfL[1].indexOf(f) >= 0),
+    bfL ? needIn.filter((f) => bfL[1].indexOf(f) < 0).join(',') || 'all present' : 'not found');
+  ok('R-FORENSIC 指纹范围**不**含与测试无关的页面（否则改文案就作废整份账本）',
+    !!bfL && bfL[1].indexOf('pages/welcome/index.js') < 0 && bfL[1].indexOf('pages/viewer') < 0,
+    '范围过宽');
+  ok('R-FORENSIC 跳过已 pass 项时要比对 build（否则改完代码直接跳过新实现）',
+    /prev\.build !== BUILD/.test(irLLive) && /prev\.status === 'pass'/.test(irLLive), 'missing build compare');
+  ok('R-FORENSIC 每条记账带上 build（否则无从判断它出自哪份代码）',
+    /build: BUILD/.test(irLLive) && /codeFingerprint\(\)/.test(irLLive), 'missing build in record');
+  // ⚠️ 必须断言**跳过判据本身**含 build 比对，而不是「文件里某处出现过 prev.build」。
+  // 扰动 G1 第一版就是这么没转红的：把跳过条件里的 `!stale &&` 删掉，而 stale 的
+  // **定义**还在别处 ⇒ 「某处出现过」照样成立。
+  // 这与今晚 R-F2 那条是同一个病：**断言读的量 ≠ 它要守的那个量**。
+  const skipIf = /if \(prev && prev\.status === 'pass'[^\n]*\)/.exec(irLLive);
+  ok('R-FORENSIC 跳过判据**自身**含 build 比对（不是「文件里某处出现过 build」就算）',
+    !!skipIf && /stale/.test(skipIf[0]) && /prev\.build !== BUILD/.test(irLLive),
+    skipIf ? skipIf[0].slice(0, 96) : 'skip condition not found');
+  // 没有 build 戳的旧条目 = 可能出自修复前的实现 = **最不可信**，必须重跑。
+  // 写成「undefined 时不算过期」的话，它会照常跳过 —— 正是这条守卫要修的 bug 自己。
+  ok('R-FORENSIC 无 build 戳的旧条目被判过期（它最不可信，不能因为「没记录」就当有效）',
+    /const stale = prev && prev\.build !== BUILD;/.test(irLLive)
+      && !/prev\.build !== undefined/.test(irLLive), 'undefined 被当成了有效期');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
