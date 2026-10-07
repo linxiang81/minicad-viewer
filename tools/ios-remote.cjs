@@ -1,0 +1,434 @@
+// ios-remote.cjs — iOS 真机自动化通路（Windows DevTools + 扫码真机调试）
+//
+// 为什么单独一个文件而不是给 test-page-automator.cjs 加 --remote：
+//   真机链路有三个与模拟器**结构性不同**的点，混在一起会互相污染：
+//     1) 必须先 remote() 扫码，脚本才会跑到手机上（模拟器没有这一步）；
+//     2) 手机崩了 ws 就断，await 会**永久挂住**而不是 reject —— 模拟器上永远遇不到，
+//        所以每个跨设备调用都必须套 withTimeout；
+//     3) 崩溃后要「续跑」，进度必须记账（账本在 PC 侧 logs/，不依赖手机 storage）。
+//   断言体从 test-page-automator.cjs 复用，账本粒度 = 一个测试项。
+//
+// 用法:
+//   node tools/ios-remote.cjs probe                 # 连通性实验：扫码 → 读设备信息 → 截图
+//   node tools/ios-remote.cjs test-page             # 测试页断言（逐项续跑）
+//   node tools/ios-remote.cjs test-page --only=kernel-load,parse-step
+//   node tools\ios-remote.cjs test-page --fresh      # 忽略账本，从头跑
+//   其它：--port=9423  --keep-ledger --timeout=<ms>
+//
+// 退出码（刻意区分「失败」和「断线」，因为处置完全不同）：
+//   0 = 全过   1 = 断言没过   2 = 断线/崩溃，需要重扫一次码续跑   3 = 环境未就绪
+const { spawn, execSync, spawnSync } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const ROOT = path.resolve(__dirname, '..');
+const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
+
+const CLI = process.env.WX_CLI || 'C:\\Program Files (x86)\\Tencent\\微信web开发者工具\\cli.bat';
+const PROJECT = path.resolve(ROOT, 'miniprogram');
+const LOGS = path.resolve(ROOT, 'logs');
+const LEDGER = path.join(LOGS, 'ios-remote-ledger.json');
+
+const argv = process.argv.slice(2);
+const flag = (n, d) => {
+  const a = argv.find((x) => x.startsWith('--' + n));
+  return a ? a.slice(n.length + 3) : d;
+};
+const has = (n) => argv.indexOf('--' + n) >= 0;
+
+const PORT = Number(flag('port', process.env.AUTO_PORT || 9423));
+const WS = `ws://127.0.0.1:${PORT}`;
+const SCAN_TIMEOUT = Number(flag('timeout', 15 * 60 * 1000)); // 等人扫码，15 分钟
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// iOS 上 wasm 慢 39×（AGENTS.md 约束 #11），60s 是模拟器超时；真机给足余量。
+const TEST_TIMEOUT = Number(flag('test-timeout', 180000));
+
+// 断线（手机崩 / 微信被杀）时 await 永不返回，只能靠超时把它变成可判定的错误。
+function withTimeout(p, ms, label) {
+  let timer;
+  const hard = new Promise((_, rej) => {
+    timer = setTimeout(() => rej(new Error(`${label} 超时 ${Math.round(ms / 1000)}s（断线或卡死）`)), ms);
+  });
+  return Promise.race([Promise.resolve(p), hard]).finally(() => clearTimeout(timer));
+}
+
+// IDE 侧还有一道自己的响应超时（"timeout waiting for automator response"），
+// SDK 管不了、也调不了。真机上 reLaunch 要连带 preload 1.8MB 的 pkg-cad，
+// 偶发触发一次不代表失败 —— 重试即可。只用于幂等的读/导航操作。
+const IDE_TIMEOUT = /timeout waiting for automator response|ETIMEDOUT/i;
+async function withRetry(make, ms, label, tries = 3) {
+  let last;
+  for (let i = 1; i <= tries; i++) {
+    try {
+      return await withTimeout(make(), ms, label);
+    } catch (e) {
+      last = e;
+      const retryable = IDE_TIMEOUT.test((e && e.message) || String(e));
+      if (!retryable || i === tries) throw e;
+      console.warn(`  ↻ ${label} 触发 IDE 响应超时，重试 ${i}/${tries - 1}`);
+      await sleep(2000);
+    }
+  }
+  throw last;
+}
+
+function envReady() {
+  if (!fs.existsSync(CLI)) {
+    console.error(`找不到 DevTools CLI: ${CLI}`);
+    console.error('装 DevTools，或用 --cli/环境变量 WX_CLI 指定路径。');
+    process.exit(3);
+  }
+  if (!fs.existsSync(PROJECT)) {
+    console.error('找不到 miniprogram 目录');
+    process.exit(3);
+  }
+}
+
+// ---- 账本：崩溃后续跑的唯一依据。放 PC 侧而不是手机侧 ——
+// 手机 storage 负责「崩在哪个阶段」（取证），账本负责「哪些测试项已 PASS」（进度）。两件事，别混。
+function loadLedger() {
+  try {
+    const j = JSON.parse(fs.readFileSync(LEDGER, 'utf8'));
+    if (j && j.port === PORT && j.done) return j;
+  } catch (e) { /* 无账本或读不了 → 从头跑 */ }
+  return { at: new Date().toISOString(), port: PORT, device: null, done: {} };
+}
+function saveLedger(l) {
+  try {
+    fs.mkdirSync(LOGS, { recursive: true });
+    fs.writeFileSync(LEDGER, JSON.stringify(l, null, 2), 'utf8');
+  } catch (e) {
+    console.error('[ledger] 写失败:', e.message);
+  }
+}
+
+// ---- 实例唯一性：这套流程的头号故障源 ----
+//
+// 「脚本起 IDE → 你在那个窗口点真机调试 → 扫码」隐含**一一对应**。但实测不成立：
+// 上一轮结束时 child.kill() 只杀了 cmd.exe 包装进程，IDE 本身活着；下一轮 CLI 又起了
+// 新实例。结果用户点的是旧窗口、扫码发到旧实例的桥接，而脚本连的是新实例的端口 ——
+// iPhone 显示「已连接」，脚本收不到事件，干等到超时。
+// 这个症状和「扫码失败/网络不通」长得几乎一样，但根因完全不同，所以必须拦在前面。
+// 用 PowerShell 探测而不是 net.createServer().listen()：
+//   DevTools 的自动端口绑在 ::（IPv6 any），而 IPv4 的 127.0.0.1 在 Windows 上可以和
+//   IPv6 监听者共存 —— 于是 listen(9423,'127.0.0.1') 会成功，把「被占用」误判成「空闲」。
+//   守卫自己瞎了比没有守卫更糟。Get-NetTCPConnection 的 cmdlet/参数名不分系统语言。
+// 返回 0 = 端口空闲。
+// PowerShell 一律走 spawnSync + argv，不经 shell。
+// 两个坑叠在一起：① execSync 在 Windows 上经 cmd.exe，命令里的**换行会被吃掉** ——
+//   PowerShell 只收到第一行（一条合法空语句），静默退出 0，于是清理「成功」却什么都没删；
+//   ② 一旦命令里有 `[DateTime]::FromMilliseconds` 这类 .NET Core 才有的 API，
+//   Windows PowerShell 5.1（.NET Framework）会报 MethodNotFound。
+// 守卫返回一个「看起来成功的假读数」，比没有守卫更糟 —— 这两条都是实测撞出来的。
+function ps(script) {
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8', timeout: 20000 });
+  if (r.status !== 0) throw new Error(String(r.stderr || '').split('\n').find((l) => l.trim()) || `exit ${r.status}`);
+  return String(r.stdout || '');
+}
+
+const DEVTOOLS_RE = 'wechat|devtools|微信';
+
+function portOwnerPid(port) {
+  try {
+    const out = ps(`(Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess`);
+    const n = parseInt(out.trim(), 10);
+    return Number.isFinite(n) ? n : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+// 只清理由本轮启动的实例，绝不碰用户自己开的 DevTools。
+// 不能只杀端口主人：DevTools 是多进程，杀掉监听者后子进程与窗口都还活着 ——
+// 「端口空闲但旧窗口还在」仍会让用户点错窗口，正是本故障源的核心。
+// 所以按**启动时间**划界：本轮 t0 之后才起来的 DevTools 进程，一律是本轮产物。
+function cleanupOwnedIde(sinceMs) {
+  try {
+    const script = `$s=[DateTimeOffset]::FromUnixTimeMilliseconds(${sinceMs}).LocalDateTime; ` +
+      `Get-Process | Where-Object { $_.StartTime -gt $s -and $_.ProcessName -match '${DEVTOOLS_RE}' } | ` +
+      `ForEach-Object { $_.Kill(); $_.Id }`;
+    const killed = ps(script).split(/\s+/).filter(Boolean);
+    console.log(`已清理本轮启动的 DevTools 进程 ${killed.length} 个`);
+  } catch (e) {
+    console.warn('⚠ 清理本轮 DevTools 实例失败（可能已自行退出）:', e.message);
+  }
+}
+
+// 预检要同时看两样，缺一不可：
+//   ① 端口占用 —— 上一轮的 IDE 还活着并握着自动端口
+//   ② 带窗口的 DevTools 进程 —— **端口空但旧窗口还在**同样会让用户点错，
+//      而这恰恰是实测撞到的那一类（26 个残留进程，端口却是空的）
+// 两者都只报不杀：用户自己开的 DevTools 不该被脚本关掉。
+function preflightCleanIde() {
+  const owner = portOwnerPid(PORT);
+  let titled = [];
+  try {
+    titled = ps(`Get-Process | Where-Object { $_.MainWindowTitle -ne '' -and $_.ProcessName -match '${DEVTOOLS_RE}' } | ForEach-Object { $_.Id }`)
+      .split(/\s+/).filter(Boolean);
+  } catch (e) { /* 探测失败不拦人，交给后面的 connectIde 报错 */ }
+
+  if (!owner && !titled.length) return;
+
+  console.error('✗ 检测到上一轮残留的 DevTools：' + (owner ? `端口 ${PORT} 被 PID ${owner} 占用` : '端口空闲') +
+    (titled.length ? `，且有带窗口的实例 PID ${titled.join(',')}` : '，无窗口'));
+  console.error('  症状很有迷惑性：iPhone 会显示「已连接」，但那连接发给了**别的实例**，');
+  console.error('  脚本这边永远收不到连接事件，一直等到超时 —— 看起来像「扫码失败」，根因完全不同。');
+  console.error('  处置：关掉**所有**微信开发者工具窗口，然后重跑同一条命令。');
+  process.exit(3);
+}
+
+async function connectIde() {
+  console.log(`启动 DevTools（auto-port ${PORT}）…`);
+  const child = spawn('cmd.exe', ['/c', CLI, 'auto', '--project', PROJECT, '--auto-port', String(PORT), '--trust-project'], { stdio: 'ignore' });
+  child.on('error', (e) => console.error('[cli error]', e.message));
+  let mini = null;
+  for (let i = 0; i < 40; i++) {
+    await sleep(1500);
+    try { mini = await automator.connect({ wsEndpoint: WS }); break; } catch (e) { /* retry */ }
+  }
+  if (!mini) {
+    console.error('connect failed（IDE 未就绪？）');
+    try { child.kill(); } catch (e) {}
+    process.exit(3);
+  }
+  return { mini, child };
+}
+
+// 扫码这一步无法自动化：全流程唯一必须人参与的交互。
+//
+// 为什么不用轮询 systemInfo().platform === 'ios' 来判定「连上真机了」：
+//   DevTools 模拟器**可以选 iPhone 机型**，此时 platform 同样返回 'ios' ——
+//   那个判据恒成立，模拟器上也是绿的。真/假的唯一可靠信号是
+//   Tool.onRemoteDebugConnected 事件（只在真机调试桥接建立时触发）。
+//   事件是**一次性**的，所以必须先注册再请用户操作，否则抢不到。
+async function attachRemote(mini) {
+  const connected = new Promise((resolve) => {
+    mini.connection.once('Tool.onRemoteDebugConnected', () => setTimeout(resolve, 1500));
+  });
+
+  console.log('');
+  console.log('════════════════════════════════════════════════════');
+  console.log('  请在刚才弹出的 DevTools 窗口里点工具栏【真机调试】');
+  console.log('  → 用 iPhone 上的微信扫它弹出的二维码');
+  console.log('    （该账号需已被加为本小程序的体验成员/开发者）');
+  console.log('  → PC 与 iPhone 需在同一 Wi-Fi');
+  console.log('  ⚠ iOS 首次会弹「微信想要加入本地网络」——必须允许，否则连不上');
+  console.log('');
+  console.log('  我在监听连接事件，看到之后会自动继续，不用再操作。');
+  console.log('════════════════════════════════════════════════════');
+  console.log('');
+
+  try {
+    await withTimeout(connected, SCAN_TIMEOUT, '等待真机连接');
+    console.log('✓ 真机已连接');
+  } catch (e) {
+    console.error('✗ ' + e.message);
+    console.error('  排查：① IDE 是否点的是【真机调试】而非【预览】；② iPhone 微信账号是否为体验成员；');
+    console.error('        ③ PC 与 iPhone 是否同网；④ iOS「微信 → 设置 → 本地网络」是否已允许（首连必弹，不允许则一直连不上）；');
+    console.error('        ⑤ 调试窗口被关掉后状态是「已结束」，需重新发起。');
+    process.exit(3);
+  }
+}
+
+// ---- 模式 1：连通性实验 ----
+async function modeProbe(mini) {
+  const out = { at: new Date().toISOString(), steps: [] };
+  const info = await withTimeout(mini.systemInfo(), 30000, 'systemInfo');
+  out.steps.push({ step: 'systemInfo', info });
+  console.log('设备:', info.brand, info.model, '| platform:', info.platform, '| system:', info.system);
+  console.log('SDK:', info.SDKVersion, '| 窗口:', info.windowWidth + 'x' + info.windowHeight, '| dpr:', info.pixelRatio);
+
+  // platform 单独不可信：模拟器选 iPhone 机型时同样返回 'ios'。
+  // 能拿到 Tool.onRemoteDebugConnected 才说明桥接到了真机（那是 attachRemote 的判据）。
+  // 这里做第二道正向确认：真机的 model 串里带硬件标识符（iPhone14,4 这种形式）。
+  // 注意它**不是**整串就是硬件 ID —— DevTools 给的是「机型名<硬件标识符>」，
+  // 形如 iPhone 13 mini<iPhone14,4>。用 ^...$ 锚全会误判。
+  const model = String(info.model || '');
+  const hw = /(iPhone|iPad)\d+,\d+/.test(model);
+  const suspicious = info.platform !== 'ios' || !hw;
+  out.steps.push({ step: 'device-guard', model, hardwareId: hw, suspicious });
+  if (suspicious) {
+    console.warn('⚠ model 不是 iOS 硬件标识符格式（期望 iPhone14,3 这类），请以截图为准人工确认。');
+  } else {
+    console.log('✓ model 为 iOS 硬件标识符格式，与真机一致');
+  }
+
+  const shot = path.join(LOGS, 'ios-remote-probe.png');
+  fs.mkdirSync(LOGS, { recursive: true });
+  await withTimeout(mini.screenshot({ path: shot }), 30000, 'screenshot');
+  out.steps.push({ step: 'screenshot', path: shot });
+  console.log('截图已落盘（真机判定的最终证据，请肉眼确认）:', shot);
+
+  out.ok = !suspicious && fs.existsSync(shot);
+  console.log(out.ok ? 'PROBE_PASS' : 'PROBE_FAIL');
+  return out;
+}
+
+// ---- 模式 2：测试页断言（逐项续跑）----
+const DEFAULT_SUITE = ['kernel-load', 'parse-step', 'evidence'];
+
+async function waitTest(page, id, timeoutMs) {
+  const t0 = Date.now();
+  for (;;) {
+    const d = await withRetry(() => page.data(), 20000, `page.data(${id})`);
+    const t = (d.tests || []).filter((x) => x.id === id)[0];
+    if (t && t.status && t.status !== 'running') return t;
+    if (Date.now() - t0 > timeoutMs) return t || { id, status: 'timeout' };
+    await sleep(1000);
+  }
+}
+
+async function modeTestPage(mini) {
+  const ledger = has('fresh') ? { at: new Date().toISOString(), port: PORT, device: null, done: {} } : loadLedger();
+  const only = flag('only', '');
+  const suite = only ? only.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_SUITE;
+
+  const out = { at: new Date().toISOString(), suite, steps: [], skipped: [], done: [] };
+
+  // 进测试页。真机上这一步最易触发 IDE 响应超时（reLaunch 会连带 preload pkg-cad），
+  // 所以每个调用都带重试 —— 单次超时不代表失败，偶发一次就重试才是对的处置。
+  await withRetry(() => mini.reLaunch('/pages/welcome/index'), 60000, 'reLaunch');
+  await sleep(2000); // 真机上多留一点沉降时间，别紧接着就抢读
+  const home = await withRetry(() => mini.currentPage(), 20000, 'currentPage');
+  await withRetry(() => home.callMethod('goTestPage'), 20000, 'goTestPage');
+  await sleep(2500);
+  const page = await withRetry(() => mini.currentPage(), 20000, 'currentPage');
+  if (!/pages\/test/.test(page.path || '')) throw new Error('未进入测试页: ' + page.path);
+
+  const d0 = await withRetry(() => page.data(), 20000, 'page.data');
+  const blocked = d0.blocked;
+  const envText = d0.envText;
+  out.steps.push({ step: 'enter', blocked, envText, testIds: (d0.tests || []).map((t) => t.id) });
+  console.log('环境:', envText, '| blocked:', blocked, '| 可用测试项:', (d0.tests || []).length);
+  if (blocked !== false) {
+    console.error('✗ 测试页被判定为非开发环境（blocked=' + blocked + '），isDebug() 没放行');
+    out.ok = false;
+    return out;
+  }
+  const known = (d0.tests || []).map((t) => t.id);
+  const missing = suite.filter((id) => known.indexOf(id) < 0);
+  if (missing.length) console.warn('⚠ 注册表里没有：' + missing.join(', ') + '（将跳过）');
+
+  for (const id of suite) {
+    if (known.indexOf(id) < 0) { out.skipped.push({ id, why: 'not-registered' }); continue; }
+    const prev = ledger.done[id];
+    // 续跑判据：账本里这一项已是 pass 才跳过。fail/timeout 一律重跑 ——
+    // 崩在它后面 ≠ 它没过，重跑才是有信息量的动作。
+    if (prev && prev.status === 'pass' && !has('keep-ledger')) {
+      out.skipped.push({ id, why: 'already-pass', prev: prev.at });
+      console.log(`⏭ ${id} —— 账本已 pass，跳过（--fresh 可强制重跑）`);
+      continue;
+    }
+    console.log(`▶ ${id} …`);
+    const t0 = Date.now();
+    await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id } } }), 30000, `runTest(${id})`);
+    const t = await waitTest(page, id, TEST_TIMEOUT);
+    const rec = { id, status: t.status, summary: t.summary, ms: Date.now() - t0, at: new Date().toISOString() };
+    out.done.push(rec);
+    ledger.done[id] = rec; // 每项立刻记账 —— 崩了也不丢前面的进度
+    ledger.device = envText;
+    saveLedger(ledger);
+    console.log(`  ${id}: ${t.status} | ${t.summary || ''} (${rec.ms} ms)`);
+  }
+
+  // 取证永远最后跑：它读的是「本次运行的未完成标记 + stage 轨迹」，崩了才有内容
+  if (known.indexOf('evidence') >= 0 && suite.indexOf('evidence') < 0) {
+    console.log('▶ evidence（取证）…');
+    await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id: 'evidence' } } }), 30000, 'runTest(evidence)');
+    const t = await waitTest(page, 'evidence', 60000);
+    out.done.push({ id: 'evidence', status: t.status, summary: t.summary, at: new Date().toISOString() });
+    console.log('  evidence:', t.status, '|', t.summary);
+  }
+
+  out.ok = out.done.length > 0 && out.done.every((r) => r.status === 'pass');
+  return out;
+}
+
+// ---- 主流程 ----
+(async () => {
+  envReady();
+  const mode = argv.find((x) => !x.startsWith('--')) || 'probe';
+  console.log(`模式: ${mode} | 项目: ${PROJECT} | 端口: ${PORT}`);
+
+  await preflightCleanIde();
+  const startedAt = Date.now();
+  const { mini, child } = await connectIde();
+  const out = { mode, at: new Date().toISOString(), startedAt };
+  let code = 0;
+  try {
+    await attachRemote(mini);
+
+    // 真机 console 里有大量**工具侧**噪音（每个文件 / 每次 postMessage 一条）：
+    //   [FATAL] failed to parse metadata for ...   ← 真机调试的 sourcemap 上传没成
+    //   [FATAL] sourcemap error [object Object]   ← 同上
+    //   transfer is not supported in this version ← 桥接不支持 postMessage transferable
+    //   wx.getSystemInfoSync is deprecated...      ← 基础库自身的弃用提示
+    // 它们是刷屏级的（单次运行几十条），会把真正的产品错误埋掉。这里计数后折叠，
+    // 保留条数作为证据 —— 「有噪音」是事实，「噪音淹没了错误」才是要防的事。
+    const NOISE = /\[FATAL\] (failed to parse metadata for|sourcemap error)|getSystemInfoSync is deprecated|^transfer is not supported in this version$/;
+    let noiseCount = 0;
+    const noiseSamples = new Set();
+    mini.on('console', (m) => {
+      try {
+        const line = (m && m.args ? m.args.join(' ') : String(m));
+        if (NOISE.test(line)) {
+          noiseCount++;
+          if (noiseSamples.size < 5) noiseSamples.add(line.slice(0, 120));
+          return;
+        }
+        console.log('  [console]', line.slice(0, 300));
+      } catch (e) {}
+    });
+    mini.on('exception', (e) => { try { console.log('  [exception]', JSON.stringify(e).slice(0, 300)); } catch (e) {} });
+    out.consoleNoise = { count: 0, samples: [] };
+
+    // 保持屏幕常亮：息屏 → 小程序 onHide → iOS 挂起 WeChat 进程 → automator 的调用
+    // 全部停住，脚本只能等到 withTimeout 超时。更实际的问题是本项目在 iOS 上解析大文件
+    // 要几十秒~几分钟，息屏期间等于什么都不产出。交给用户手动改「自动锁定」是人工负担，
+    // 这里直接用官方 API 消掉。（该 API 仅真机有效，正好是本脚本唯一的目标环境。）
+    try {
+      await withTimeout(mini.callWxMethod('setKeepScreenOn', { keepScreenOn: true }), 15000, 'setKeepScreenOn');
+      console.log('✓ 已设置屏幕常亮（期间不必手动改系统「自动锁定」）');
+      out.keepScreenOn = true;
+    } catch (e) {
+      console.warn('⚠ 设置常亮失败：' + e.message + ' —— 请手动把 iPhone 的自动锁定设为「永不」，否则息屏即断。');
+      out.keepScreenOn = false;
+    }
+
+    const r = mode === 'probe' ? await modeProbe(mini) : await modeTestPage(mini);
+    Object.assign(out, r);
+    out.consoleNoise = { count: noiseCount, samples: [...noiseSamples] };
+    if (noiseCount) console.log(`\n（已折叠 ${noiseCount} 条工具侧 console 噪音：sourcemap / metadata / 弃用提示）`);
+    code = out.ok ? 0 : 1;
+  } catch (e) {
+    // 断线/崩：这是「需要重扫一次码」的信号，不是「测试没过」——退出码必须分开。
+    // 注意 IDE 的响应超时是**英文**（timeout waiting for automator response），
+    // 只匹配中文「超时」会把它误判成「断言没过」，处置方向正好相反。
+    const msg = (e && e.message) || String(e);
+    out.ok = false;
+    out.disconnected = /超时|断线|卡死|closed|ECONN|disconnect/i.test(msg) || IDE_TIMEOUT.test(msg);
+    out.error = msg;
+    console.error((out.disconnected ? '✗ 断线（大概率手机崩了）: ' : '✗ ') + msg);
+    if (out.disconnected) {
+      console.error('  → 重开 iPhone 上的微信，重扫一次码，再跑同一条命令即可从账本断点续跑。');
+      code = 2;
+    } else {
+      code = 1;
+    }
+  }
+
+  try { fs.mkdirSync(LOGS, { recursive: true }); } catch (e) {}
+  const name = mode === 'probe' ? 'ios-remote-probe.json' : 'ios-remote-test-page.json';
+  fs.writeFileSync(path.join(LOGS, name), JSON.stringify(out, null, 2), 'utf8');
+  console.log('saved logs/' + name);
+  if (out.ok) console.log(mode === 'probe' ? 'PROBE_PASS' : 'TEST_PAGE_PASS');
+  else if (code === 1) console.log(mode === 'probe' ? 'PROBE_FAIL' : 'TEST_PAGE_FAIL');
+
+  try { mini.disconnect(); } catch (e) {}
+  try { child.kill(); } catch (e) {}
+  // child.kill() 只杀 cmd.exe 包装，IDE 本身会活下来 → 下一轮就变成「有两个实例」，
+  // 用户点到的窗口和脚本连的端口不是同一个，扫码静默发给错误的实例。必须按进程树收掉。
+  cleanupOwnedIde(startedAt);
+  process.exit(code);
+})();
