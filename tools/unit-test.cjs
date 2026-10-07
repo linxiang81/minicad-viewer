@@ -1257,6 +1257,34 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /selfCheck/.test(ipLive) && /IMPORT_PROFILE_SELFCHECK_FAILED/.test(ipLive) && /exit\(1\)/.test(ipLive), 'no self-check');
 }
 
+// ── R-LADDER：尺寸阶梯的两个长预算项必须与 GL13035 那项**同构**──
+// §1.26 之后，「墙钟上限」与「工作量/内存上限」两条假设只能靠
+// GL13035（1.4 MB / wasm 恒 32 MB）与 06L.stp（5.8 MB / wasm 涨到 115 MB）的对照分开。
+// 两项若不同构，对照就不成立：danger 会弹模态框把自动化挂死；没有 fireAndForget
+// 会被 automator 的 ~19s IDE 超时打断；danger+await 的组合上一轮真的把整轮跑挂过。
+{
+  const wtL = require(path.join(ROOT, 'core/worker-tests.js'));
+  const items = (wtL.TESTS || []).filter((x) => /bigstep-import/.test(x.id));
+  const ids = items.map((x) => x.id).sort();
+  ok('R-LADDER 尺寸阶梯两项都在（缺一就无法构成对照）',
+    ids.join(',') === 'bigstep-import,bigstep-import-06l', ids.join(','));
+  ok('R-LADDER 两项都是 fireAndForget（否则被 automator 的 ~19s IDE 超时打断）',
+    items.length === 2 && items.every((x) => x.fireAndForget === true),
+    JSON.stringify(items.map((x) => x.id + ':' + x.fireAndForget)));
+  // danger ⇒ onRunTest 走 confirm() 模态框 ⇒ 自动化无人点击 ⇒ Promise 永不 resolve。
+  ok('R-LADDER 两项都不带 danger（会弹模态框把自动化挂死，上一轮真挂过）',
+    items.length === 2 && items.every((x) => !x.danger),
+    JSON.stringify(items.map((x) => x.id + ':danger=' + !!x.danger)));
+  const wtSrcL = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  const wtLiveL = wtSrcL.split('\n').filter((l) => l.trim().indexOf('//') !== 0).join('\n');
+  ok('R-LADDER 06L 项按文件名匹配（match:"06L"），不是取最近一个',
+    /bigFileImportTest\(Object\.assign\(\{ match: '06L' \}, ctx\)\)/.test(wtLiveL), 'no explicit match');
+  // 大小必须能区分：06L 5.8MB 让 wasm 涨 106MB，GL13035 1.4MB 不涨。若哪天两个文件
+  // 变成同一档，这个对照就静默失去区分力 —— 用文件名钉住是最低限度的提醒。
+  ok('R-LADDER 两项指向**不同尺寸**的样本（同档则对照静默失效）',
+    /match: '06L'/.test(wtLiveL) && /match = 'GL13035'/.test(wtLiveL), 'match 未分别指定');
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });

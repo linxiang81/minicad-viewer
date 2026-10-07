@@ -515,6 +515,14 @@ const TESTS = [
   // fireAndForget：只发起不 await。理由见 pages/test/index.js 的同名分支 ——
   // automator 的 callMethod 有 IDE 侧响应超时（~19s 就报），长预算解析跑几分钟。
   { id: 'bigstep-import', title: 'GL13035 导入（长预算 4 分钟，只跑 import）', desc: '从「最近文件」取 GL13035（须先用聊天转发给小程序），用生产读法 + 240s 预算只跑 import。返回 ⇒ 拿到真实毫秒数；进程中途消失 ⇒ E2 记下断线时刻', fireAndForget: true, run: (ctx) => bigFileImportTest(ctx) },
+  // ── E5：尺寸阶梯的上一档，用来切开「墙钟上限」与「工作量/内存上限」──
+  // §1.26 的 PC 侧数据让这一步成为当前判别力最高的实验：
+  //   GL13035（1.4 MB）：PC import 1.53 s，wasm **恒 32 MB**，真机**稳定死在 +38.7~40.4 s**
+  //   06L.stp （5.8 MB）：PC import 7.97 s，wasm **涨到 115/138 MB**
+  // 两者只差一个变量。若 06L 也死在 ≈39 s ⇒ **墙钟上限**（与工作量、内存都无关）；
+  // 若死得更早 ⇒ 工作量上限（或内存 —— 它会让 wasm 涨 106 MB）。
+  // 一个命名实验项 = 一个问题；两项并存才能构成「阶梯」，故不合并。
+  { id: 'bigstep-import-06l', title: '06L.stp 导入（长预算 4 分钟，尺寸阶梯上一档）', desc: '同 bigstep-import，但取 06L.stp（5.8 MB，PC 上 wasm 会涨到 115 MB）。与 GL13035 对照即可分开「墙钟上限」与「工作量/内存上限」', fireAndForget: true, run: (ctx) => bigFileImportTest(Object.assign({ match: '06L' }, ctx)) },
   { id: 'parse-brep', title: 'BREP 解析冒烟（box.brep）', desc: '真实 Worker 解析 + 测量（volume 期望 6000）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'box.brep' }, ctx)) },
   { id: 'parse-compound', title: '复合体 STEP 解析（compound.step）', desc: '多实体 STEP 解析冒烟（triangleCount>0）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'compound.step' }, ctx)) },
   { id: 'dwg-plan', title: 'DWG 转换冒烟（plan.dwg）', desc: '真实 dwg-bridge + model 路径；entityCount>0 即线框可用', run: (ctx) => dwgSmokeTest(Object.assign({ sampleKey: 'plan.dwg' }, ctx)) },
