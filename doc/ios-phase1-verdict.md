@@ -847,3 +847,72 @@ iOS per-stage 点，GL13035 的 `import` 比值已显示惩罚**随复杂度放�
 用小文件的系数去外推大文件，正是本文件 §1.6/§六 已经撤回过两次的错误。
 在拿到 `1.STEP` 的 B8 读数（8b）之前，**不启动任何需要重建 wasm 的整改**（计划红队条款），
 也**不再用单一调用的比值做外推**。
+
+### 1.19 真机自动化通路打通（`tools/ios-remote.cjs`）：断言首次可脚本化跑在 iPhone 上
+
+**设备**：iPhone 13 mini（`iPhone14,4`）· iOS 27.0.1 · 微信 8.0.78 · 基础库 3.17.3 · dpr 3 · 375×718。
+`envVersion=develop`，`isDebug()` **正常放行**（`blocked=false`，注册表 14 项可见）——
+这条是先前靠人工点按钮从未验证过的假设，现由脚本确认。
+
+| 测试项 | 结果 | 关键读数（三轮，`--fresh`） |
+|---|---|---|
+| `kernel-load` | **pass** | 2444 / 219 / 220 ms（bridge 全程 3915 / 973 / 1092 ms） |
+| `parse-step`（`box.step`） | **pass** | init 207/215/219 ms · **parse 1408 / 1435 / 1404 ms** · golden **5/5**（全程 7168 / 2194 / 2375 ms） |
+| `evidence` | **pass** | 崩溃轨迹 64 条可读出（678 / 759 / 978 ms） |
+
+⚠ **run-to-run 波动全部落在「冷热缓存」，不在 wasm 工作量上**：
+第一轮 `kernel-load` 2444 ms、总时长 7168 ms，后三轮降到 ~220 ms / ~2.2 s；
+但**真正做计算的 `parse` 段三轮稳定在 1404–1435 ms（抖动 <2.2%）**。
+⇒ 读 iOS 耗时时**只认 `parse`/per-stage 毫秒**，不要拿整条测试项的总时长跨轮比较
+（那是在量分包是否已预载，不是在量 wasm）。
+
+`parse-step` 的 measures 全项与 golden 一致（三轮逐位相同）：
+`volume=6000 · area=2200 · length=240 · surfaceArea=2200 · triangleCount=12 · shapeType=solid ·
+positionCount=24 · edgeCount=12`。
+
+⚠ **`length=240` 是 2026-10-03「两刀」改造后的正确值**（见 AGENTS.md §7「别看着和历史值不同就改回去」）。
+本轮在 iOS 真机上再次确认：**旧的 480 是相邻面重复计数**，240 才是 10×20×30 方盒的真实总边长。
+⇒ 两刀改造不仅省了 op，**数值口径在真机上也与 PC 一致**。
+
+#### 1.19.1 通路本身踩到的三件事（都不是产品问题，是判据/环境问题）
+
+1. **`systemInfo().platform === 'ios'` 不能判定「连上真机」** —— DevTools 模拟器选 iPhone 机型时
+   同样返回 `ios`，该判据恒成立。真/假的唯一可靠信号是 `Tool.onRemoteDebugConnected` 事件。
+   症状与「扫码失败」同形，根因完全不同。
+2. **`model` 不是纯硬件 ID** —— 实测为 `iPhone 13 mini<iPhone14,4>`（机型名<硬件标识符>）组合格式，
+   `^(iPhone|iPad)\d+,\d+$` 锚全会误判成「非真机」。**守卫自己瞎了比没有守卫更糟。**
+3. **端口探测不能只用 IPv4** —— DevTools 的自动端口绑在 `::`（IPv6 any），Windows 上
+   `listen(port,'127.0.0.1')` 会**成功**，把「被占用」误判成「空闲」。改用 `Get-NetTCPConnection`。
+
+另有**实例残留**这个头号故障源：`child.kill()` 只杀 `cmd.exe` 包装，IDE 本身活着；下一轮 CLI 又起新实例，
+于是「你点的窗口」与「脚本连的端口」不属于同一个，扫码静默发给错误的实例 —— 表现为 iPhone 显示
+「已连接」而脚本收不到事件。已加**端口占用预检**（立刻 exit 3 并说明症状）+ **退出时清理自起实例**。
+
+另：`systemInfo()` 读到的 console 会刷出四类**工具侧**噪音（sourcemap/metadata、
+`transfer is not supported`、弃用提示），单次 69 条+，会埋掉真正的产品错误 —— 已折叠计数、保留条数。
+
+#### 1.19.2 遗留（未验证，不要当已通过）
+
+- `setKeepScreenOn` **已在真机实测生效**（输出「✓ 已设置屏幕常亮」）：息屏 → `onHide` →
+  iOS 挂起进程 → automator 调用停住，现由脚本兜底，不必手动改系统「自动锁定」。
+- **崩溃续跑路径仍未实测**：账本 + stage-guard 的续跑设计成立，但「真崩一次并从断点续上」
+  这条**尚未跑过**。模拟器里分包在本地磁盘，崩溃路径天然低覆盖。
+- 只覆盖了 `kernel-load` / `parse-step` / `evidence`。DWG 路径、内存探针、bench 探针
+  **本轮一条未跑**（`mem-*` / `bench-probe` / `dwg-*` 都不在默认套件里）。
+
+#### 1.19.3 通用教训：本轮踩了三次「守卫返回假成功读数」
+
+同一形状、在同一个文件里连踩三次，而且**三次都不报错**，症状都是「读数异常」：
+
+| # | 守卫 | 报出来的假读数 | 真相 |
+|---|---|---|---|
+| 1 | `model` 正则锚全串 | `PROBE_FAIL`「不是真机」 | 实测格式是 `iPhone 13 mini<iPhone14,4>`，**是真机** |
+| 2 | 端口探测只听 IPv4 | 「端口空闲」 | DevTools 绑 `::`（IPv6 any），Windows 上两者共存，**45 个进程正占着** |
+| 3 | 清理走多行 `execSync` | 「已清理 0 个」 | `execSync` 经 `cmd.exe` **吃掉换行**，PS 只收到第一行空语句，**45 个全留着** |
+
+对照实验比结论更值钱：`execSync+多行 = 0 匹配` / `execSync+单行 = 45` / `spawnSync+argv = 45`；
+`[DateTimeOffset]::FromUnixTimeMilliseconds` 通过 / `[DateTime]::FromMilliseconds` 报 `MethodNotFound`
+（后者是 .NET Core 才有的 API，Windows PowerShell 5.1 跑在 .NET Framework 上）。
+
+⇒ **守卫返回一个「看起来成功」的假读数，比没有守卫更糟** —— 它让后面所有动作
+都基于错的前提往下走，且没有任何人会停下来。
