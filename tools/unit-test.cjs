@@ -1216,6 +1216,47 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
       && !/prev\.build !== undefined/.test(irLLive), 'undefined 被当成了有效期');
 }
 
+// ── R-PROFILE：import 内存剖面夹具（§1.26 的证据来源）──
+// 它回答的是「GL13035 的 import 到底吃不吃内存」—— 若吃，jetsam 有机制候选；
+// 若不吃，H2 失去抓手。这个数是 2026-10-07 主线唯一一次把 H2 **排除**的实测，
+// 所以夹具本身必须钉住，否则结论会悄悄失去依据。
+//
+// 「测试路径 ≡ 生产路径」在这里是**具体的四件事**，不是一句注释声明：
+{
+  const ip = fs.readFileSync(path.join(__dirname, 'import-profile.mjs'), 'utf8');
+  const ipLive = ip.split('\n').filter((l) => l.trim().indexOf('//') !== 0).join('\n');
+  // ① 真实两阶段加载（AGENTS §3.2）：换了别的加载方式，量到的就不是产品的 import。
+  ok('R-PROFILE 走真实两阶段加载（否则量到的不是产品的 import）',
+    /primary-ext\.strip\.wasm/.test(ipLive) && /secondary-ext\.strip\.wasm/.test(ipLive)
+      && /instantiateWasm/.test(ipLive) && /placeholder\.deferred/.test(ipLive), 'missing split load');
+  // ② wasm 线性内存必须从 primary 实例的导出拿。这个 build 上 Module.HEAPU8 是
+  // undefined（导出面只有 HEAP32/HEAPU32/HEAPF32），照抄别处的写法会静默拿到 null ——
+  // 而「null」与「内存没涨」读数一样，等于把仪器瞎掉还没人知道。
+  ok('R-PROFILE wasm 内存取自 primaryInstance.exports.memory（这个 build 上 Module.HEAPU8 是 undefined）',
+    /primaryInstance\.exports\.memory/.test(ipLive) && !/Module\.HEAPU8 &&/.test(ipLive), 'wrong accessor');
+  // ③ 采样必须在**独立线程**：importStep 是同步 embind 调用，阻塞主线程事件循环，
+  // 主线程采样会拿到「零样本」—— 而零样本与「内存平稳」读数完全一样（没有牙）。
+  // ⚠️ 只能匹配 `Worker } from 'node:worker_threads'`：采样线程的**源码字符串**里也有
+  // `import { parentPort } from 'node:worker_threads'`，泛匹配 `worker_threads` 会被它喂饱
+  // （扰动 Q3 实测：删掉顶层 import 后守卫照样绿）。
+  ok('R-PROFILE 采样走独立线程（同步 embind 会阻塞主线程，零样本 = 没有牙的读数）',
+    /Worker \} from 'node:worker_threads'/.test(ipLive) && /new Worker\(/.test(ipLive), 'sampler not threaded');
+  // ④ 空转对照：不扣掉采样线程与 V8 自身的开销，就会把工具开销报成「模型吃内存」
+  //（第一版就报出 box.step 15KB 吃掉 448MB）。⇒ 必须断言净增长是**真的相减**出来的，
+  //   只看 `netAfterControlMB` 这个名字出现是不够的（扰动 Q5 同族教训）。
+  ok('R-PROFILE 净增长是真的扣掉对照（只看字段名会被 `netAfterControlMB: during.netMB` 骗过）',
+    /netAfterControlMB: \+\(during\.netMB - control\.netMB\)\.toFixed\(2\)/.test(ipLive)
+      || /netAfterControlMB: \+\(during\.netMB - control\.netMB\)/.test(ipLive),
+    'net 未扣 control');
+  // ⑤ 重复次数：单次窗口量不出「累积」（第一次 rss 净增被 V8 预热污染）。
+  //   同理，accumulation 必须是由 runs[] **算出来的**，不是常量 0。
+  ok('R-PROFILE 支持重复并报告累积（单窗口会被 GC 时机骗到）',
+    /--repeat=/.test(ipLive) && /accumulationMB: \+\(runs\[/.test(ipLive), 'accumulation not computed');
+  // ⑥ 自证：夹具必须能证明自己跑的是生产路径。
+  ok('R-PROFILE 自证 box.step 的 volume/边长/面积，失败以非零码退出',
+    /selfCheck/.test(ipLive) && /IMPORT_PROFILE_SELFCHECK_FAILED/.test(ipLive) && /exit\(1\)/.test(ipLive), 'no self-check');
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });
