@@ -1000,6 +1000,56 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /markLinkActivity\(\); \/\/ 断线时最后一条/.test(irSrc), 'missing activity mark');
 }
 
+// ── R-RECOVERY：强制超时之后还能不能干净地再跑一次（E1，§1.21）──
+{
+  const wbSrc = fs.readFileSync(path.join(ROOT, 'core/worker-bridge.js'), 'utf8');
+  ok('R-RECOVERY bridge.parse 支持 budgetMs 覆盖（否则无法故意触发超时，实验做不了）',
+    /opts\.budgetMs/.test(wbSrc) && /const budget = override > 0 \? override : parseTimeoutMs\(\)/.test(wbSrc),
+    'missing budget override');
+  ok('R-RECOVERY setTimeout 用的是 budget 而不是 parseTimeoutMs（覆盖必须真的生效）',
+    /\}, budget\);/.test(wbSrc) && !/\}, parseTimeoutMs\(\)\);/.test(wbSrc), 'timer 仍用旧预算');
+  // 生产路径绝不能传 budgetMs —— 传了就等于把「我们的超时先于系统杀进程触发」这条护栏关掉
+  const prodCallers = ['core/model.js', 'pages/viewer/index.js', 'core/diag-experiments.js'];
+  const pass = prodCallers.filter((f) => fs.existsSync(path.join(ROOT, f))
+    && /budgetMs\s*:/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+  ok('R-RECOVERY 生产/诊断批次的调用点都不传 budgetMs（护栏 R4 不能被关掉）',
+    pass.length === 0, '违规文件: ' + pass.join(','));
+
+  const wtR = require(path.join(ROOT, 'core/worker-tests.js'));
+  const item = (wtR.TESTS || []).filter((x) => x.id === 'timeout-recovery')[0];
+  ok('R-RECOVERY 测试项 timeout-recovery 已注册', !!item, item ? item.id : 'missing');
+  // ⚠️ 不得标 danger：danger 会在 onRunTest 里弹模态确认框（pages/test/index.js:158），
+  // 自动化场景没人点它 ⇒ await 永不 resolve ⇒ onRunTest 挂死、IDE 报
+  // 「timeout waiting for automator response」，而 test.status 连 'running' 都设不上。
+  // 症状像探针坏了，根因是驱动在等一个没人点的弹窗。实测踩过一次（t+80s status 恒空）。
+  ok('R-RECOVERY timeout-recovery 不标 danger（弹窗会让自动化驱动永久挂住）',
+    !!item && !item.danger, item ? 'danger=' + item.danger : 'missing');
+  // 兜住同类事故：凡是自动化默认套件要跑的项，都不许带 danger。
+  const AUTO_IDS = ['kernel-load', 'parse-step', 'measure-knife', 'timeout-recovery', 'evidence'];
+  const dangerInAuto = (wtR.TESTS || []).filter((x) => AUTO_IDS.indexOf(x.id) >= 0 && x.danger)
+    .map((x) => x.id);
+  ok('R-RECOVERY 自动化套件里的项一律不带 danger', dangerInAuto.length === 0,
+    '违规: ' + dangerInAuto.join(','));
+  ok('R-RECOVERY timeoutRecoveryTest 可被单测直接调用', typeof wtR.timeoutRecoveryTest === 'function',
+    typeof wtR.timeoutRecoveryTest);
+  const wtSrcR = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  const tr = /async function timeoutRecoveryTest\(([\s\S]*?)\n\}/.exec(wtSrcR);
+  ok('R-RECOVERY timeoutRecoveryTest 的函数体可从源码解析（正则失配即视为解析失败）', !!tr, tr ? 'ok' : 'not found');
+  // 判据必须同时要求「确实超时了」和「确实恢复了」——
+  // 只看 recovered 会把「budgetMs 覆盖没生效、压根没超时」也判成通过。
+  ok('R-RECOVERY ok 判据同时要求 forcedTimeout 与 recovered',
+    !!tr && /out\.ok = out\.forcedTimeout && out\.recovered;/.test(tr[1]), tr ? 'not found' : 'n/a');
+  // 判完成不能靠「有没有报错」：挂住的 Promise 不会 reject，只会把测试项拖到超时。
+  ok('R-RECOVERY 恢复解析走正常 parse 并比对 golden（不是只看有没有抛错）',
+    !!tr && /out\.checks\.every/.test(tr[1]) && /BOX_GOLDEN/.test(tr[1]), 'missing golden check');
+
+  // fmtResult 必须露出这两个信号，否则 ios-remote 账本里看不到
+  const tvR = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const frR = /function fmtResult\(r\) \{([\s\S]*?)\n\}/.exec(tvR);
+  ok('R-RECOVERY fmtResult 露出 forcedTimeout / recovered',
+    !!frR && /r\.forcedTimeout/.test(frR[1]) && /r\.recovered/.test(frR[1]), frR ? 'ok' : 'not found');
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });

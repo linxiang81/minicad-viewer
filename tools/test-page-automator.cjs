@@ -93,6 +93,13 @@ async function waitTest(page, id, timeoutMs) {
     out.steps.push({ step: 'measure-knife', status: mk.status, summary: mk.summary });
     console.log('measure-knife:', mk.status, '|', mk.summary);
 
+    // 3c) 强制超时后能不能干净地再跑一次（E1）
+    // 排在最末：它会故意 terminate 一次 Worker，虽然预期安全，但不该影响前面的读数。
+    await page.callMethod('onRunTest', { currentTarget: { dataset: { id: 'timeout-recovery' } } });
+    const tr = await waitTest(page, 'timeout-recovery', 90000);
+    out.steps.push({ step: 'timeout-recovery', status: tr.status, summary: tr.summary });
+    console.log('timeout-recovery:', tr.status, '|', tr.summary);
+
     // 4) 特性探针
     await page.callMethod('onRunProbes');
     let probesOk = false;
@@ -137,7 +144,7 @@ async function waitTest(page, id, timeoutMs) {
     // ⚠️ measure-knife 必须进汇总判据。此前它只被就地判一次，而 out.ok 随后被
     // 整体覆盖 —— 那次就地判是死代码，这一项挂了汇总照样绿。
     const ok = step1.ok && kt.status === 'pass' && pt.status === 'pass' && mk.status === 'pass'
-      && /^PASS/.test(probeSummary) && crashOk;
+      && tr.status === 'pass' && /^PASS/.test(probeSummary) && crashOk;
     out.ok = ok;
     console.log(ok ? 'TEST_PAGE_PASS' : 'TEST_PAGE_FAIL');
   } catch (e) {

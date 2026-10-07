@@ -36,6 +36,8 @@ function fmtResult(r) {
   if (r.measures) parts.push('measures=' + JSON.stringify(r.measures).slice(0, 160));
   // 分段耗时：iOS 上「慢在哪一段」只有这里能看到。少了它，账本里只剩 parse 总数，
   // per-stage 一律拿不到 —— 而 §1.8/§1.18 的全部结论都建立在 per-stage 上。
+  if (r.forcedTimeout != null) parts.push('强制超时=' + (r.forcedTimeout ? '是' : '否') + (r.forcedMs ? '/' + r.forcedMs + 'ms' : ''));
+  if (r.recovered != null) parts.push('恢复解析=' + (r.recovered ? '成功' : '失败') + (r.recoverMs ? '/' + r.recoverMs + 'ms' : ''));
   if (r.stages && r.stages.length) {
     parts.push('阶段 ' + r.stages.map((s) => s.name + '=' + s.ms + 'ms').join('/'));
   }

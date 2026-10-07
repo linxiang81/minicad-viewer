@@ -326,13 +326,18 @@ function createBridge() {
     activeTaskId = id;
     state = 'parsing';
     return new Promise((resolve, reject) => {
+      // 诊断专用：opts.budgetMs 覆盖预算，仅测试项用来**故意**触发一次超时
+      // （timeout-recovery 实验要复现「超时之后还能不能干净地再跑一次」）。
+      // 生产与诊断批次的调用点都不传它 —— R-RECOVERY 守卫逐个调用点核过。
+      const override = Number(opts.budgetMs);
+      const budget = override > 0 ? override : parseTimeoutMs();
       const timer = setTimeout(() => {
         if (!pending.has(id)) return;
         activeTaskId = null;
         // 错误码进文案映射（core/errors.js）→ 用户看到「已主动中止」而不是笼统的「处理失败」
         settlePending(id, false, new Error('PARSE_BUDGET_EXCEEDED: 解析超时（Worker 未返回结果）'));
         close({ force: true }); // 超时后必须停止仍在执行的 Worker，否则计算与内存继续增长
-      }, parseTimeoutMs());
+      }, budget);
       pending.set(id, { resolve, reject, timer });
       const msg = {
         type: 'parse',

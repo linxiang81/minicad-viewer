@@ -366,11 +366,76 @@ async function measureKnifeTest({ sampleKey = '1.STEP', onStage } = {}) {
   }
 }
 
+// ── 测试：强制超时之后，还能不能干净地再跑一次（E1）──
+// 观察到的可疑模式（§1.21）：诊断轨迹里 **第一次**解析超时是干净的
+// （22:45:04 import enter → 22:45:28 收到 PARSE_BUDGET_EXCEEDED 回执，25240ms），
+// 而 **0.5 秒后开始的第二次**（B3）回执永远没出现 ——
+// 按 25s 预算它本该在 22:45:53 落一条。
+//
+// ⚠️ 两种解释在这里被分开：
+//   ① 强制 terminate 之后页面/桥的状态没清干净 ⇒ 后续解析再也回不来（**产品 bug，有修法**）
+//   ② 超时机制本身没被触发（进程被挂起/已死）⇒ 本项会**正常通过**，
+//      说明痕迹里的沉默另有原因，排查方向转到进程生命周期而不是桥的状态
+// 这个实验的判据是「第二次解析有没有按时返回」，**不是**「有没有报错」——
+// 挂住的 Promise 不会 reject，只会把整个测试项拖到 withTimeout。
+async function timeoutRecoveryTest({ sampleKey = 'box.step' } = {}) {
+  const text = sampleText(sampleKey);
+  const out = { forcedTimeout: false, forcedMs: 0, recovered: false, recoverMs: 0, error: null, checks: [] };
+
+  // 第一步：用 30ms 预算强制超时（box.step 的 import 无论如何跑不完 30ms）
+  let b1 = null;
+  const t0 = Date.now();
+  try {
+    b1 = await createReadyBridge();
+    await b1.parse({ fileName: sampleKey, method: 'importStep', text, statsOnly: true, budgetMs: 30 });
+    out.error = '预���：30ms 预算竟然跑完了（说明 budgetMs 覆盖没生效，实验无效）';
+  } catch (e) {
+    out.forcedMs = Date.now() - t0;
+    out.forcedTimeout = /PARSE_BUDGET_EXCEEDED/.test((e && e.message) || String(e));
+    out.error = out.forcedTimeout ? null : ('超时错误不是 PARSE_BUDGET_EXCEEDED：' + ((e && e.message) || e));
+  } finally {
+    if (b1) { try { await b1.close(); } catch (e) { /* ignore */ } }
+  }
+
+  // 第二步：同一个页面上新建一座桥，正常预算跑一次，看能不能干净返回
+  let b2 = null;
+  const t1 = Date.now();
+  try {
+    b2 = await createReadyBridge();
+    const r = await b2.parse({ fileName: sampleKey, method: 'importStep', text, statsOnly: true });
+    out.recoverMs = Date.now() - t1;
+    const ms = (r && r.measures) || {};
+    for (const k of Object.keys(BOX_GOLDEN)) {
+      const got = ms[k], exp = BOX_GOLDEN[k];
+      out.checks.push({ field: k, expected: exp, got, ok: typeof got === 'number' && relErr(got, exp) < 1e-6 });
+    }
+    out.recovered = out.checks.every((c) => c.ok);
+    out.measures = ms;
+    out.stages = (b2.getDiagnostics() && b2.getDiagnostics().stages) || null;
+  } catch (e) {
+    out.error = out.error || ('恢复解析失败：' + ((e && e.message) || e));
+  } finally {
+    if (b2) { try { await b2.close(); } catch (e) { /* ignore */ } }
+  }
+
+  // ok 的判据是两件事都按预期发生，缺一不可：
+  // 只看 recovered 会把「budgetMs 覆盖根本没生效」也判成通过（那不是恢复，是没超时）。
+  out.ok = out.forcedTimeout && out.recovered;
+  return out;
+}
+
 // ── 测试注册表（新增测试只需在此追加一项）──
 const TESTS = [
   { id: 'kernel-load', title: '内核两阶段加载', desc: 'primary → secondary 填充共享 table → kernel ready（§3.2 加载序列 + ABI）', run: kernelLoadTest },
   { id: 'parse-step', title: 'STEP 解析冒烟（box.step）', desc: '真实 Worker 解析 + 测量，与 golden 逐位比对（vol/area/len/edges/tris）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'box.step' }, ctx)) },
   { id: 'measure-knife', title: '两刀后的 measure 成本（1.STEP，72 边）', desc: 'stopAfter=measure 只跑 import+measure 两段，回执 import/measure 毫秒数。整改前 measure=1153 ms（§1.10），本项给整改后的值', run: (ctx) => measureKnifeTest(Object.assign({ sampleKey: '1.STEP' }, ctx)) },
+  // ⚠️ 刻意**不**标 danger：danger 会在 onRunTest 里弹模态确认框
+  // （pages/test/index.js:158），自动化的场景里没人点它 ⇒ await 永不 resolve
+  // ⇒ onRunTest 挂死、IDE 报「timeout waiting for automator response」，
+  // 而 test.status 连 'running' 都设不上 —— 症状看着像探针坏了，根因是驱动在等弹窗。
+  // 本项确实会 terminate 一个 Worker，但它要验证的恰恰是「强制终止不会毒化页面」；
+  // 若真会毒化，测试失败本身就是结论，不需要提前劝退。
+  { id: 'timeout-recovery', title: '强制超时后还能不能干净地再跑一次', desc: '30ms 预算强制触发一次超时+终止 Worker，紧接着新建桥正常解析。若第二次回不来 ⇒ 强制 terminate 之后状态没清干净（产品 bug）', run: (ctx) => timeoutRecoveryTest(Object.assign({ sampleKey: 'box.step' }, ctx)) },
   { id: 'parse-brep', title: 'BREP 解析冒烟（box.brep）', desc: '真实 Worker 解析 + 测量（volume 期望 6000）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'box.brep' }, ctx)) },
   { id: 'parse-compound', title: '复合体 STEP 解析（compound.step）', desc: '多实体 STEP 解析冒烟（triangleCount>0）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'compound.step' }, ctx)) },
   { id: 'dwg-plan', title: 'DWG 转换冒烟（plan.dwg）', desc: '真实 dwg-bridge + model 路径；entityCount>0 即线框可用', run: (ctx) => dwgSmokeTest(Object.assign({ sampleKey: 'plan.dwg' }, ctx)) },
@@ -409,4 +474,4 @@ function resolveCall(id, pageItems) {
   return BENCH_CALLS.some((c) => c.k === k) ? k : null;
 }
 
-module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest, BENCH_CALLS, resolveCall, measureKnifeTest };
+module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest, BENCH_CALLS, resolveCall, measureKnifeTest, timeoutRecoveryTest };
