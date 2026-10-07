@@ -998,6 +998,20 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /uptimeMs/.test(irSrc) && /ios-remote-test-page\.json/.test(irSrc), 'missing uptimeMs');
   ok('R-KNIFE ios-remote 在每个测试项后打「最后一次有响应」的时刻',
     /markLinkActivity\(\); \/\/ 断线时最后一条/.test(irSrc), 'missing activity mark');
+
+  // ── 「页面不在栈顶」必须被容忍，且**不许重跑测试项** ──
+  // 现象（iOS 真机实测 2026-10-07 21:46）：整轮跑挂在第一项，
+  // 报 'page is not on top of page stack'。而那次跑本来是好的。
+  // 成因：约束 #13 的兜底是 wx.navigateTo 到 pkg-step 占位页激活分包
+  // （app.js 的 _warmupByNavigation），loading 页自己 navigateBack。
+  // 「压上去→弹回来」这个窗口里，对测试页调 page.data()/callMethod 必然抛这句。
+  // ⇒ 它是**已知瞬态**，当致命错误处理会让「自动化偶尔整轮挂」与「产品有问题」同形。
+  ok('R-KNIFE ios-remote 把「页面不在栈顶」识别为可重试的瞬态',
+    /PAGE_NOT_TOP\s*=\s*\//.test(irSrc) && /PAGE_NOT_TOP\.test/.test(irSrc), 'missing PAGE_NOT_TOP');
+  ok('R-KNIFE 轮询循环自己吞掉「不在栈顶」而不是靠猜一个重试次数',
+    /page-not-on-top/.test(irSrc), 'waitTest 未处理该瞬态');
+  ok('R-KNIFE 撞上该瞬态时**不重跑**测试项（重跑会跑第二遍并污染判据）',
+    /撞上分包激活导航/.test(irSrc) && !/PAGE_NOT_TOP[\s\S]{0,400}?再跑一次/.test(irSrc), '可能出现重跑');
 }
 
 // ── R-RECOVERY：强制超时之后还能不能干净地再跑一次（E1，§1.21）──

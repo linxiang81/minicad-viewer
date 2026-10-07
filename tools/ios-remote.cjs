@@ -61,6 +61,15 @@ function withTimeout(p, ms, label) {
 // SDK 管不了、也调不了。真机上 reLaunch 要连带 preload 1.8MB 的 pkg-cad，
 // 偶发触发一次不代表失败 —— 重试即可。只用于幂等的读/导航操作。
 const IDE_TIMEOUT = /timeout waiting for automator response|ETIMEDOUT/i;
+
+// ⚠️ 第二类可重试错误：「page is not on top of page stack」。
+// 来源：约束 #13 的兜底是**导航到 pkg-step 占位页**来激活分包（app.js
+// 的 _warmupByNavigation → wx.navigateTo），而该 loading 页会自己 navigateBack。
+// 在「压上去」到「弹回来」这个窗口里，对测试页调 page.data() 必然抛这句。
+// 它是**已知的瞬态**，不是失败 —— 实测在 iOS 上把整轮跑打断了，而那次跑本来是好的。
+// ⇒ 轮询必须容忍它，否则「自动化偶尔整轮挂掉」与「产品有问题」长得一模一样。
+const PAGE_NOT_TOP = /page is not on top of page stack/i;
+
 async function withRetry(make, ms, label, tries = 3) {
   let last;
   for (let i = 1; i <= tries; i++) {
@@ -68,10 +77,11 @@ async function withRetry(make, ms, label, tries = 3) {
       return await withTimeout(make(), ms, label);
     } catch (e) {
       last = e;
-      const retryable = IDE_TIMEOUT.test((e && e.message) || String(e));
+      const m = (e && e.message) || String(e);
+      const retryable = IDE_TIMEOUT.test(m) || PAGE_NOT_TOP.test(m);
       if (!retryable || i === tries) throw e;
-      console.warn(`  ↻ ${label} 触发 IDE 响应超时，重试 ${i}/${tries - 1}`);
-      await sleep(2000);
+      console.warn(`  ↻ ${label} 触发${PAGE_NOT_TOP.test(m) ? '「页面不在栈顶」（分包激活导航窗口期）' : ' IDE 响应超时'}，重试 ${i}/${tries - 1}`);
+      await sleep(1000);
     }
   }
   throw last;
@@ -274,8 +284,23 @@ const DEFAULT_SUITE = ['kernel-load', 'parse-step', 'evidence'];
 
 async function waitTest(page, id, timeoutMs) {
   const t0 = Date.now();
+  let notTopSeen = 0;
   for (;;) {
-    const d = await withRetry(() => page.data(), 20000, `page.data(${id})`);
+    // 「页面不在栈顶」由循环自己吞掉，而不是交给 withRetry 重试三次：
+    // 分包激活的导航窗口长度不受我们控制（loading 页要等 wasm 起来才 navigateBack），
+    // 而这个循环本来就有 timeoutMs 的总预算 —— 窗口内轮询几次、窗口过后自然恢复，
+    // 比「猜一个够大的重试次数」可靠。
+    let d = null;
+    try {
+      d = await withRetry(() => page.data(), 20000, `page.data(${id})`);
+    } catch (e) {
+      if (!PAGE_NOT_TOP.test((e && e.message) || String(e))) throw e;
+      notTopSeen++;
+      if (notTopSeen === 1) console.warn(`  ↻ ${id} 运行期间页面被分包激活导航顶掉了，继续等（这是已知瞬态，不是失败）`);
+      if (Date.now() - t0 > timeoutMs) return { id, status: 'timeout', why: 'page-not-on-top' };
+      await sleep(1000);
+      continue;
+    }
     const t = (d.tests || []).filter((x) => x.id === id)[0];
     if (t && t.status && t.status !== 'running') return t;
     if (Date.now() - t0 > timeoutMs) return t || { id, status: 'timeout' };
@@ -326,7 +351,15 @@ async function modeTestPage(mini) {
     }
     console.log(`▶ ${id} …`);
     const t0 = Date.now();
-    await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id } } }), 30000, `runTest(${id})`);
+    try {
+      await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id } } }), 30000, `runTest(${id})`);
+    } catch (e) {
+      // 同理：分包激活导航期间对测试页 callMethod 也会抛「不在栈顶」。
+      // 此时测试项**很可能已经在页面里跑着了**（副作用已发生），所以绝不能重跑——
+      // 重跑会跑第二遍，而判据会被两次执行的结果污染。只能继续轮询它的结果。
+      if (!PAGE_NOT_TOP.test((e && e.message) || String(e))) throw e;
+      console.warn(`  ↻ runTest(${id}) 撞上分包激活导航；测试项应已在页面内运行，继续等结果（不重跑）`);
+    }
     const t = await waitTest(page, id, TEST_TIMEOUT);
     markLinkActivity(); // 断线时最后一条「有响应」的时刻，用来把死亡区间收窄
     const rec = { id, status: t.status, summary: t.summary, ms: Date.now() - t0, at: new Date().toISOString() };
@@ -340,7 +373,12 @@ async function modeTestPage(mini) {
   // 取证永远最后跑：它读的是「本次运行的未完成标记 + stage 轨迹」，崩了才有内容
   if (known.indexOf('evidence') >= 0 && suite.indexOf('evidence') < 0) {
     console.log('▶ evidence（取证）…');
-    await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id: 'evidence' } } }), 30000, 'runTest(evidence)');
+    try {
+      await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id: 'evidence' } } }), 30000, 'runTest(evidence)');
+    } catch (e) {
+      if (!PAGE_NOT_TOP.test((e && e.message) || String(e))) throw e;
+      console.warn('  ↻ runTest(evidence) 撞上分包激活导航，继续等结果');
+    }
     const t = await waitTest(page, 'evidence', 60000);
     out.done.push({ id: 'evidence', status: t.status, summary: t.summary, at: new Date().toISOString() });
     console.log('  evidence:', t.status, '|', t.summary);
