@@ -318,10 +318,59 @@ function evidence() {
   return { ok: true, unfinished, device, trailCount: trail.length, trail };
 }
 
+// ── 测试：两刀之后的 measure 成本（stopAfter='measure'，中等文件 1.STEP）──
+// 存在的理由（§1.18）：
+//   ① box.step 只有 12 边，measure 176→45 ms 的收益在更小的绝对量上，分辨力差；
+//      1.STEP 是 72 边 / 38 面，整改前 measure = 1153 ms，是个能分辨的数。
+//   ② GL13035 **不能**当被测文件：它的 import 单独就超 iOS 的 25 s 解析预算，
+//      B8 在那个文件上结构上拿不到回执。把「实验设计得便宜」当成「文件跑得动」是错的。
+// ⚠️ stopAfter='measure' **不走**整形状兜底（见 3a78dc2）：一旦走了，量到的
+//    恰是被两刀删掉的那两刀，收益会恒等于 0。所以本项的 area/length 必然是 null，
+//    这是设计如此 —— 本项要的是耗时，不是几何量。
+async function measureKnifeTest({ sampleKey = '1.STEP', onStage } = {}) {
+  const text = sampleText(sampleKey);
+  const t0 = Date.now();
+  let bridge = null;
+  let off = () => {};
+  try {
+    bridge = await createReadyBridge();
+    off = bindProgress(bridge, onStage);
+    const initMs = Date.now() - t0;
+    const t1 = Date.now();
+    const res = await bridge.parse({ fileName: sampleKey, method: 'importStep', text, stopAfter: 'measure' });
+    const parseMs = Date.now() - t1;
+    const stages = (res && res.diagnostics && res.diagnostics.stages) || null;
+    const byName = {};
+    for (const s of (stages || [])) byName[s.name] = s.ms;
+    // ok 的判据是「两个毫秒数都拿到了」，不是几何量 —— 本项的全部价值就在这两个数上。
+    const hasBoth = byName.import != null && byName.measure != null;
+    return {
+      ok: hasBoth,
+      initMs, parseMs,
+      wire: bridge.getWire(),
+      stages,
+      importMs: byName.import,
+      measureMs: byName.measure,
+      stats: (res && res.stats) || null,
+      error: hasBoth ? null : ('未取到 import/measure 的 stages：' + JSON.stringify(byName)),
+    };
+  } catch (e) {
+    return {
+      ok: false, error: (e && e.message) || String(e),
+      stage: bridge ? bridge.getStage() : 'bridge-create',
+      fatal: bridge ? bridge.getFatal() : null,
+    };
+  } finally {
+    off();
+    if (bridge) { try { await bridge.close(); } catch (e) { /* ignore */ } }
+  }
+}
+
 // ── 测试注册表（新增测试只需在此追加一项）──
 const TESTS = [
   { id: 'kernel-load', title: '内核两阶段加载', desc: 'primary → secondary 填充共享 table → kernel ready（§3.2 加载序列 + ABI）', run: kernelLoadTest },
   { id: 'parse-step', title: 'STEP 解析冒烟（box.step）', desc: '真实 Worker 解析 + 测量，与 golden 逐位比对（vol/area/len/edges/tris）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'box.step' }, ctx)) },
+  { id: 'measure-knife', title: '两刀后的 measure 成本（1.STEP，72 边）', desc: 'stopAfter=measure 只跑 import+measure 两段，回执 import/measure 毫秒数。整改前 measure=1153 ms（§1.10），本项给整改后的值', run: (ctx) => measureKnifeTest(Object.assign({ sampleKey: '1.STEP' }, ctx)) },
   { id: 'parse-brep', title: 'BREP 解析冒烟（box.brep）', desc: '真实 Worker 解析 + 测量（volume 期望 6000）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'box.brep' }, ctx)) },
   { id: 'parse-compound', title: '复合体 STEP 解析（compound.step）', desc: '多实体 STEP 解析冒烟（triangleCount>0）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'compound.step' }, ctx)) },
   { id: 'dwg-plan', title: 'DWG 转换冒烟（plan.dwg）', desc: '真实 dwg-bridge + model 路径；entityCount>0 即线框可用', run: (ctx) => dwgSmokeTest(Object.assign({ sampleKey: 'plan.dwg' }, ctx)) },
@@ -360,4 +409,4 @@ function resolveCall(id, pageItems) {
   return BENCH_CALLS.some((c) => c.k === k) ? k : null;
 }
 
-module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest, BENCH_CALLS, resolveCall };
+module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest, BENCH_CALLS, resolveCall, measureKnifeTest };

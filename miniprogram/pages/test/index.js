@@ -34,6 +34,13 @@ function fmtResult(r) {
   if (r.wire) parts.push('wire=' + r.wire);
   if (r.kernel) parts.push('kernel=' + JSON.stringify(r.kernel).slice(0, 120));
   if (r.measures) parts.push('measures=' + JSON.stringify(r.measures).slice(0, 160));
+  // 分段耗时：iOS 上「慢在哪一段」只有这里能看到。少了它，账本里只剩 parse 总数，
+  // per-stage 一律拿不到 —— 而 §1.8/§1.18 的全部结论都建立在 per-stage 上。
+  if (r.stages && r.stages.length) {
+    parts.push('阶段 ' + r.stages.map((s) => s.name + '=' + s.ms + 'ms').join('/'));
+  }
+  if (r.importMs != null) parts.push('import=' + r.importMs + 'ms');
+  if (r.measureMs != null) parts.push('measure=' + r.measureMs + 'ms');
   if (r.entityCount != null) parts.push('entities=' + r.entityCount);
   if (r.solids != null) parts.push('solids=' + r.solids);
   // 吞吐探针：ops/s 是 H3 的量，心跳 maxGapMs/ticks 是 H6 的量，两者必须一起看

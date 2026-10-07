@@ -85,6 +85,15 @@ async function waitTest(page, id, timeoutMs) {
     out.steps.push({ step: 'parse-step', status: pt.status, summary: pt.summary });
     console.log('parse-step:', pt.status, '|', pt.summary);
 
+    // 3b) 两刀之后的 measure 成本（1.STEP，stopAfter=measure）
+    // 与 ios-remote 的 --only=measure-knife 是同一项：模拟器先确认这项能跑通、
+    // 能拿到 import/measure 两个毫秒数，真机上才值得占用一次扫码。
+    await page.callMethod('onRunTest', { currentTarget: { dataset: { id: 'measure-knife' } } });
+    const mk = await waitTest(page, 'measure-knife', 60000);
+    out.steps.push({ step: 'measure-knife', status: mk.status, summary: mk.summary });
+    console.log('measure-knife:', mk.status, '|', mk.summary);
+    if (mk.status !== 'pass') out.ok = false;
+
     // 4) 特性探针
     await page.callMethod('onRunProbes');
     let probesOk = false;

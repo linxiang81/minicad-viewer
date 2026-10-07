@@ -921,6 +921,52 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     'occurrences=' + (liveSrc.match(/getSurfaceArea\(shapeId\)/g) || []).length);
 }
 
+// ── R-KNIFE：1.STEP 上量「两刀之后的 measure」（§1.18 的真机待测项）──
+// 为什么需要一个独立测试项而不是跑 B8：B8 活在 viewer 的诊断批次里，脚本驱不动；
+// 而 ios-remote.cjs 只会跑「测试页注册表里的项」。把同一件事放进注册表才可自动化。
+{
+  const t1 = samples['1.STEP'];
+  ok('R-KNIFE 1.STEP 已内嵌到 assets/samples.js', !!t1 && typeof t1.text === 'string',
+    t1 ? 'len=' + t1.text.length : 'missing');
+  // 逐字节嵌入的判据：生产读法是 readFileBuffer + bytesToText（latin1 映射），
+  // 源文件 68,985 字节里含 146 个 GB2312 高位字节。若被当成 utf8 解码，
+  // 长度会变成 68,948 —— 这个差值就是「编码走错」的唯一可观测信号。
+  ok('R-KNIFE 1.STEP 按 latin1 逐字节嵌入（长度=字节数 68985，utf8 解码会得到 68948）',
+    !!t1 && t1.text.length === 68985, t1 ? 'len=' + t1.text.length : 'missing');
+  ok('R-KNIFE 1.STEP 的 146 个高位字节未被吞（编码往返的第二个判据）',
+    !!t1 && [...t1.text].filter((c) => c.charCodeAt(0) > 127).length === 146,
+    t1 ? 'nonAscii=' + [...t1.text].filter((c) => c.charCodeAt(0) > 127).length : 'missing');
+  ok('R-KNIFE 1.STEP 是完整 STEP（头尾标记齐全，截断的样本会安静地解析出半个模型）',
+    !!t1 && t1.text.indexOf('ISO-10303-21;') === 0 && /END-ISO-10303-21;\s*$/.test(t1.text),
+    t1 ? JSON.stringify(t1.text.slice(0, 16)) : 'missing');
+
+  const wtK = require(path.join(ROOT, 'core/worker-tests.js'));
+  const item = (wtK.TESTS || []).filter((x) => x.id === 'measure-knife')[0];
+  ok('R-KNIFE 测试项 measure-knife 已注册', !!item, item ? item.id : 'missing');
+  ok('R-KNIFE measure-knife 导出可被单测直接调用', typeof wtK.measureKnifeTest === 'function',
+    typeof wtK.measureKnifeTest);
+  // 只抠出 measureKnifeTest 的函数体再匹配 stopAfter：全文件正则会匹配到别处。
+  const wtSrc = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  const mk = /async function measureKnifeTest\(([\s\S]*?)\n\}/.exec(wtSrc);
+  ok('R-KNIFE measureKnifeTest 的函数体可从源码解析（正则失配即视为解析失败）', !!mk, mk ? 'ok' : 'not found');
+  ok('R-KNIFE measure-knife 用 stopAfter:measure（跑满全程会连 edges/faces 一起，量不到干净的 measure）',
+    !!mk && /stopAfter:\s*'measure'/.test(mk[1]), mk ? mk[1].trim().slice(0, 100) : 'not found');
+  // statsOnly 与 stopAfter 同时给没有意义，且历史上 statsOnly 走的是另一条收尾路径。
+  ok('R-KNIFE measure-knife 不带 statsOnly（两套提前收尾路径不要混用）',
+    !!mk && !/statsOnly/.test(mk[1]), mk ? (mk[1].match(/statsOnly/g) || []).length + ' occurrences' : 'not found');
+  // 注册表那一项必须指向 1.STEP —— 指向 box.step 就退回 12 边，分辨力不够（§1.18）。
+  ok('R-KNIFE 注册项指向 1.STEP（不是 box.step：12 边量不出百分比）',
+    !!item && /sampleKey:\s*'1\.STEP'/.test(item.run.toString()), item ? 'ok' : 'missing');
+
+  // fmtResult 必须把 stages 露出来：否则真机账本里只有 parse 总数，per-stage 拿不到。
+  const tvSrc = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const fr = /function fmtResult\(r\) \{([\s\S]*?)\n\}/.exec(tvSrc);
+  ok('R-KNIFE fmtResult 的函数体可从源码解析（正则失配即视为解析失败）', !!fr, fr ? 'ok' : 'not found');
+  ok('R-KNIFE fmtResult 输出分段耗时（iOS 上慢在哪一段只能从这里看到）',
+    !!fr && /r\.stages/.test(fr[1]) && /r\.measureMs/.test(fr[1]) && /r\.importMs/.test(fr[1]),
+    fr ? 'ok' : 'not found');
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });
