@@ -183,6 +183,13 @@ node tools\product-automator.cjs
 # 测试页自动化（pages/test：内核两阶段加载 + 解析冒烟 golden + 特性探针）
 node tools\test-page-automator.cjs
 
+# iOS 真机自动化（Windows DevTools + 扫码真机调试；脚本会拉起 IDE 并等扫码）
+#   probe     —— 连通性实验：真机连接 → 读设备信息 → 截图落盘
+#   test-page —— 测试页断言，逐项续跑（崩了重扫码即可从断点继续）
+node tools\ios-remote.cjs probe
+node tools\ios-remote.cjs test-page
+node tools\ios-remote.cjs test-page --only=kernel-load,parse-step --fresh
+
 # Golden 生成（改动测试件或 wasm 后）
 node mvp\tools\gen-tests.mjs
 node mvp\tools\golden.mjs --dist <裁剪版 dist 目录> --baseline <基线 dist 目录>
@@ -229,8 +236,64 @@ wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh
 | 渲染 / UI | DevTools 模拟器 + 至少一台真机 |
 | 测试页（`pages/test` / `core/worker-tests.js` / `core/probes.js`） | `node tools\test-page-automator.cjs` + `node tools\product-automator.cjs`（确认首页未回归） |
 
-**真机验证不可省略**：模拟器有完整浏览器全局（TextDecoder / WebAssembly 等），真机没有——
-多次出现「模拟器通过、真机失败」。真机结果需回传 JSON 存档。
+**iOS 真机验证是当前的硬要求**：模拟器有完整浏览器全局（TextDecoder / WebAssembly 等），真机没有——
+多次出现「模拟器通过、真机失败」。且 iOS 的 wasm 惩罚是 Android 的 39 倍（约束 #11），
+**模拟器上的耗时读数对 iOS 用户没有任何参考价值**。任何声称「验证通过」的改动，
+若未在 iOS 真机跑过，一律按「未验证」记。
+
+真机结果需回传 JSON 存档。
+
+### 6.1 iOS 真机验证通路（`tools/ios-remote.cjs`）
+
+Windows 上的 DevTools 即可驱动 iPhone，**不需要 Mac / Xcode / Apple 开发者账号**：
+官方 automator 的 `Tool.enableRemoteDebug` 会把工具桥接到真机，脚本侧靠
+`Tool.onRemoteDebugConnected` 事件判定连上了（`tools/ios-remote.cjs`）。
+
+**唯一必须人参与的一步**：脚本拉起 IDE 并开始监听后，在 IDE 里点【真机调试】、
+用 iPhone 上的微信扫码。
+
+**前置条件（缺一个都连不上）**：
+- 账号已加为该小程序的**体验成员/开发者**；
+- PC 与 iPhone **同一 Wi-Fi**；
+- ⚠ **iOS「微信 → 设置 → 本地网络」已允许** —— 首连会弹「微信想要加入本地网络」，
+  不允许则一直连不上。**这一条不弹第二次，不主动查会以为是别的问题。**
+
+```bash
+node tools\ios-remote.cjs probe        # 先跑这个：验证通路本身通不通
+node tools\ios-remote.cjs test-page    # 再跑断言：kernel-load + parse-step + evidence
+```
+
+退出码刻意三分，因为处置完全不同：
+
+| 码 | 含义 | 处置 |
+|---|---|---|
+| 0 | 全过 | — |
+| 1 | **断言没过** | 改代码 |
+| 2 | **断线/崩溃** | 重开 iPhone 微信、重扫一次码，跑同一条命令**从账本断点续跑** |
+| 3 | 环境未就绪 | CLI 路径 / IDE / 扫码环节 |
+
+**崩溃续跑为什么成立**（两条记录分开，别混）：
+- **进度**记在 PC 侧 `logs/ios-remote-ledger.json`，粒度 = 一个测试项，每项跑完立刻记账。
+  续跑跳过的是**已 pass** 的项；`fail`/`timeout` 一律重跑——崩在它后面 ≠ 它没过。
+- **死在哪一阶段**由产品侧的 stage-guard 写前日志兜住（`parse-worker.js` 的
+  `guardStage`：`setStorageSync` 先落「即将进入 stage」再放行，进程死在同步调用里，
+  storage 最后一条就是确切失败阶段），由 `evidence` 测试项读出。
+
+**两个别踩的坑**：
+- 不要用 `systemInfo().platform === 'ios'` 判断「连上真机了」——**DevTools 模拟器选 iPhone 机型时同样返回 `ios`**，
+  该判据恒成立。真/假的唯一可靠信号是 `Tool.onRemoteDebugConnected` 事件。
+- 不要让脚本打**正式版线上小程序**（产生假用户行为数据、污染数据分析）。
+  真机自动化只打开发包。
+
+**实例唯一性（本通路头号故障源）**：「脚本起 IDE → 你在那个窗口点真机调试 → 扫码」隐含一一对应，
+但**实例会残留** —— 上一轮结束时 `child.kill()` 只杀 `cmd.exe` 包装，IDE 本身活着；下一轮 CLI 又起新实例。
+于是「你点的窗口」与「脚本连的端口」不属于同一个，扫码**静默发给错误的实例**：
+表现为 iPhone 显示「已连接」而脚本收不到事件，一直等到超时 —— **症状与「扫码失败」同形，根因完全不同**。
+脚本已加两道防线：启动前**端口占用预检**（有残留就立刻 exit 3 并说明症状，不干等 15 分钟）、
+退出时**清理自起实例**。若你手动开过 DevTools，请先全部关掉再跑。
+
+⚠ 期间**别让 iPhone 息屏**：`onHide` 后 iOS 会挂起 WeChat 进程，automator 调用全部停住。
+脚本会调 `wx.setKeepScreenOn`（仅真机有效）兜底；若它失败会显式提示，届时需手动改系统「自动锁定」。
 
 ---
 
