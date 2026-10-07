@@ -991,11 +991,39 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     fr ? 'ok' : 'not found');
   // E2：断线时刻取证。这个数没有替代品（崩溃后设备侧什么都写不了），
   // 极易在重构里被当成「调试噪音」删掉，所以钉住。
+  //
+  // ⚠️ 下面第一条断言 2026-10-07 **反转**过一次。原来它要求 `connection.on('close'`
+  // 存在 —— 那是**一个永不触发的监听器**：automator 的 Connection 在构造时只写了
+  // `transport.on('close', onClose)`，而 onClose 仅把在飞的回调 reject 掉，自己从不 emit。
+  // 实测（替身 ws 驱动 SDK 的 Transport/Connection）：socket 关闭后
+  // conn.on('close') 触发 **0** 次，transport.on('close') 触发 **1** 次。
+  // ⇒ 守卫一直是绿的，而 E2 的 disconnectedAt 永远是 null。
+  // 教训与 R-B8 同族：**守卫钉的是「那段文字在」，不是「那个时刻能被记下来」**——
+  // 仪器和守卫一起错，错的还显得像被验证过。
   const irSrc = fs.readFileSync(path.join(__dirname, 'ios-remote.cjs'), 'utf8');
-  ok('R-KNIFE ios-remote 在 close 事件里记录断线时刻（E2：死亡时长的唯一来源）',
-    /connection\.on\('close'/.test(irSrc) && /disconnectedAt\s*=/.test(irSrc), 'missing close handler');
-  ok('R-KNIFE ios-remote 记录桥接存活时长（uptimeMs）并写进结果 JSON',
-    /uptimeMs/.test(irSrc) && /ios-remote-test-page\.json/.test(irSrc), 'missing uptimeMs');
+  // 只看活代码：本文件的说明性注释里就写着 `connection.on('close'`，
+  // 不过滤会让「反转」这条断言永远为假。
+  const irLive = irSrc.split('\n').filter((l) => l.trim().indexOf('//') !== 0).join('\n');
+  ok('R-KNIFE ios-remote 断线时刻挂在 transport 上而不是 connection（后者永不触发）',
+    /connection\.transport\.on\('close'/.test(irLive) && !/connection\.on\('close'/.test(irLive),
+    'missing transport close handler');
+  // 断线路径 B：IDE 还活着、只掉了它到手机那段桥接 ⇒ socket 不会关，
+  // 唯一信号是「在飞调用被 reject」。这条路没有 send 包装就完全瞎（真机大文件那轮就是它）。
+  ok('R-KNIFE ios-remote 包装 connection.send 以捕获「桥接单独掉线」（transport.close 不会来）',
+    /mini\.connection\.send\s*=\s*function/.test(irLive) && /rpc-error/.test(irLive), 'missing send wrapper');
+  // "Remote debug connection lost" 是本项目真实会遇到的原文。漏了 lost 就把断线
+  // 判成「断言没过」⇒ 退出码 1（改代码）而不是 2（重扫一次码续跑），方向正好相反。
+  ok('R-KNIFE ios-remote 的断线文本判据含 lost（真机桥接掉线的原文用词）',
+    /LINK_LOST\s*=\s*\/[^;]*lost/.test(irLive) && /LINK_LOST\.test\(msg\)/.test(irLive), 'LINK_LOST 漏 lost');
+  // 「死了多久」必须在**发起之前**打点：事后补的时间点会被「跑完了才发现断了」污染，
+  // 读数自洽却答不了「它是在第几秒死的」——而那正是区分「稳定死」与「随机死」的唯一依据。
+  const inFlightMark = irLive.indexOf('LINK.inFlightTestStartedAt = new Date().toISOString();');
+  const dispatch = irLive.indexOf("page.callMethod('onRunTest'");
+  ok('R-KNIFE 断线时「正在跑哪一项/跑了多久」在发起之前打点（事后补会被污染）',
+    inFlightMark > 0 && dispatch > 0 && inFlightMark < dispatch, 'mark@' + inFlightMark + ' dispatch@' + dispatch);
+  // uptimeMs 必须落盘前统一算：上一版只挂在 close 回调里，于是「没 close」= 连存活时长都没有。
+  ok('R-KNIFE ios-remote 落盘前统一算 uptimeMs（不能只挂在某个回调里）',
+    /out\.link\.uptimeMs = out\.link\.connectedAt/.test(irLive) && /endAt/.test(irLive), 'missing unified uptimeMs');
   ok('R-KNIFE ios-remote 在每个测试项后打「最后一次有响应」的时刻',
     /markLinkActivity\(\); \/\/ 断线时最后一条/.test(irSrc), 'missing activity mark');
 

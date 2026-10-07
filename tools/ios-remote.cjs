@@ -70,6 +70,15 @@ const IDE_TIMEOUT = /timeout waiting for automator response|ETIMEDOUT/i;
 // ⇒ 轮询必须容忍它，否则「自动化偶尔整轮挂掉」与「产品有问题」长得一模一样。
 const PAGE_NOT_TOP = /page is not on top of page stack/i;
 
+// ⚠️ 第三类信号：**桥接/连接没了**。这里的 `lost` 不是凑数 —— 它是本项目真实场景下
+// 唯一会出现的那个词：真机大文件 import 那轮，IDE 本身活得好好的（ws 通着），
+// 掉的只是 DevTools 到手机那一段，于是它把这件事当**普通 RPC 错误**回给在飞的调用，
+// 原文 "Remote debug connection lost"。上一版的正则里没有 lost ⇒ 断线被判成
+// 「断言没过」，退出码给 1（改代码）而实际该给 2（重扫一次码续跑）—— 处置方向正好相反。
+// `closed` 覆盖 SDK 自己在 socket 断开时 reject 的那句
+// "Connection closed, check if wechat web devTools is still running"。
+const LINK_LOST = /超时|断线|卡死|closed|lost|ECONN|disconnect/i;
+
 async function withRetry(make, ms, label, tries = 3) {
   let last;
   for (let i = 1; i <= tries; i++) {
@@ -351,6 +360,9 @@ async function modeTestPage(mini) {
     }
     console.log(`▶ ${id} …`);
     const t0 = Date.now();
+    // 断线时要能回答「它是在哪一项、跑了多久之后死的」。**必须在发起之前**打点：
+    // 事后补的时间点会被「跑完了才发现断了」污染，读数看着自洽却答不了问题。
+    if (LINK) { LINK.inFlightTest = id; LINK.inFlightTestStartedAt = new Date().toISOString(); }
     try {
       await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id } } }), 30000, `runTest(${id})`);
     } catch (e) {
@@ -362,6 +374,7 @@ async function modeTestPage(mini) {
     }
     const t = await waitTest(page, id, TEST_TIMEOUT);
     markLinkActivity(); // 断线时最后一条「有响应」的时刻，用来把死亡区间收窄
+    if (LINK && LINK.inFlightTest === id) { LINK.inFlightTest = null; LINK.inFlightTestStartedAt = null; }
     const rec = { id, status: t.status, summary: t.summary, ms: Date.now() - t0, at: new Date().toISOString() };
     out.done.push(rec);
     ledger.done[id] = rec; // 每项立刻记账 —— 崩了也不丢前面的进度
@@ -373,6 +386,7 @@ async function modeTestPage(mini) {
   // 取证永远最后跑：它读的是「本次运行的未完成标记 + stage 轨迹」，崩了才有内容
   if (known.indexOf('evidence') >= 0 && suite.indexOf('evidence') < 0) {
     console.log('▶ evidence（取证）…');
+    if (LINK) { LINK.inFlightTest = 'evidence'; LINK.inFlightTestStartedAt = new Date().toISOString(); }
     try {
       await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id: 'evidence' } } }), 30000, 'runTest(evidence)');
     } catch (e) {
@@ -386,6 +400,79 @@ async function modeTestPage(mini) {
 
   out.ok = out.done.length > 0 && out.done.every((r) => r.status === 'pass');
   return out;
+}
+
+// ---- 断线取证（E2）：必须在**两条**不同的断线路径上都能记下时刻 ----
+//
+// 上一轮这个数没拿到（`disconnectedAt` 一直是 null），读 SDK 源码才看清原因，
+// 而且两条路径的机制完全不同 —— 这正是只做了一种就必然漏掉一种的原因：
+//
+//   A) 整个 IDE 掉了/被关 → ws 断开 → `transport` emit('close')。
+//      但 **`Connection` 自己从不 emit close**：它在构造时只写了
+//      `transport.on('close', onClose)`，而 onClose 仅把在飞的回调 reject 掉。
+//      所以 `mini.connection.on('close', ...)` 是一个**永远不存在的监听器** ——
+//      必须挂在 `mini.connection.transport` 上（Transport 才 emit）。
+//
+//   B) **IDE 还活着，只是它到手机的那段真机桥接掉了** —— 真机大文件那轮就是这个。
+//      此时 ws 完好，transport 的 close **永远不会来**；DevTools 把这件事当作
+//      一个普通 RPC 错误回给在飞的调用（Connection.onMessage 里
+//      `o ? reject(Error(o.message))`），原文 "Remote debug connection lost"。
+//      唯一的信号是「在飞的调用被 reject 了」⇒ 挂 send。
+//
+// 只挂 A 漏掉 B（本项目的真实场景），只靠 B 漏掉 A。故两条都写进同一个槽，
+// 且只记第一次（断线后还会有一堆在飞的调用陆续 reject）。
+function wireLink(mini, out) {
+  const link = out.link;
+  LINK = link;
+  link.pushedEvents = [];
+
+  const now = () => new Date().toISOString();
+  const since = (a) => (a ? Date.now() - new Date(a).getTime() : null);
+
+  const markDrop = (why) => {
+    if (link.disconnectedAt) return; // 只记第一次
+    link.disconnectedAt = now();
+    link.disconnectedWhy = why;
+    link.diedInTest = link.inFlightTest || null;
+    link.diedAfterMs = since(link.inFlightTestStartedAt);
+    link.lastActivityAgeMs = since(link.lastActivityAt);
+    const bits = [why];
+    if (link.diedInTest) bits.push(`当时正在跑「${link.diedInTest}」，已跑 ${(link.diedAfterMs / 1000).toFixed(1)}s`);
+    if (link.lastActivityAgeMs != null) bits.push(`最后一次有响应在 ${(link.lastActivityAgeMs / 1000).toFixed(1)}s 之前`);
+    console.error(`\n⚠ 断线（本机时刻 ${link.disconnectedAt}）：` + bits.join('；'));
+    console.error('  → 重开 iPhone 上的微信，重扫一次码，再跑同一条命令即可从账本断点续跑。');
+  };
+
+  // A) socket 关闭：必须挂 transport，不能挂 connection（见上面的注释）
+  try {
+    mini.connection.transport.on('close', () => markDrop('ws-close（IDE 掉了）'));
+  } catch (e) {
+    console.warn('[link] 挂不上 transport.close：' + e.message);
+  }
+
+  // B) 桥接单独掉：唯一的信号是在飞调用被 reject。顺带在每次成功时盖「最后一次有响应」。
+  //    ⚠️ 注意 lastActivityAt **不是**死亡时刻的上界 —— 测试页在长 import 期间仍在
+  //    每秒轮询 page.data() 并成功返回（忙的是 Worker 线程，主线程是空的），
+  //    所以它会被顶到断线前一秒左右。它的用途是「桥接一直有响应到多晚」，
+  //    用来和「测试项已经跑了多久」对照，判断死前是否还有交互。
+  const send = mini.connection.send.bind(mini.connection);
+  mini.connection.send = function (method, params) {
+    let p;
+    try { p = send(method, params); } catch (e) { markDrop('send-throw: ' + method); throw e; }
+    return Promise.resolve(p).then(
+      (r) => { link.lastActivityAt = now(); return r; },
+      (e) => { markDrop('rpc-error: ' + ((e && e.message) || String(e))); throw e; }
+    );
+  };
+
+  // 留证据：Connection 会把 DevTools push 的、**没有 id** 的消息按 method 名原样 emit。
+  // 若将来查明「真机桥接掉线其实有正式通知」，名单里就会有它；现在不作判据，只记录。
+  const KNOWN = new Set(['App.logAdded', 'App.bindingCalled', 'App.exceptionThrown', 'Tool.onRemoteDebugConnected']);
+  const emit = mini.connection.emit.bind(mini.connection);
+  mini.connection.emit = function (ev) {
+    if (!KNOWN.has(ev) && link.pushedEvents.length < 20) link.pushedEvents.push(ev + ' @' + now());
+    return emit.apply(mini.connection, arguments);
+  };
 }
 
 // ---- 主流程 ----
@@ -407,21 +494,12 @@ async function modeTestPage(mini) {
   // 「稳定死在第 ~T 秒」（资源/时长上限，带一个可复现的数）与
   // 「随机死」（另有原因）。这个数此前根本不存在。
   // ⚠️ 记的是 **PC 侧**时刻，不是手机时刻：两者有时钟偏差，只能做差值不能对绝对时间。
-  out.link = { connectedAt: null, disconnectedAt: null, lastActivityAt: null };
-  LINK = out.link; // 模块级：modeTestPage 的循环里也要更新「最后一次有响应的时刻」
-  const markActivity = () => { out.link.lastActivityAt = new Date().toISOString(); };
-  try {
-    mini.connection.on('close', () => {
-      out.link.disconnectedAt = new Date().toISOString();
-      out.link.uptimeMs = out.link.connectedAt ? Date.now() - new Date(out.link.connectedAt).getTime() : null;
-      console.error(`\n⚠ 连接已断开，本机时刻 ${out.link.disconnectedAt}`
-        + (out.link.uptimeMs != null ? `（桥接存活 ${(out.link.uptimeMs / 1000).toFixed(1)}s）` : ''));
-    });
-  } catch (e) { /* 旧版 SDK 可能没有 close 事件，不影响主流程 */ }
+  out.link = { connectedAt: null, disconnectedAt: null, lastActivityAt: null, inFlightTest: null, inFlightTestStartedAt: null };
+  wireLink(mini, out);
   try {
     await attachRemote(mini);
     out.link.connectedAt = new Date().toISOString();
-    markActivity();
+    markLinkActivity();
     // 真机 console 里有大量**工具侧**噪音（每个文件 / 每次 postMessage 一条）：
     //   [FATAL] failed to parse metadata for ...   ← 真机调试的 sourcemap 上传没成
     //   [FATAL] sourcemap error [object Object]   ← 同上
@@ -467,10 +545,11 @@ async function modeTestPage(mini) {
   } catch (e) {
     // 断线/崩：这是「需要重扫一次码」的信号，不是「测试没过」——退出码必须分开。
     // 注意 IDE 的响应超时是**英文**（timeout waiting for automator response），
-    // 只匹配中文「超时」会把它误判成「断言没过」，处置方向正好相反。
+    // 真机桥接掉线也是**英文**（Remote debug connection lost），
+    // 只匹配中文「超时」会把两者都误判成「断言没过」，处置方向正好相反。
     const msg = (e && e.message) || String(e);
     out.ok = false;
-    out.disconnected = /超时|断线|卡死|closed|ECONN|disconnect/i.test(msg) || IDE_TIMEOUT.test(msg);
+    out.disconnected = LINK_LOST.test(msg) || IDE_TIMEOUT.test(msg);
     out.error = msg;
     console.error((out.disconnected ? '✗ 断线（大概率手机崩了）: ' : '✗ ') + msg);
     if (out.disconnected) {
@@ -481,6 +560,14 @@ async function modeTestPage(mini) {
     }
   }
 
+  // uptimeMs 统一在这里算，而不是塞在某个事件回调里：
+  // ① 上一轮它只挂在 close 回调上，于是「没 close」= 「连存活时长都没有」；
+  // ② 现在断线时刻可能来自三条不同路径（transport.close / send reject / 走完没断），
+  //    只有落盘前统一算才三种情况都有这个数。
+  if (out.link) {
+    const endAt = out.link.disconnectedAt || new Date().toISOString();
+    out.link.uptimeMs = out.link.connectedAt ? new Date(endAt).getTime() - new Date(out.link.connectedAt).getTime() : null;
+  }
   try { fs.mkdirSync(LOGS, { recursive: true }); } catch (e) {}
   const name = mode === 'probe' ? 'ios-remote-probe.json' : 'ios-remote-test-page.json';
   fs.writeFileSync(path.join(LOGS, name), JSON.stringify(out, null, 2), 'utf8');

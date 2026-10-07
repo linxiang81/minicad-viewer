@@ -1132,3 +1132,92 @@ disconnectedAt null }` —— 全程未断线。**在真机上强制 terminate �
 ⇒ **下一步的判别力全部集中在「进程当时在不在」**：
 E2 已就位（断线时刻 + 存活时长），2~3 次重复即可区分「稳定死在第 ~T 秒」与「随机死」；
 E4（把 GL13035 送上真机、用长预算跑 import）能回答「import 到底会不会返回」。
+
+---
+
+### 1.22 2026-10-07 22:07：E4 首次触发真机断线，**同时暴露 E2 自己从来没在工作**
+
+#### 1.22.1 观测：E4 第一次跑就断了，而断线取证槽是空的
+
+`bigstep-import`（GL13035，长预算 import）在真机上首跑：
+
+```
+▶ bigstep-import …
+  ↻ page.data(bigstep-import) 触发 IDE 响应超时，重试 1/2
+TEST_PAGE_FAIL
+✗ Remote debug connection lost
+```
+
+这是**首次在真机上真的触发「连接丢失」**，与用户报告的「整个微信退出」同形。
+但那一轮 `link.disconnectedAt` 仍是 `null`、`uptimeMs` 没算出来 ——
+**恰恰是最需要数据的时刻，取证槽是空的。**
+
+#### 1.22.2 三个缺陷，逐条定位（源码 + 实测，不是推测）
+
+| # | 缺陷 | 根因 |
+|---|---|---|
+| 1 | `connection.on('close')` 从未触发 | 见下 |
+| 2 | 断线被判成「断言没过」 | 正则缺 `lost`，退出码给了 1（改代码）而非 2（重扫续跑）——**处置方向正好相反** |
+| 3 | 因此死亡时长算不出来 | 1 与 2 的后果 |
+
+**① `Connection` 从不 emit `close`。** 读 `miniprogram-automator@0.12.1` 的源码：
+`Connection` 构造时只写了 `transport.on('close', onClose)`，而 `onClose`
+**仅把在飞的回调 reject 掉**（`callbacks.forEach(e => e.reject(...))`），自己不 emit。
+`MiniProgram` 又只把三个通知 re-emit 出去（`App.logAdded` / `App.bindingCalled` /
+`App.exceptionThrown`）。⇒ `mini.connection.on('close', ...)` 是一个**永远不存在的监听器**。
+
+**实测坐实**（用替身 ws 驱动 SDK 自己的 `Transport`/`Connection`，避免只靠读压缩源码）：
+
+| 监听器 | socket 关闭后触发次数 |
+|---|---|
+| `conn.on('close')` | **0** |
+| `transport.on('close')` | 1 |
+| `ws.on('close')` | 1 |
+
+**② 「Remote debug connection lost」这句话不在 SDK 里** —— 它是 DevTools 侧返回的
+RPC 级错误（`Connection.onMessage` 里 `o ? e.reject(Error(o.message))`）。
+而这**恰恰说明第 ② 条断线路径**：IDE 本身活得好好的（否则 socket 会关），
+掉的只是 **DevTools 到手机那一段真机桥接**。
+
+⇒ **两条断线路径机制完全不同**：
+
+- **A：整个 IDE 掉了/被关** → socket 断开 → 挂 `connection.transport.on('close')` 才有效。
+- **B：IDE 还活着，只掉真机桥接**（真机大文件那轮就是这个）→ ws 完好，
+  `transport.close` **永远不会来**；唯一的信号是「在飞调用被 reject」⇒ 必须包装 `connection.send`。
+
+只挂 A 会漏掉 B（本项目的真实场景）；只靠 B 会漏掉 A。两条现在都写进同一个槽，只记第一次
+（断线后还会有一堆在飞的调用陆续 reject）。
+
+**③ 还有一个必须纠正的读数口径。** 原以为 `lastActivityAt`（最后一次成功 RPC）能当死亡时刻的
+下界 —— **不能**：长 import 期间测试页仍在**每秒轮询 `page.data()` 并成功返回**
+（忙的是 Worker 线程，主线程是空的），所以它会被顶到断线前一秒左右，恒定约等于 0。
+它的正确用途是「桥接一直有响应到多晚」。**真正要的是 `diedAfterMs`：断线时正在跑哪一项、
+已经跑了多久** —— 那才是区分「稳定死在第 ~T 秒」与「随机死」的依据。
+已在**发起之前**打点（事后补会被「跑完了才发现断了」污染），单测钉住这个先后顺序。
+
+#### 1.22.3 ⚠️ 守卫 R-KNIFE 钉的是「那段文字在」，不是「那个时刻能被记下来」
+
+原断言：`/connection\.on\('close'/.test(irSrc)`。它**要求那个永不触发的监听器存在**，
+于是守卫一直是绿的，而 `disconnectedAt` 永远是 `null`。
+这与 §1 的 R-B8（B8 走整形状兜底）**同族**：仪器和守卫一起错，错的那个还显得像被验证过。
+
+反转后的守卫按**机制**写：挂 transport（且不得挂 connection）、必须包装 send、
+判据含 `lost`、在途打点早于发起、`uptimeMs` 落盘前统一算。
+断言只看**活代码**——本节的说明性注释里就写着 `connection.on('close'`，不过滤会永远为假。
+
+**扰动 6/6**：P1~P5 各拆一处，**各精确转红 1 条**；阴性对照（把三种错误写法塞进 `//` 注释）
+**保持绿 256/256**。还原后 256 passed, 0 failed。
+
+#### 1.22.4 现在的状态
+
+| | |
+|---|---|
+| ✅ 已排除 | H5 原生崩溃 · H1 CPU 看门狗 · 32 MiB 堆耗尽 · 「强制终止毒化页面」 |
+| ✅ 已确证 | 两刀在 iOS 上省掉 **~79%** 的 measure（两个跨规模点，内对照已做） |
+| 🔴 本轮新事 | **真机断线确实会发生**（E4 首跑即触发）——此前所有绿灯轮次都没碰到它 |
+| ⏳ E4 结果 | **尚未拿到**。`diedAfterMs` 现在能被记下来了，需要重跑 |
+| ⏳ 剩下的两条 | **H2 jetsam**（堆外内存）· **H7「其实没死」** |
+
+⚠️ **本节不含关于死因的任何结论。** 断线这件事**此前只存在于用户报告里**，
+现在在受控条件下被复现了一次，但**一次观测区分不了 H2 与 H7**：两者都会产生这一模一样的
+「连接丢失」。判据只能来自 2~3 次重复的 `diedAfterMs`（稳定 vs 随机）加上设备侧取证。
