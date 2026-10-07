@@ -9,7 +9,7 @@ const { createBridge } = require('./worker-bridge');
 const { createDwgBridge } = require('./dwg-bridge');
 const { loadModel } = require('./model');
 const { writeBufferToUserData, readStepText } = require('./file-intake');
-const { createDiag, readTrail, readUnfinishedRun } = require('./diag');
+const { createDiag, readTrail, readUnfinishedRun, readWarnings } = require('./diag');
 const history = require('./history'); // 「最近文件」：大文件不上机，改走这里取 savedPath
 const samples = require('../assets/samples');
 
@@ -316,7 +316,20 @@ function evidence() {
   let device = null;
   try { device = createDiag({ scope: 'main' }).toJSON().device; } catch (e) { device = String(e); }
   const trail = readTrail();
-  return { ok: true, unfinished, device, trailCount: trail.length, trail };
+  // ⚠️ 2026-10-07 22:30 补两样，之前**都漏了**，而它们恰好是这一项存在的理由：
+  //   ① memoryWarnings —— E3 专门造的独立槽。diag.js 的注释写着「iOS 在 jetsam 杀进程
+  //      **之前**会先发 wx.onMemoryWarning」，它是**唯一**能直接探测「被系统杀内存」的探针。
+  //      取证不读它，等于把唯一的 jetsam 探针落在门外 —— 而 H2 正是当前主线。
+  //   ② trailTail —— 之前只回 trailCount，驱动侧只能看到「64 条」这个数字，看不到
+  //      **最后停在哪**。而 64 恰好是 TRAIL_MAX（已满），persistTrail 是 FIFO
+  //      （`slice(list.length - TRAIL_MAX)`）⇒ 崩溃那次的记录就在尾部。
+  let memoryWarnings = [];
+  try { memoryWarnings = readWarnings(); } catch (e) { memoryWarnings = []; }
+  return {
+    ok: true, unfinished, device,
+    trailCount: trail.length, trail,
+    memoryWarnings, trailTail: trail.slice(-8),
+  };
 }
 
 // ── 测试：两刀之后的 measure 成本（stopAfter='measure'，中等文件 1.STEP）──

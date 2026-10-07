@@ -1282,3 +1282,68 @@ RPC 级错误（`Connection.onMessage` 里 `o ? e.reject(Error(o.message))`）�
 `memoryWarnings`）都还在 storage 里，且读它**成本极低**（几秒），
 比再花一次扫码去跑一遍 4 分钟的大文件划算。
 若 `memoryWarnings` 非空 ⇒ 直接指向内存压力，与 H2 同向。
+
+---
+
+### 1.24 2026-10-07 22:30：取证跑通了，**但取证路径本身是空的**
+
+§1.23 的崩溃刚发生就重连跑 `evidence`，摘要只有一句：
+
+```
+▶ evidence …  evidence: pass | PASS: trail=64 条 (663 ms)
+```
+
+**没有未完成标记，没有任何告警信息。** 查下去发现两个缺口，**两个都在「守卫一直是绿的」状态下空着**：
+
+#### 1.24.1 缺口①：`evidence()` 压根没读内存告警槽
+
+`E3`（`918d958`）专门造了 `diag.memoryWarnings` 独立槽，`diag.js` 自己的注释写着：
+
+> iOS 在 jetsam 杀进程**之前**会先发 `wx.onMemoryWarning`。
+> ⇒ 这是我们唯一能直接探测「被系统杀进程」的探针，它必须**活得久**。
+
+而 `evidence()` 从来没有 `readWarnings()` 这个调用 —— **jetsam 的唯一直接探针落在门外**，
+而 H2 正是当前主线。另外它只回 `trailCount`，驱动侧只能看到「64 条」这个数字，
+**看不到最后停在哪一步**（64 恰好是 `TRAIL_MAX`，已满；`persistTrail` 是 FIFO ⇒ 崩溃那次的记录就在尾部）。
+
+#### 1.24.2 缺口②：测试项崩溃时，「未完成标记」从未被写下
+
+`markRunStart()` 的调用点**只有 `pages/viewer/index.js`**。测试页跑的项
+（E4 的 `bigstep-import` 正是其一）走的是完全不同的路径，**从没上过这个标记** ⇒
+崩溃后 `readUnfinishedRun()` 恒为 `null`。
+⇒ **测试页上的崩溃现场从来没被标记过**，而测试页恰恰是所有真机实验的入口。
+
+#### 1.24.3 ⚠️ 修复时我自己又造了一个「恒真判据」
+
+给测试项补上 `markRunStart` 之后，`evidence` 自己也开始先写后读 ——
+它会**把自己刚写的标记当成「上次崩溃」读出来**，于是每次取证都报「有未完成标记」。
+
+而「有未完成标记」恒为真，与「上次到底崩没崩」**完全无关** ⇒ 判据没有牙
+（读数恒定、且成功与失败两种情形同形，正是 §1.18.2 边界 B3 那一类）。
+处置：`evidence` **豁免**上标记（`if (id !== 'evidence') markRunStart(...)`），
+并让摘要带上标记的**来源**（`name@at`），否则读不出是哪次崩的。
+
+#### 1.24.4 第三次「注释里的死代码把守卫喂饱」
+
+`trailTail` 的守卫第一版匹配的是**原始文本**，而我恰好在 `evidence()` 的说明性注释里
+点名了 `trailTail` ⇒ 扰动把 `trailTail:` 那行**删掉，守卫照样绿**。
+同一族已经踩过两次（R-AREA 的 `sumLen` 行、R-B8 的 `needWholeShapeArea`）。
+修法与前两次一致：断言只看**活代码**（滤掉整行 `//` 注释后再匹配）。
+⇒ 这也说明「守卫写了 ≠ 守住了」，扰动是唯一能分辨这两者的动作。
+
+#### 1.24.5 改动与验证
+
+| 改动 | 守卫 |
+|---|---|
+| `evidence()` 读 `readWarnings()` 并回 `memoryWarnings` + `trailTail` | R-FORENSIC ×3 |
+| 测试项也上未完成标记，且 `evidence` 豁免 | R-FORENSIC ×2 |
+| 三条出口都有 `markRunEnd` | R-FORENSIC ×1 |
+| 摘要带出告警**内容**（非空时）与标记来源 | R-FORENSIC ×2 |
+
+- `node tools/unit-test.cjs` → **UNIT 266 passed, 0 failed**（新增 10 条）
+- **扰动 8/8**：F1~F7 各精确转红，阴性对照（把三种错误写法塞进 `//` 注释）保持绿
+- `node tools/test-page-automator.cjs` → **TEST_PAGE_PASS**（17 项）
+
+⚠️ **本节不含新的死因结论。** 修的是**观测手段**，不是被观测的现象 ——
+H2 与 H7 仍然都没被证实。真正能定案的读数是重连后 `evidence` 里的
+`内存告警 N 次`：**非空即与 jetsam 同向，空则这条探针在本机上打不中（需要说明为什么）**。

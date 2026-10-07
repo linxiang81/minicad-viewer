@@ -10,7 +10,7 @@
 const debug = require('../../core/debug');
 const history = require('../../core/history');
 const { detectFormat, writeBufferToUserData } = require('../../core/file-intake');
-const { createDiag, readTrail, readUnfinishedRun, readWarnings, stampDiag } = require('../../core/diag');
+const { createDiag, readTrail, readUnfinishedRun, readWarnings, stampDiag, markRunStart, markRunEnd } = require('../../core/diag');
 const samples = require('../../assets/samples');
 const workerTests = require('../../core/worker-tests');
 const probes = require('../../core/probes');
@@ -71,8 +71,31 @@ function fmtResult(r) {
     parts.push('golden ' + (r.checks.length - bad.length) + '/' + r.checks.length + (bad.length ? ' 不符: ' + bad.map((b) => b.field).join(',') : ''));
   }
   if (r.result) parts.push('result=' + JSON.stringify(r.result).slice(0, 160));
-  if (r.trailCount != null) parts.push('trail=' + r.trailCount + ' 条' + (r.unfinished ? ' · 有未完成标记' : ''));
+  if (r.trailCount != null) parts.push('trail=' + r.trailCount + ' 条'
+    + (r.unfinished ? ' · 有未完成标记(' + ((r.unfinished.name || '?') + '@' + (r.unfinished.at || '?')) + ')' : ''));
+  // 内存告警 = jetsam 的唯一直接探针。0 次与「本来就没告警」读数一样，
+  // 所以**非空时必须把内容带出来**，否则这条判据没有牙（只报个 0 无法自证）。
+  if (Array.isArray(r.memoryWarnings)) {
+    parts.push('内存告警 ' + r.memoryWarnings.length + ' 次'
+      + (r.memoryWarnings.length ? '：' + JSON.stringify(r.memoryWarnings.slice(-3)).slice(0, 220) : ''));
+  }
+  // 轨迹尾部：崩溃那次的记录就在这里（persistTrail 是 FIFO，满 64 条时保留最近的）。
+  // 只有 trailCount 时驱动侧只知道「满了」，不知道**死在哪一步**。
+  if (r.trailTail && r.trailTail.length) parts.push('尾部 ' + r.trailTail.map(trailEntryText).join(' '));
   return (r.ok ? 'PASS: ' : 'FAIL: ') + parts.join(' · ');
+}
+
+// 轨迹条目压成一行。只取「哪一步、什么阶段、wasm 多大、有没有消息」，
+// 不带其它字段 —— 判据要的是「最后停在哪」，不是把整条记录贴进摘要。
+function trailEntryText(t) {
+  if (!t) return '?';
+  const p = [];
+  if (t.kind) p.push(t.kind);
+  if (t.phase) p.push(t.phase);
+  if (t.stage) p.push(t.stage);
+  if (t.wasmBytes != null) p.push('wasm=' + Math.round(t.wasmBytes / 1048576) + 'MB');
+  if (t.message) p.push(String(t.message).slice(0, 60));
+  return p.join('/') + '@' + t.at;
 }
 
 Page({
@@ -169,6 +192,15 @@ Page({
     }
     this.setData({ running: true });
     this.markTest(id, 'running', '运行中…');
+    // 上「未完成标记」：此前 markRunStart **只在 pages/viewer 里调用**，
+    // 于是测试页跑的项（E4 的 bigstep-import 正是其一）崩溃后
+    // readUnfinishedRun() 恒为 null —— 崩溃现场没被标记，取证读不到「上次没跑完」。
+    // 正常结束/抛错的三条出口都要 markRunEnd；**崩溃时它们都不会执行**，标记因此留存。
+    //
+    // ⚠️ `evidence` 必须豁免：它是**读标记的人**。若也给它上标记，它会先写后读，
+    // 于是每次取证都报「有未完成标记」—— 而那正是它自己刚写的那一条，
+    // 判据从此恒为真、与「上次是否崩过」无关（读数恒定且两种情形同形 = 没有牙）。
+    if (id !== 'evidence') markRunStart({ name: 'test:' + id, title: t.title, danger: !!t.danger });
     // 被测调用必须经 workerTests.resolveCall 解析：它读的是页面上那份 this.data.tests，
     // 而不是注册表里硬编码的默认值。直接用 t.call 会让选择器变成纯装饰。
     const call = workerTests.resolveCall(id, this.data.tests);
@@ -197,10 +229,12 @@ Page({
         this.appendLog('▶ ' + t.title + '（长任务：已发起，结果会在本页持续更新）');
         workerTests.runTest(id, ctx).then((r) => {
           const sm = fmtResult(r);
+          markRunEnd();
           this.markTest(id, r && r.ok ? 'pass' : 'fail', sm);
           this.appendLog('  [长任务完成] ' + sm + ' (' + (Date.now() - tf0) + 'ms)');
           this.setData({ running: false });
         }, (err) => {
+          markRunEnd();
           this.markTest(id, 'fail', 'FAIL: ' + ((err && err.message) || String(err)));
           this.appendLog('  [长任务抛错] ' + ((err && err.message) || err));
           this.setData({ running: false });
@@ -212,6 +246,7 @@ Page({
       res = { ok: false, error: (err && err.message) || String(err) };
     }
     const summary = fmtResult(res);
+    markRunEnd(); // 走到这里说明没崩 ⇒ 标记该清（崩溃时这行不会执行）
     this.markTest(id, res && res.ok ? 'pass' : 'fail', summary);
     res = stampDiag('test:' + id, res);
     this.appendLog('  [' + res._diag.tag + '] ' + summary + ' (' + (Date.now() - t0) + 'ms)');

@@ -1134,6 +1134,50 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /flag\('test-timeout'/.test(irB), 'missing --test-timeout');
 }
 
+// ── R-FORENSIC：崩溃取证必须真的读得到东西（2026-10-07 22:30）──
+// 背景：E4 真机崩溃后紧接着跑 evidence，摘要只有「PASS: trail=64 条」——
+// 既没有未完成标记，也没有任何告警信息。查下去发现**两处取证路径本身是空的**，
+// 而两处都是在「守卫一直是绿的」状态下空着的：
+//   ① evidence() 压根没调 readWarnings() —— E3 专门为 jetsam 造的独立槽，
+//      diag.js 自己的注释写着「它是唯一能直接探测『被系统杀内存』的探针」，取证却不读它。
+//   ② markRunStart **只在 pages/viewer 调用** ⇒ 测试页跑的项（E4 就是）崩溃后
+//      readUnfinishedRun() 恒为 null —— 崩溃现场从未被标记过。
+// 又与 R-B8 / R-KNIFE 同族：**仪器和守卫一起空**。
+{
+  const wtF = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  // ⚠️ 必须只看活代码：本节在 evidence() 里写的说明性注释**点名了 trailTail / readWarnings**，
+  // 不过滤的话注释里的字样就把守卫喂饱了 —— 扰动 F2 实测：不加这一步，
+  // 把 `trailTail:` 那行删掉，守卫照样绿（本条在写完后第一轮扰动里就是这么漏的）。
+  // 同一个坑 R-AREA(sumLen 行) / R-B8 已经各踩过一次，这里是第三次。
+  const wtFLive = wtF.split('\n').filter((l) => l.trim().indexOf('//') !== 0).join('\n');
+  const evF = /function evidence\(\) \{([\s\S]*?)\n\}/.exec(wtFLive);
+  ok('R-FORENSIC evidence() 的函数体可从源码解析（正则失配即视为解析失败）', !!evF, evF ? 'ok' : 'not found');
+  ok('R-FORENSIC evidence 读内存告警独立槽（jetsam 的唯一直接探针，不读等于没有）',
+    !!evF && /readWarnings\(\)/.test(evF[1]) && /memoryWarnings/.test(evF[1]), evF ? 'missing readWarnings' : 'not found');
+  ok('R-FORENSIC evidence 回 trailTail（只有 trailCount 时驱动侧看不到「死在哪一步」）',
+    !!evF && /trailTail/.test(evF[1]), evF ? evF[1].slice(0, 80) : 'not found');
+
+  const tvF = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const orF = /async onRunTest\(e\) \{([\s\S]*?)\n  \},/.exec(tvF);
+  ok('R-FORENSIC onRunTest 的函数体可从源码解析', !!orF, orF ? 'ok' : 'not found');
+  ok('R-FORENSIC 测试项也上未完成标记（此前只有 viewer 上，测试项崩溃后恒读不到）',
+    !!orF && /markRunStart\(/.test(orF[1]), 'missing markRunStart');
+  // ⚠️ 这一条是「别把仪器自己当成证据」：evidence 若也上标记，它会先写后读，
+  // 于是每次取证都报「有未完成标记」—— 那是它自己刚写的那条，判据从此恒真。
+  ok('R-FORENSIC evidence 豁免上标记（否则它先写后读，每次都报「有未完成标记」= 恒真判据）',
+    !!orF && /if \(id !== 'evidence'\) markRunStart\(/.test(orF[1]), 'evidence 未豁免');
+  const meF = (orF ? (orF[1].match(/markRunEnd\(\)/g) || []) : []).length;
+  ok('R-FORENSIC 三条出口都有 markRunEnd（崩溃时它们都不执行，标记因此留存）', meF >= 3, 'markRunEnd ×' + meF);
+
+  const frF = /function fmtResult\(r\) \{([\s\S]*?)\n\}/.exec(tvF);
+  ok('R-FORENSIC fmtResult 可从源码解析', !!frF, frF ? 'ok' : 'not found');
+  // 只报「0 次」与「本来就没告警」读数一样 ⇒ 判据没有牙。非空时必须带出内容。
+  ok('R-FORENSIC fmtResult 在告警非空时带出内容（只报个 0 无法自证 = 没有牙）',
+    !!frF && /memoryWarnings\.length \?/.test(frF[1]) && /JSON\.stringify\(r\.memoryWarnings/.test(frF[1]), 'missing content');
+  ok('R-FORENSIC fmtResult 带出未完成标记的来源（否则读不出是哪次崩的）',
+    !!frF && /r\.unfinished\.name/.test(frF[1]), 'missing unfinished.name');
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });
