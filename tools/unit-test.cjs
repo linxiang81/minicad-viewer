@@ -1257,7 +1257,21 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /selfCheck/.test(ipLive) && /IMPORT_PROFILE_SELFCHECK_FAILED/.test(ipLive) && /exit\(1\)/.test(ipLive), 'no self-check');
 }
 
-// ── R-LADDER：尺寸阶梯的两个长预算项必须与 GL13035 那项**同构**──
+// ── R-PROGRESS：轮询要记「进度文本的变化」──
+// 它回答的是 §1.27/§1.28 留下的关键问题：**import 期间主线程是冻住了还是活着**。
+// §1.21.6 的心跳 maxGap=201ms 是在 bench（getVolume）期间测的，**不是** import 期间；
+// 而「25 s 预算本该触发却没触发」「import 进场后再无记录」都指向主线程可能冻住（H6）。
+// 只看 status='running' 分不出「在推进」与「卡在原地不动」。
+{
+  const irP = fs.readFileSync(path.join(__dirname, 'ios-remote.cjs'), 'utf8');
+  const irPLive = irP.split('\n').filter((l) => l.trim().indexOf('//') !== 0).join('\n');
+  ok('R-PROGRESS 轮询时捕获进度文本的变化（只读 status 分不出「在推进」与「卡住」）',
+    /progressTicks/.test(irPLive) && /t\.summary !== lastSummary/.test(irPLive), 'no progress capture');
+  ok('R-PROGRESS 进度变化带相对时刻（没有时刻就无法与死亡时刻对照）',
+    /atMs: Date\.now\(\) - t0/.test(irPLive), 'no timestamp');
+  ok('R-PROGRESS 进度轨迹写进结果 JSON（否则断线后只剩控制台滚动，事后读不到）',
+    /out\.progressTicks = OUT_PROGRESS/.test(irPLive) && /OUT_PROGRESS\.push/.test(irPLive), 'not persisted');
+}
 // §1.26 之后，「墙钟上限」与「工作量/内存上限」两条假设只能靠
 // GL13035（1.4 MB / wasm 恒 32 MB）与 06L.stp（5.8 MB / wasm 涨到 115 MB）的对照分开。
 // 两项若不同构，对照就不成立：danger 会弹模态框把自动化挂死；没有 fireAndForget

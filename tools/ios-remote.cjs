@@ -44,6 +44,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 断线取证用的共享槽（E2）：main 写入，测试循环更新「最后一次有响应的时刻」。
 let LINK = null;
 function markLinkActivity() { if (LINK) LINK.lastActivityAt = new Date().toISOString(); }
+// 每个测试项的进度文本变化轨迹。断线时它能回答「断之前主线程还收到过回执吗」。
+const OUT_PROGRESS = [];
 
 // iOS 上 wasm 慢 39×（AGENTS.md 约束 #11），60s 是模拟器超时；真机给足余量。
 const TEST_TIMEOUT = Number(flag('test-timeout', 180000));
@@ -324,6 +326,8 @@ const DEFAULT_SUITE = ['kernel-load', 'parse-step', 'evidence'];
 async function waitTest(page, id, timeoutMs) {
   const t0 = Date.now();
   let notTopSeen = 0;
+  let lastSummary = null;
+  const progressTicks = [];
   for (;;) {
     // 「页面不在栈顶」由循环自己吞掉，而不是交给 withRetry 重试三次：
     // 分包激活的导航窗口长度不受我们控制（loading 页要等 wasm 起来才 navigateBack），
@@ -341,7 +345,21 @@ async function waitTest(page, id, timeoutMs) {
       continue;
     }
     const t = (d.tests || []).filter((x) => x.id === id)[0];
-    if (t && t.status && t.status !== 'running') return t;
+    // 进度文本的变化 = 主线程真的收到了 Worker 的阶段回执。
+    // 为什么要在意：§1.21.6 的心跳 maxGap=201ms 是在 bench（getVolume）期间测的，
+    // **不是**在 importStep 期间。而「25s 预算本该触发却没触发」（§1.21.3/§1.25）
+    // 与「import 进场后再无任何记录」都指向同一个可能：**import 期间主线程是冻住的** ——
+    // 那正是代码注释里写着的 H6（iOS Worker 非真并行）。本页的轮询能顺带把它测出来：
+    // 文本一直不变 ⇒ 主线程没收到回执（冻住）；变 ⇒ 主线程活着。
+    if (t && t.status === 'running' && t.summary !== lastSummary) {
+      lastSummary = t.summary;
+      progressTicks.push({ atMs: Date.now() - t0, summary: t.summary });
+      console.log(`  · [${((Date.now() - t0) / 1000).toFixed(1)}s] ${t.summary}`);
+    }
+    if (t && t.status && t.status !== 'running') {
+      if (progressTicks.length) OUT_PROGRESS.push({ id, ticks: progressTicks });
+      return t;
+    }
     if (Date.now() - t0 > timeoutMs) return t || { id, status: 'timeout' };
     await sleep(1000);
   }
@@ -613,6 +631,7 @@ function wireLink(mini, out) {
     const endAt = out.link.disconnectedAt || new Date().toISOString();
     out.link.uptimeMs = out.link.connectedAt ? new Date(endAt).getTime() - new Date(out.link.connectedAt).getTime() : null;
   }
+  out.progressTicks = OUT_PROGRESS;
   try { fs.mkdirSync(LOGS, { recursive: true }); } catch (e) {}
   const name = mode === 'probe' ? 'ios-remote-probe.json' : 'ios-remote-test-page.json';
   fs.writeFileSync(path.join(LOGS, name), JSON.stringify(out, null, 2), 'utf8');
