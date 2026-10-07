@@ -185,6 +185,28 @@ Page({
       };
       if (picked != null && t.ctxKey) ctx[t.ctxKey] = picked * (t.ctxScale || 1);
       if (call) ctx.call = call;
+      // ── 长任务项：只发起，不 await ──
+      // 为什么需要：automator 的 callMethod 在 IDE 侧有响应超时（实测 ~19s 尚可，
+      // 再久就报 "timeout waiting for automator response"），而长预算解析动辄几分钟。
+      // **不能**靠「把 callMethod 的超时调大」解决 —— 那是 IDE 侧的，改不了。
+      // 本页发起后立刻返回，驱动侧本来就在轮询 page.data()，结果照样拿得到。
+      // ⚠️ running 标志**不**在这里清：内核同一时刻只能跑一个解析，
+      //    等 promise 落定再清，否则并发两个解析会互相踩。
+      if (t.fireAndForget) {
+        const tf0 = Date.now();
+        this.appendLog('▶ ' + t.title + '（长任务：已发起，结果会在本页持续更新）');
+        workerTests.runTest(id, ctx).then((r) => {
+          const sm = fmtResult(r);
+          this.markTest(id, r && r.ok ? 'pass' : 'fail', sm);
+          this.appendLog('  [长任务完成] ' + sm + ' (' + (Date.now() - tf0) + 'ms)');
+          this.setData({ running: false });
+        }, (err) => {
+          this.markTest(id, 'fail', 'FAIL: ' + ((err && err.message) || String(err)));
+          this.appendLog('  [长任务抛错] ' + ((err && err.message) || err));
+          this.setData({ running: false });
+        });
+        return;
+      }
       res = await workerTests.runTest(id, ctx);
     } catch (err) {
       res = { ok: false, error: (err && err.message) || String(err) };

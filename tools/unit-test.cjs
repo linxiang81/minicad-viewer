@@ -1064,6 +1064,48 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     !!frR && /r\.forcedTimeout/.test(frR[1]) && /r\.recovered/.test(frR[1]), frR ? 'ok' : 'not found');
 }
 
+// ── R-BIGFILE：GL13035 长预算 import（E4）──
+// 为什么必须走「最近文件」而不是内嵌样本：GL13035 是 1.42 MB，内嵌会让主包超 2 MB
+// （AGENTS R3）。用户把文件转发给小程序时 viewer 已把它落到 USER_DATA_PATH 并记进
+// core/history.js，savedPath 现成 —— 不必搬运字节。
+{
+  const wtB = require(path.join(ROOT, 'core/worker-tests.js'));
+  const item = (wtB.TESTS || []).filter((x) => x.id === 'bigstep-import')[0];
+  ok('R-BIGFILE bigstep-import 已注册', !!item, item ? item.id : 'missing');
+  ok('R-BIGFILE 标为 fireAndForget 且不标 danger',
+    !!item && item.fireAndForget === true && !item.danger,
+    item ? JSON.stringify({ ff: item.fireAndForget, danger: !!item.danger }) : 'missing');
+
+  const wtSrcB = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  const bf = /async function bigFileImportTest\(([\s\S]*?)\n\}/.exec(wtSrcB);
+  ok('R-BIGFILE bigFileImportTest 的函数体可从源码解析（正则失配即视为解析失败）', !!bf, bf ? 'ok' : 'not found');
+  // 读法必须是生产的 readStepText：§1.21.5 的教训 —— 自己实现编码出的错在任何耗时断言下都隐形
+  ok('R-BIGFILE 读文件用生产读法 readStepText（不自己实现解码）',
+    !!bf && /readStepText\(hit\.savedPath\)/.test(bf[1]), bf ? bf[1].match(/readStepText[^)]*\)/) : 'not found');
+  ok('R-BIGFILE 从 history 取 savedPath（不内嵌样本、不扫目录猜）',
+    !!bf && /history\.list\(\)/.test(bf[1]), 'missing history.list()');
+  ok('R-BIGFILE 只跑到 import（stopAfter）',
+    !!bf && /stopAfter:\s*'import'/.test(bf[1]), 'missing stopAfter');
+  // 本项的全部意义就是「给它足够长的时间」；预算太短就退化成 §1.8 那个已知结论
+  ok('R-BIGFILE 默认预算是长预算（≥120s），否则实验退化成已知结论',
+    /budgetMs = 240000/.test(wtSrcB) && !!bf && /budgetMs,/.test(bf[1]), 'budget 偏短');
+
+  // onRunTest 必须有 fireAndForget 分支且**不 await** —— automator 的 callMethod
+  // 在 IDE 侧有响应超时（~19s 就报），长预算解析跑几分钟，await 必然打断。
+  const tvB = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const orB = /async onRunTest\(e\) \{([\s\S]*?)\n  \},/.exec(tvB);
+  ok('R-BIGFILE onRunTest 的函数体可从源码解析', !!orB, orB ? 'ok' : 'not found');
+  ok('R-BIGFILE onRunTest 有 fireAndForget 分支且不 await runTest',
+    !!orB && /if \(t\.fireAndForget\)/.test(orB[1]) && /workerTests\.runTest\(id, ctx\)\.then\(/.test(orB[1]),
+    'missing fireAndForget branch');
+  ok('R-BIGFILE fireAndForget 分支在 promise 落定前不清 running（避免并发两个解析）',
+    !!orB && /fireAndForget[\s\S]*?setData\(\{ running: false \}\)/.test(orB[1]), 'running 过早清除');
+  // ios-remote 的轮询预算必须放得下 4 分钟预算，否则驱动先放弃
+  const irB = fs.readFileSync(path.join(__dirname, 'ios-remote.cjs'), 'utf8');
+  ok('R-BIGFILE ios-remote 的轮询预算可经 --test-timeout 放大（默认 180s 装不下 240s 预算）',
+    /flag\('test-timeout'/.test(irB), 'missing --test-timeout');
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });

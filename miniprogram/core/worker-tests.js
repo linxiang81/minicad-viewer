@@ -8,8 +8,9 @@
 const { createBridge } = require('./worker-bridge');
 const { createDwgBridge } = require('./dwg-bridge');
 const { loadModel } = require('./model');
-const { writeBufferToUserData } = require('./file-intake');
+const { writeBufferToUserData, readStepText } = require('./file-intake');
 const { createDiag, readTrail, readUnfinishedRun } = require('./diag');
+const history = require('./history'); // 「最近文件」：大文件不上机，改走这里取 savedPath
 const samples = require('../assets/samples');
 
 // 与 p05 golden 一致的方盒期望值（回归断言用；相对误差 1e-6）
@@ -424,6 +425,68 @@ async function timeoutRecoveryTest({ sampleKey = 'box.step' } = {}) {
   return out;
 }
 
+// ── 测试：从「最近文件」里挑一个真文件，用**长预算**只跑 import（E4）──
+// 要回答的问题：GL13035 的 import 在 iOS 上到底会不会返回？
+// §1.21.3 已经证明它 5 次记录里没有一次在 25s 预算内返回过，而且**预算没触发**
+// （进程当时不是在算）。本项把预算放到 4 分钟，于是只有两种结局：
+//   ① 解析在 4 分钟内返回 ⇒ 拿到它在 iOS 上的**真实毫秒数**，「死」其实是「太慢」
+//   ② 进程/页面中途消失 ⇒ E2 会记下断线时刻，两三次重复就能区分
+//      「稳定死在第 ~T 秒」与「随机死」
+// ⚠️ 不内嵌样本：GL13035 是 1.42MB，内嵌会让主包超 2MB（§3.1 / AGENTS R3）。
+//    改走「最近文件」—— 用户把文件转发给小程序时，viewer 已经把它落到
+//    USER_DATA_PATH 并记进 history（core/history.js），savedPath 现成。
+//    读法用 readStepText，**与生产同一个函数**（§1.21.5 的教训：不自己实现编码）。
+async function bigFileImportTest({ match = 'GL13035', budgetMs = 240000 } = {}) {
+  const t0 = Date.now();
+  let bridge = null;
+  let off = () => {};
+  try {
+    const list = history.list() || [];
+    const hit = list.filter((h) => h.name && h.savedPath
+      && h.name.toLowerCase().indexOf(String(match).toLowerCase()) >= 0
+      && /step|stp/i.test(h.name))[0];
+    if (!hit) {
+      const seen = list.slice(0, 8).map((h) => h.name + (h.format || '')).join('、');
+      return {
+        ok: false,
+        error: '最近文件里没有匹配「' + match + '」的 STEP。请先用聊天把该文件转发给小程序（它会被落到 USER_DATA_PATH 并记进 history）。'
+          + (seen ? ' 现有条目：' + seen : ' （历史为空）'),
+      };
+    }
+    // 生产读法，与 core/model.js 完全一致
+    const text = await readStepText(hit.savedPath);
+    bridge = await createReadyBridge();
+    off = bindProgress(bridge, null);
+    const initMs = Date.now() - t0;
+    const t1 = Date.now();
+    const res = await bridge.parse({
+      fileName: hit.name, method: 'importStep', text,
+      stopAfter: 'import', budgetMs,
+    });
+    const parseMs = Date.now() - t1;
+    const stages = (res && res.diagnostics && res.diagnostics.stages) || null;
+    const byName = {};
+    for (const s of (stages || [])) byName[s.name] = s.ms;
+    return {
+      ok: byName.import != null,
+      file: hit.name, bytes: text.length, budgetMs,
+      initMs, parseMs, importMs: byName.import,
+      stages,
+      wire: bridge.getWire(),
+      error: byName.import != null ? null : '未取到 import 的 stages：' + JSON.stringify(byName),
+    };
+  } catch (e) {
+    return {
+      ok: false, error: (e && e.message) || String(e),
+      stage: bridge ? bridge.getStage() : 'file/bridge',
+      fatal: bridge ? bridge.getFatal() : null,
+    };
+  } finally {
+    off();
+    if (bridge) { try { await bridge.close(); } catch (e) { /* ignore */ } }
+  }
+}
+
 // ── 测试注册表（新增测试只需在此追加一项）──
 const TESTS = [
   { id: 'kernel-load', title: '内核两阶段加载', desc: 'primary → secondary 填充共享 table → kernel ready（§3.2 加载序列 + ABI）', run: kernelLoadTest },
@@ -436,6 +499,9 @@ const TESTS = [
   // 本项确实会 terminate 一个 Worker，但它要验证的恰恰是「强制终止不会毒化页面」；
   // 若真会毒化，测试失败本身就是结论，不需要提前劝退。
   { id: 'timeout-recovery', title: '强制超时后还能不能干净地再跑一次', desc: '30ms 预算强制触发一次超时+终止 Worker，紧接着新建桥正常解析。若第二次回不来 ⇒ 强制 terminate 之后状态没清干净（产品 bug）', run: (ctx) => timeoutRecoveryTest(Object.assign({ sampleKey: 'box.step' }, ctx)) },
+  // fireAndForget：只发起不 await。理由见 pages/test/index.js 的同名分支 ——
+  // automator 的 callMethod 有 IDE 侧响应超时（~19s 就报），长预算解析跑几分钟。
+  { id: 'bigstep-import', title: 'GL13035 导入（长预算 4 分钟，只跑 import）', desc: '从「最近文件」取 GL13035（须先用聊天转发给小程序），用生产读法 + 240s 预算只跑 import。返回 ⇒ 拿到真实毫秒数；进程中途消失 ⇒ E2 记下断线时刻', fireAndForget: true, run: (ctx) => bigFileImportTest(ctx) },
   { id: 'parse-brep', title: 'BREP 解析冒烟（box.brep）', desc: '真实 Worker 解析 + 测量（volume 期望 6000）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'box.brep' }, ctx)) },
   { id: 'parse-compound', title: '复合体 STEP 解析（compound.step）', desc: '多实体 STEP 解析冒烟（triangleCount>0）', run: (ctx) => parseSmokeTest(Object.assign({ sampleKey: 'compound.step' }, ctx)) },
   { id: 'dwg-plan', title: 'DWG 转换冒烟（plan.dwg）', desc: '真实 dwg-bridge + model 路径；entityCount>0 即线框可用', run: (ctx) => dwgSmokeTest(Object.assign({ sampleKey: 'plan.dwg' }, ctx)) },
@@ -474,4 +540,4 @@ function resolveCall(id, pageItems) {
   return BENCH_CALLS.some((c) => c.k === k) ? k : null;
 }
 
-module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest, BENCH_CALLS, resolveCall, measureKnifeTest, timeoutRecoveryTest };
+module.exports = { TESTS, runTest, evidence, BOX_GOLDEN, benchProbeTest, BENCH_CALLS, resolveCall, measureKnifeTest, timeoutRecoveryTest, bigFileImportTest };
