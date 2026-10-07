@@ -92,7 +92,6 @@ async function waitTest(page, id, timeoutMs) {
     const mk = await waitTest(page, 'measure-knife', 60000);
     out.steps.push({ step: 'measure-knife', status: mk.status, summary: mk.summary });
     console.log('measure-knife:', mk.status, '|', mk.summary);
-    if (mk.status !== 'pass') out.ok = false;
 
     // 4) 特性探针
     await page.callMethod('onRunProbes');
@@ -108,10 +107,18 @@ async function waitTest(page, id, timeoutMs) {
     console.log('probes:', probeSummary);
 
     // 5) 崩溃诊断：模拟未完成标记 → 测试页底部应展示并可复制（无需真崩溃）
+    //
+    // ⚠️ 告警**不能**再种在 diag.stageTrail 里（2026-10-07 起它有独立槽
+    // diag.memoryWarnings，见 core/diag.js 的 persistWarning）。
+    // 夹具种在旧位置的话，测试页会显示「无告警」而这与真实行为不符 ——
+    // 而且它会**安静地**让 crashOk 判据失去意义（判据读到 0 次，
+    // 而成功路径本来就不该有告警，两种情形读数一样）。
     await mini.callWxMethod('setStorageSync', 'diag.unfinishedRun', { at: Date.now(), pid: 'sim', name: 'sim.step', format: 'step' });
     await mini.callWxMethod('setStorageSync', 'diag.stageTrail', [
       { at: Date.now(), kind: 'stage', phase: 'enter', stage: 'import' },
-      { at: Date.now(), kind: 'warning', level: 2 },
+    ]);
+    await mini.callWxMethod('setStorageSync', 'diag.memoryWarnings', [
+      { at: Date.now(), level: 2 },
     ]);
     await mini.reLaunch('/pages/test/index');
     await sleep(1500);
@@ -125,8 +132,12 @@ async function waitTest(page, id, timeoutMs) {
     // 清理模拟标记（不留副作用）
     await mini.callWxMethod('removeStorageSync', 'diag.unfinishedRun');
     await mini.callWxMethod('removeStorageSync', 'diag.stageTrail');
+    await mini.callWxMethod('removeStorageSync', 'diag.memoryWarnings');
 
-    const ok = step1.ok && kt.status === 'pass' && pt.status === 'pass' && /^PASS/.test(probeSummary) && crashOk;
+    // ⚠️ measure-knife 必须进汇总判据。此前它只被就地判一次，而 out.ok 随后被
+    // 整体覆盖 —— 那次就地判是死代码，这一项挂了汇总照样绿。
+    const ok = step1.ok && kt.status === 'pass' && pt.status === 'pass' && mk.status === 'pass'
+      && /^PASS/.test(probeSummary) && crashOk;
     out.ok = ok;
     console.log(ok ? 'TEST_PAGE_PASS' : 'TEST_PAGE_FAIL');
   } catch (e) {

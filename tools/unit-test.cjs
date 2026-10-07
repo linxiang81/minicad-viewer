@@ -174,6 +174,7 @@ const { createDiag, markRunStart, readUnfinishedRun } = require(path.join(ROOT, 
   };
   const diag2 = require(path.join(ROOT, 'core/diag.js'));
   diag2.clearTrail();
+  diag2.clearWarnings();
   ok('trail 初始为空', diag2.readTrail().length === 0);
   for (let i = 0; i < 80; i++) diag2.persistTrail({ kind: 'stage', stage: 's' + i, phase: 'enter' });
   const trail = diag2.readTrail();
@@ -182,14 +183,27 @@ const { createDiag, markRunStart, readUnfinishedRun } = require(path.join(ROOT, 
   diag2.persistWarning(3);
   const dev = diag2.createDiag({ scope: 'main' }).toJSON().device;
   ok('safeDevice 使用设备/应用专用接口', !!dev && dev.model === 'iPhone 13 mini' && dev.wechat === '8.0.49' && dev.env === 'develop', dev);
-  const lastTrail = diag2.readTrail();
-  ok('告警进入 trail 且 device.memoryWarnings 可见',
-    lastTrail[lastTrail.length - 1].kind === 'warning' && lastTrail[lastTrail.length - 1].level === 3
-    && dev.memoryWarnings.length === 1);
+  // 告警走**独立槽**，不再挤在 64 条轨迹里（2026-10-07 改）。理由：iOS 在 jetsam
+  // 杀进程之前会先发告警，这是唯一能直接探测「被系统杀内存」的探针；
+  // 而 TRAIL_MAX=64 会被新 stage 记录不断挤掉，读出来的 [] 会是**假读数**。
+  ok('告警进入独立槽且 device.memoryWarnings 可见',
+    diag2.readWarnings().length === 1 && diag2.readWarnings()[0].level === 3
+    && dev.memoryWarnings.length === 1, JSON.stringify(diag2.readWarnings()));
+  ok('告警**不**再占用 stageTrail（否则 64 条上限会把它挤掉）',
+    !diag2.readTrail().some((x) => x.kind === 'warning'),
+    'trail 里的 warning 条数=' + diag2.readTrail().filter((x) => x.kind === 'warning').length);
+  // 关键性质：stage 记录疯狂增长**不能**把告警挤掉。
+  for (let i = 0; i < 200; i++) diag2.persistTrail({ kind: 'stage', stage: 'z' + i, phase: 'enter' });
+  ok('告警不被 stage 记录挤掉（200 条 stage 之后仍在）', diag2.readWarnings().length === 1,
+    JSON.stringify(diag2.readWarnings()));
   diag2.persistTrail({ kind: 'error', message: 'x'.repeat(500) });
   ok('trail 长消息截断', diag2.readTrail().slice(-1)[0].message.length === 200);
   diag2.clearTrail();
   ok('clearTrail 清空', diag2.readTrail().length === 0);
+  ok('clearTrail **不**连带清告警（清崩溃现场不该抹掉 jetsam 的探针）',
+    diag2.readWarnings().length === 1, JSON.stringify(diag2.readWarnings()));
+  diag2.clearWarnings();
+  ok('clearWarnings 清空告警槽', diag2.readWarnings().length === 0);
   delete global.wx;
 }
 
@@ -490,9 +504,10 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   try { r1 = G1.handleMemoryWarning({ level: 10 }); } catch (e) { threw = e; }
   ok('R5 无 wx.triggerGC 时 handler 不抛异常', threw === null, threw && threw.message);
   ok('R5 缺 triggerGC 时如实报告未触发 GC', r1 && r1.gc === false, r1);
-  ok('R5 告警仍持久化（进程被杀后仍可取证）',
+  ok('R5 告警仍持久化（进程被杀后仍可取证），且落在独立告警槽',
     r1 && r1.warned === true
-    && store.get('diag.stageTrail').some((x) => x.kind === 'warning' && x.level === 10), r1);
+    && (store.get('diag.memoryWarnings') || []).some((x) => x.level === 10)
+    && !(store.get('diag.stageTrail') || []).some((x) => x.kind === 'warning'), r1);
 
   // (2) 有 triggerGC → 被调用，且不影响 released 判定
   let gcCalls = 0;
@@ -974,6 +989,15 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-KNIFE fmtResult 输出分段耗时（iOS 上慢在哪一段只能从这里看到）',
     !!fr && /r\.stages/.test(fr[1]) && /r\.measureMs/.test(fr[1]) && /r\.importMs/.test(fr[1]),
     fr ? 'ok' : 'not found');
+  // E2：断线时刻取证。这个数没有替代品（崩溃后设备侧什么都写不了），
+  // 极易在重构里被当成「调试噪音」删掉，所以钉住。
+  const irSrc = fs.readFileSync(path.join(__dirname, 'ios-remote.cjs'), 'utf8');
+  ok('R-KNIFE ios-remote 在 close 事件里记录断线时刻（E2：死亡时长的唯一来源）',
+    /connection\.on\('close'/.test(irSrc) && /disconnectedAt\s*=/.test(irSrc), 'missing close handler');
+  ok('R-KNIFE ios-remote 记录桥接存活时长（uptimeMs）并写进结果 JSON',
+    /uptimeMs/.test(irSrc) && /ios-remote-test-page\.json/.test(irSrc), 'missing uptimeMs');
+  ok('R-KNIFE ios-remote 在每个测试项后打「最后一次有响应」的时刻',
+    /markLinkActivity\(\); \/\/ 断线时最后一条/.test(irSrc), 'missing activity mark');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

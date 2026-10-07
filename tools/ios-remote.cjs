@@ -41,6 +41,10 @@ const SCAN_TIMEOUT = Number(flag('timeout', 15 * 60 * 1000)); // 等人扫码，
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// 断线取证用的共享槽（E2）：main 写入，测试循环更新「最后一次有响应的时刻」。
+let LINK = null;
+function markLinkActivity() { if (LINK) LINK.lastActivityAt = new Date().toISOString(); }
+
 // iOS 上 wasm 慢 39×（AGENTS.md 约束 #11），60s 是模拟器超时；真机给足余量。
 const TEST_TIMEOUT = Number(flag('test-timeout', 180000));
 
@@ -324,6 +328,7 @@ async function modeTestPage(mini) {
     const t0 = Date.now();
     await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id } } }), 30000, `runTest(${id})`);
     const t = await waitTest(page, id, TEST_TIMEOUT);
+    markLinkActivity(); // 断线时最后一条「有响应」的时刻，用来把死亡区间收窄
     const rec = { id, status: t.status, summary: t.summary, ms: Date.now() - t0, at: new Date().toISOString() };
     out.done.push(rec);
     ledger.done[id] = rec; // 每项立刻记账 —— 崩了也不丢前面的进度
@@ -356,9 +361,29 @@ async function modeTestPage(mini) {
   const { mini, child } = await connectIde();
   const out = { mode, at: new Date().toISOString(), startedAt };
   let code = 0;
+
+  // ── 断线时刻取证（E2）────────────────────────────────────────────
+  // 为什么需要：现在只知道「进程没了」，**不知道它活了多久**。
+  // 有了「断线的本机时刻」，配合设备侧持久化的「解析开始时刻」，
+  // 就能算出**存活了多少秒才死** —— 2~3 次重复即可区分
+  // 「稳定死在第 ~T 秒」（资源/时长上限，带一个可复现的数）与
+  // 「随机死」（另有原因）。这个数此前根本不存在。
+  // ⚠️ 记的是 **PC 侧**时刻，不是手机时刻：两者有时钟偏差，只能做差值不能对绝对时间。
+  out.link = { connectedAt: null, disconnectedAt: null, lastActivityAt: null };
+  LINK = out.link; // 模块级：modeTestPage 的循环里也要更新「最后一次有响应的时刻」
+  const markActivity = () => { out.link.lastActivityAt = new Date().toISOString(); };
+  try {
+    mini.connection.on('close', () => {
+      out.link.disconnectedAt = new Date().toISOString();
+      out.link.uptimeMs = out.link.connectedAt ? Date.now() - new Date(out.link.connectedAt).getTime() : null;
+      console.error(`\n⚠ 连接已断开，本机时刻 ${out.link.disconnectedAt}`
+        + (out.link.uptimeMs != null ? `（桥接存活 ${(out.link.uptimeMs / 1000).toFixed(1)}s）` : ''));
+    });
+  } catch (e) { /* 旧版 SDK 可能没有 close 事件，不影响主流程 */ }
   try {
     await attachRemote(mini);
-
+    out.link.connectedAt = new Date().toISOString();
+    markActivity();
     // 真机 console 里有大量**工具侧**噪音（每个文件 / 每次 postMessage 一条）：
     //   [FATAL] failed to parse metadata for ...   ← 真机调试的 sourcemap 上传没成
     //   [FATAL] sourcemap error [object Object]   ← 同上

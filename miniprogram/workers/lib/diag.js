@@ -50,9 +50,44 @@ function clearTrail() {
   try { wxa.removeStorageSync(TRAIL_KEY); } catch (e) {}
 }
 
+// 告警槽单独清。**不**由 clearTrail 代劳 —— 两者是不同的取证物：
+// trail 是「崩溃现场」，告警槽是「系统压力历史」。崩溃现场被清掉时，
+// 「之前有没有收到过内存告警」这条证据不该跟着消失（那正是 jetsam 的唯一探针）。
+function clearWarnings() {
+  const wxa = trailStorage();
+  if (!wxa) return;
+  try { wxa.removeStorageSync(WARN_KEY); } catch (e) {}
+}
+
+// 内存告警：iOS 在 jetsam 杀进程**之前**会先发 wx.onMemoryWarning。
+// ⇒ 这是我们唯一能直接探测「被系统杀内存」的探针，它必须**活得久**。
+//
+// 为什么单独一个 key（2026-10-07）：原先告警写进 diag.stageTrail，而那条轨迹上限
+// TRAIL_MAX=64 条、会被新记录不断挤掉。于是 memoryWarnings: [] 这个读数
+// 只能说明「最近 64 条记录里没有告警」，**不能**说明「本次会话没有告警」——
+// 高频诊断下 64 条可能只覆盖几分钟。§1.18.2 的边界 B3 就是这么来的。
+const WARN_KEY = 'diag.memoryWarnings';
+const WARN_MAX = 16; // 独立上限，stage 记录再多也挤不掉它
+
+function readWarnings() {
+  const wxa = trailStorage();
+  if (!wxa) return [];
+  try {
+    const v = wxa.getStorageSync(WARN_KEY);
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+
 // 内存告警到达时立即持久化，不依赖任务最终结果
 function persistWarning(level) {
-  return persistTrail({ kind: 'warning', level: level == null ? null : level });
+  const wxa = trailStorage();
+  if (!wxa) return false;
+  try {
+    const list = readWarnings();
+    list.push({ at: Date.now(), level: level == null ? null : level });
+    wxa.setStorageSync(WARN_KEY, list.length > WARN_MAX ? list.slice(list.length - WARN_MAX) : list);
+    return true;
+  } catch (e) { return false; }
 }
 
 function now() { return Date.now(); }
@@ -233,7 +268,9 @@ function safeDevice() {
       benchmarkLevel: d ? d.benchmarkLevel : null,
       memorySize: d ? d.memorySize : null,
       env,
-      memoryWarnings: readTrail().filter((x) => x && x.kind === 'warning').slice(-8),
+      // 从**独立**的告警槽读（不再从 stageTrail 筛 kind:'warning'）——
+      // 那个筛法受 64 条上限影响，读出来的 [] 是不可信的。见 persistWarning 的注释。
+      memoryWarnings: readWarnings(),
     };
   } catch (e) { return null; }
 }
@@ -295,7 +332,7 @@ function stampDiag(type, payload) {
 
 module.exports = {
   createDiag, markRunStart, markRunEnd, readUnfinishedRun,
-  persistTrail, readTrail, clearTrail, persistWarning, safeDevice,
+  persistTrail, readTrail, clearTrail, persistWarning, readWarnings, clearWarnings, safeDevice,
   stampDiag,
   TRAIL_KEY, TRAIL_MAX,
   MARK_MAX_BYTES: MAX_MARK,

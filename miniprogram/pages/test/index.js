@@ -10,7 +10,7 @@
 const debug = require('../../core/debug');
 const history = require('../../core/history');
 const { detectFormat, writeBufferToUserData } = require('../../core/file-intake');
-const { createDiag, readTrail, readUnfinishedRun, stampDiag } = require('../../core/diag');
+const { createDiag, readTrail, readUnfinishedRun, readWarnings, stampDiag } = require('../../core/diag');
 const samples = require('../../assets/samples');
 const workerTests = require('../../core/worker-tests');
 const probes = require('../../core/probes');
@@ -113,7 +113,10 @@ Page({
     // 摘要显示最后【进入】的高风险阶段与告警次数（轨迹末尾可能是告警/错误，不是阶段）
     const trail = unfinished ? readTrail() : [];
     const lastStage = trail.filter((x) => x && x.kind === 'stage' && x.phase === 'enter').slice(-1)[0];
-    const warnCount = trail.filter((x) => x && x.kind === 'warning').length;
+    // 告警次数从**独立告警槽**读（不再从 stageTrail 筛 kind:'warning'）：
+    // 告警是 jetsam 的唯一探针，不能被 64 条轨迹上限挤掉，否则这里会显示「0 次」
+    // 而实际上会话早期收过告警 —— 那是一个**看起来正常**的假读数。
+    const warnCount = readWarnings().length;
     let text = lastStage ? `最后进入阶段：${lastStage.stage}` : '未记录到阶段';
     if (warnCount > 0) text += ` · 内存告警 ${warnCount} 次`;
     this.setData({
