@@ -1272,6 +1272,48 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-PROGRESS 进度轨迹写进结果 JSON（否则断线后只剩控制台滚动，事后读不到）',
     /out\.progressTicks = OUT_PROGRESS/.test(irPLive) && /OUT_PROGRESS\.push/.test(irPLive), 'not persisted');
 }
+
+// ── R-EXPWORKER：iOS 实验 Worker 开关（§1.28）──
+// 官方文档：useExperimentalWorker 在 iOS 下「实验 worker 的 JS 运行效率比非实验 worker
+// 提升数倍」，且「存在极小概率会在系统资源紧张时被系统回收，建议配合 onProcessKilled」。
+// 我们此前一直用裸 createWorker ⇒ 一直走在慢的那条路上。
+//
+// 但这个开关**不能无脑打开**，三条约束各自都要钉住，否则轻则白开、重则整链挂掉。
+{
+  const wb = fs.readFileSync(path.join(ROOT, 'core/worker-bridge.js'), 'utf8');
+  const wbLive = wb.split('\n').filter((l) => l.trim().indexOf('//') !== 0).join('\n');
+  ok('R-EXPWORKER 开了 useExperimentalWorker（官方称 iOS 重计算快数倍）',
+    /useExperimentalWorker:\s*true/.test(wbLive), 'not enabled');
+  // 约束①：能力探测而非写死 —— createWorker 抛异常就整条链路挂掉，比慢得多得多。
+  ok('R-EXPWORKER 实验 Worker 创建失败会退回标准 Worker（不吞异常直接崩）',
+    /catch \(e\)[\s\S]{0,220}退回标准 Worker/.test(wbLive), 'no fallback');
+  // 约束②：**必须有 onProcessKilled 才开**。没有回收通知时，Worker 被系统回收对
+  // 我们完全不可见（postMessage 不回来也不报错），在飞任务会挂到预算超时。
+  ok('R-EXPWORKER 拿不到 onProcessKilled 就不开（回收不可见 = 在飞任务永久挂住）',
+    /typeof w\.onProcessKilled === 'function'/.test(wbLive), 'no onProcessKilled capability check');
+  // 约束③：只对 iOS 开 —— 官方只在 iOS 上说明了这个差异。
+  ok('R-EXPWORKER 只对 iOS 开（别处没有依据）',
+    /d\.platform !== 'ios'/.test(wbLive) && /EXPERIMENTAL_WORKER_MIN_SDK/.test(wbLive), 'not iOS-gated');
+  // 被回收必须变成**可 catch** 的错误，而不是挂到超时；且要与 error/fatal 同一处置（整桥作废）。
+  // ⚠️ 必须抠出 onProcessKilled 的**函数体**再断言：在整份文件上匹配
+  // `rejectAllPending(err)` / `close({force:true})` 会被 fatal 分支与预算定时器喂饱
+  // —— 扰动 X5 第一版就是把这两行从 onProcessKilled 里删掉，守卫照样绿。
+  // 这是今晚第 5 次同一族：**断言必须落在它要守的那个片段上，不是「文件里出现过」。**
+  const opk = /function onProcessKilled\(\) \{([\s\S]*?)\n  \}/.exec(wbLive);
+  ok('R-EXPWORKER onProcessKilled 的函数体可从活代码解析', !!opk, opk ? 'ok' : 'not found');
+  ok('R-EXPWORKER onProcessKilled 拒绝在飞任务并整桥作废（否则 state 卡在 parsing）',
+    !!opk && /rejectAllPending\(err\)/.test(opk[1]) && /close\(\{ force: true \}\)/.test(opk[1]),
+    opk ? 'body lacks reject/close' : 'not found');
+  ok('R-EXPWORKER Worker 被回收会落一条轨迹（否则事后读不到死因）',
+    /stage: 'worker-killed'/.test(wbLive) && /persistTrail/.test(wbLive), 'no trail record');
+  ok('R-EXPWORKER 用户看到的是「内存不足」而不是「内核未就绪」',
+    /WORKER_KILLED:/.test(fs.readFileSync(path.join(ROOT, 'core/errors.js'), 'utf8')), 'no user-facing message');
+  // 真机可读：没这个量就无法判断报告里的数字该怎么解释。
+  ok('R-EXPWORKER 实际用上的模式可读（getWorkerMode）且进了测试项摘要',
+    /getWorkerMode:\s*\(\)\s*=>\s*workerMode/.test(wbLive)
+      && /workerMode: bridge\.getWorkerMode\(\)/.test(fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8'))
+      && /worker=/.test(fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8')), 'mode not observable');
+}
 // §1.26 之后，「墙钟上限」与「工作量/内存上限」两条假设只能靠
 // GL13035（1.4 MB / wasm 恒 32 MB）与 06L.stp（5.8 MB / wasm 涨到 115 MB）的对照分开。
 // 两项若不同构，对照就不成立：danger 会弹模态框把自动化挂死；没有 fireAndForget

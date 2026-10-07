@@ -58,6 +58,74 @@ function startHeartbeat() {
   };
 }
 
+// ── iOS 实验 Worker（§1.28）──────────────────────────────────────────
+//
+// 官方文档（`wx.createWorker` 的 options.useExperimentalWorker，基础库 2.13.0+）：
+//   「在 iOS 下，实验 worker 的 JS 运行效率比非实验 worker 提升数倍，
+//     如需在 worker 内进行重度计算的建议开启此选项。
+//     同时，实验 worker 存在极小概率会在系统资源紧张时被系统回收，
+//     因此建议配合 worker.onProcessKilled 事件使用。」
+//
+// 本项目正是「worker 内重度计算」（整个 OCCT 解析都在 Worker 里），
+// 而此前用的是**裸的** wx.createWorker(WORKER_PATH) —— 一直走在慢的那条路上。
+//
+// ⚠️ 三条约束决定了这个开关不能无脑打开：
+//  ① **能力探测而非写死**：模拟器与旧基础库可能不认这个 options，
+//     createWorker 直接抛就会把整条链路搞挂 —— 那比慢得多得多。
+//  ② **必须有 onProcessKilled 才开**：没有回收通知的话，Worker 被系统回收
+//     对我们是**完全不可见**的（postMessage 不会回来，也不会报错），
+//     在飞任务会一直挂到预算超时。若实现不提供该事件，就宁可用慢的。
+//  ③ **只对 iOS 开**：官方只在 iOS 上说明了这个差异，别处乱开没有依据。
+const EXPERIMENTAL_WORKER_MIN_SDK = '2.13.0';
+
+// 版本比较（只比前三段，拿不准就当 0）。不引依赖：licia 之类在 Worker 侧不可用。
+function cmpVersion(a, b) {
+  const pa = String(a == null ? '' : a).split('.');
+  const pb = String(b == null ? '' : b).split('.');
+  for (let i = 0; i < 3; i++) {
+    const x = parseInt(pa[i], 10) || 0;
+    const y = parseInt(pb[i], 10) || 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+// 是否够条件开实验 Worker：iOS + 基础库 ≥ 2.13.0。
+function wantsExperimentalWorker() {
+  let d = null;
+  try { d = safeDevice(); } catch (e) { return false; }
+  if (!d || d.platform !== 'ios') return false;
+  const sdk = d.sdk;
+  if (!sdk) return false;         // 读不到基础库版本就不开（退回 = 现状，不会更差）
+  return cmpVersion(sdk, EXPERIMENTAL_WORKER_MIN_SDK) >= 0;
+}
+
+// 创建 Worker，并把**实际用上的模式**通过 onExperimental 回调告知调用方。
+// 三条降级路径各自都留了 console.warn：否则真机上「到底开没开」只能靠猜，
+// 而这一轮的全部结论都取决于它。
+function createWorkerCompat(onExperimental) {
+  if (wantsExperimentalWorker()) {
+    let w = null;
+    try {
+      w = wx.createWorker(WORKER_PATH, { useExperimentalWorker: true });
+    } catch (e) {
+      console.warn('[bridge] 实验 Worker 创建失败，退回标准 Worker：' + ((e && e.message) || e));
+      w = null;
+    }
+    // 约束②：拿不到回收通知就不能开 —— 被回收时会完全不可见。
+    if (w && typeof w.onProcessKilled === 'function') {
+      if (typeof onExperimental === 'function') onExperimental();
+      console.warn('[bridge] 已启用 iOS 实验 Worker（官方称重计算效率提升数倍）');
+      return w;
+    }
+    if (w) {
+      try { w.terminate(); } catch (_) {}
+      console.warn('[bridge] 该实现不提供 onProcessKilled ⇒ 实验 Worker 的回收不可见，退回标准 Worker');
+    }
+  }
+  return wx.createWorker(WORKER_PATH);
+}
+
 function createBridge() {
   let worker = null;
   let state = 'idle';
@@ -70,6 +138,7 @@ function createBridge() {
   let activeTaskId = null; // 当前解析任务 ID（用于过滤迟到/串任务消息）
   let lastDiagnostics = null;
   let lastEdges = null;   // 本地缓存解析结果边元信息（Worker 关闭后 getEdgeInfo 仍可用）
+  let workerMode = 'standard'; // 'experimental' | 'standard' —— 实际用上的 Worker 实现（真机可读）
   const pending = new Map(); // id → {resolve, reject, timer}
   const progressCbs = new Set();
   const diagCbs = new Set();
@@ -87,10 +156,36 @@ function createBridge() {
     return 'plain';
   }
 
+  // iOS 实验 Worker 被系统回收：线程没了，worker **对象还在**。
+  // 不显式处理的两个后果，都很糟：
+  //   ① 在飞任务挂到预算超时才报错（而预算本身在真机上也未必触发，§1.25）；
+  //   ② state 仍停在 'parsing'，下一次 parse 被 `state !== 'ready'` 拒掉，
+  //      用户看到的是「内核未就绪」而不是「内存不足」。
+  // ⇒ 立刻把它变成**可 catch** 的错误、落一条轨迹、整桥作废（与 error/fatal 同一处置）。
+  function onProcessKilled() {
+    const msg = 'WORKER_KILLED: 3D 内核线程被系统回收（设备资源紧张）';
+    lastFatal = msg;
+    persistTrail({ kind: 'error', stage: 'worker-killed', message: msg });
+    const err = makeError(msg, {});
+    if (worker && worker._rejectReady) {
+      const fn = worker._rejectReady;
+      clearReadyHandlers();
+      fn(err);
+    }
+    // 先用具体错误拒绝在飞任务，再 close —— close 里的 rejectAllPending('任务已取消')
+    // 此时已是空操作，不会把上面的具体错误覆盖掉。
+    rejectAllPending(err);
+    close({ force: true });
+  }
+
   function ensureWorker() {
     if (worker) return;
-    worker = wx.createWorker(WORKER_PATH);
+    worker = createWorkerCompat(() => { workerMode = 'experimental'; });
     worker.onMessage(onMessage);
+    // 只有开启了实验 Worker 才需要监听回收事件（标准 Worker 没这个事件）
+    if (workerMode === 'experimental') {
+      try { worker.onProcessKilled(onProcessKilled); } catch (e) { /* 不支持则不会走到这里 */ }
+    }
     // 登记为「存活桥」，供内存告警时紧急释放
     registry.register(api);
   }
@@ -533,6 +628,9 @@ function createBridge() {
     isReady: () => state === 'ready' || state === 'parsing',
     getState: () => state,
     getWire: () => wireMode,
+    // 真机可读：这一轮的全部结论取决于「实验 Worker 到底开没开」，
+    // 靠猜的话报告里就没有这个量。
+    getWorkerMode: () => workerMode,
     getFatal: () => lastFatal,
     getLastError: () => lastError,
     getStage: () => lastStage,

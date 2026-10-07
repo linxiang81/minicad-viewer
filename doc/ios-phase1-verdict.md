@@ -1616,3 +1616,56 @@ GL13035（1.4 MB）与 06L（5.8 MB）落在不同的档。这一点 PC 测不�
 - iOS 不接受 `Proxy` 作 imports（约束 #10）—— 重建要走与首启**完全相同**的两阶段序列
   （`core/worker-tests.js` 的 `createReadyBridge()` 三级兜底不能省）。
 ⇒ 这是**有实质风险**的改动，不是改一行开关就完事，必须配套重建路径与守卫。
+
+---
+
+### 1.29 2026-10-07 23:20：开启 `useExperimentalWorker`（含三条不能省的约束）
+
+#### 1.29.1 改了什么
+
+`core/worker-bridge.js` 的 `ensureWorker()` 此前是裸的
+`wx.createWorker(WORKER_PATH)`。现在改为 `createWorkerCompat()`：
+
+| 条件 | 行为 |
+|---|---|
+| iOS **且** 基础库 ≥ 2.13.0 **且** `createWorker` 不抛 | 开 `useExperimentalWorker: true` |
+| 创建抛异常 | `console.warn` 后**退回标准 Worker** |
+| 该实现**没有** `onProcessKilled` | `terminate()` 后**退回标准 Worker** |
+| 非 iOS / 读不到 SDK 版本 / SDK 过低 | 标准 Worker |
+
+同时新增 `onProcessKilled` 处理：把「被系统回收」变成**可 catch** 的
+`WORKER_KILLED` 错误、落一条 `stage:'worker-killed'` 轨迹、整桥作废
+（与 `error`/`fatal` 同一处置），并在 `core/errors.js` 补了用户文案。
+
+#### 1.29.2 三条约束各自为什么不能省
+
+① **能力探测而非写死** —— 模拟器与旧基础库可能不认这个 options，
+`createWorker` 直接抛就会把整条链路搞挂。那比慢得多得多。
+
+② 🔴 **必须有 `onProcessKilled` 才开** —— 这是最关键的一条。
+官方明说实验 worker 会被系统回收；而**没有回收通知时，这次回收对我们完全不可见**
+（`postMessage` 不会回来，也不会触发 `error`/`fatal`），在飞任务会一直挂到预算超时，
+`state` 还卡在 `parsing`。⇒ 宁可开慢的，也不开看不见的。
+
+③ **只对 iOS 开** —— 官方只在 iOS 上说明了这个差异（"实验 worker 的 JS 运行效率比
+非实验 worker 提升数倍"），别处没有依据，不乱开。
+
+#### 1.29.3 为什么把「实际用上的模式」做成可读量
+
+`bridge.getWorkerMode()` → 所有走桥的测试项摘要里都带 `worker=standard|experimental`，
+并在真的开启时打一条 `console.warn`。
+
+理由很实际：这一轮的全部结论都取决于「实验 Worker 到底开没开」。
+如果它只是个内部实现细节，报告里没有这个量，那么**任何数字都无法解释** ——
+分不清是「没开所以慢」还是「开了但也没快」。模拟器上实测读到 `worker=standard`
+（门控按设计生效：模拟器的 platform 不是 ios）。
+
+#### 1.29.4 ⚠️ 未验证：这只是把开关打开，**没有任何性能或稳定性结论**
+
+开关本身已经在模拟器两套套件里全绿（`worker=standard`，18 项注册表不变），
+但那**只证明改动没破坏现有行为**。以下全部未验证：
+
+- 真机上 `workerMode` 到底是不是 `experimental`（取决于 SDK 版本与实现是否提供 `onProcessKilled`）；
+- 如果是，iOS 上的 `getVolume` ops/s 与 `import` 耗时是否真的变化、变化多少；
+- GL13035 / 06L 是否还死在 ≈39 s —— **墙钟上限若来自「标准 worker 非真并行导致冻结」，
+  开了实验 worker 之后它应当消失；若仍然存在，说明我们对上限的猜测是错的。**

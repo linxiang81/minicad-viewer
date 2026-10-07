@@ -112,6 +112,9 @@ async function kernelLoadTest({ onStage } = {}) {
       ok: true,
       ms,
       wire: bridge.getWire(),
+      // 实验 Worker 开没开（§1.28）。真机上「开没开」必须可读，否则报告里没有这个量，
+      // 而这一轮的全部结论都取决于它 —— 靠猜的话数字没法解释。
+      workerMode: bridge.getWorkerMode(),
       state: bridge.getState(),
       kernel: bridge.getDiagnostics(),
       note: 'kernel-ready 的 instantiateMs/secondaryLoaded/placeholderCalls 见 kernel 字段',
@@ -160,6 +163,9 @@ async function parseSmokeTest({ sampleKey = 'box.step', onStage } = {}) {
       ok,
       initMs, parseMs,
       wire: bridge.getWire(),
+      // 实验 Worker 开没开（§1.28）。真机上「开没开」必须可读，否则报告里没有这个量，
+      // 而这一轮的全部结论都取决于它 —— 靠猜的话数字没法解释。
+      workerMode: bridge.getWorkerMode(),
       measures: ms,
       metadata: (res && res.metadata) || null,
       checks,
@@ -199,6 +205,9 @@ async function dwgSmokeTest({ sampleKey = 'plan.dwg', onStage } = {}) {
       solids: ((res && res.metadata) || {}).solids,
       shapeType: ms.shapeType,
       wire: bridge.getWire(),
+      // 实验 Worker 开没开（§1.28）。真机上「开没开」必须可读，否则报告里没有这个量，
+      // 而这一轮的全部结论都取决于它 —— 靠猜的话数字没法解释。
+      workerMode: bridge.getWorkerMode(),
       note: 'entityCount>0 即线框几何可用；solids>0 会弹 3D 实体提示',
     };
   } catch (e) {
@@ -228,7 +237,7 @@ async function memoryProbe({ mode = 'grow', targetMB = 64, iterations = 20000, s
     if (mode === 'grow') out = await bridge.growProbe(targetMB);
     else if (mode === 'churn') out = await bridge.churnProbe(text, iterations, 'release', timeBudgetMs);
     else out = await bridge.spinProbe(text, seconds);
-    return { ok: true, mode, ms: Date.now() - t0, result: out, wire: bridge.getWire() };
+    return { ok: true, mode, ms: Date.now() - t0, result: out, wire: bridge.getWire(), workerMode: bridge.getWorkerMode() };
   } catch (e) {
     return {
       ok: false, mode, ms: Date.now() - t0,
@@ -295,6 +304,9 @@ async function benchProbeTest({ sampleKey = 'box.step', ms = 3000, call = 'getVo
       heartbeatDurationMs: hb ? hb.durationMs : null,
       result: out,
       wire: bridge.getWire(),
+      // 实验 Worker 开没开（§1.28）。真机上「开没开」必须可读，否则报告里没有这个量，
+      // 而这一轮的全部结论都取决于它 —— 靠猜的话数字没法解释。
+      workerMode: bridge.getWorkerMode(),
     };
   } catch (e) {
     return {
@@ -362,6 +374,9 @@ async function measureKnifeTest({ sampleKey = '1.STEP', onStage } = {}) {
       ok: hasBoth,
       initMs, parseMs,
       wire: bridge.getWire(),
+      // 实验 Worker 开没开（§1.28）。真机上「开没开」必须可读，否则报告里没有这个量，
+      // 而这一轮的全部结论都取决于它 —— 靠猜的话数字没法解释。
+      workerMode: bridge.getWorkerMode(),
       stages,
       importMs: byName.import,
       measureMs: byName.measure,
@@ -486,6 +501,9 @@ async function bigFileImportTest({ match = 'GL13035', budgetMs = 240000 } = {}) 
       initMs, parseMs, importMs: byName.import,
       stages,
       wire: bridge.getWire(),
+      // 实验 Worker 开没开（§1.28）。真机上「开没开」必须可读，否则报告里没有这个量，
+      // 而这一轮的全部结论都取决于它 —— 靠猜的话数字没法解释。
+      workerMode: bridge.getWorkerMode(),
       error: byName.import != null ? null : '未取到 import 的 stages：' + JSON.stringify(byName),
     };
   } catch (e) {

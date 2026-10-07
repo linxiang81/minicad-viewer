@@ -32,6 +32,8 @@ function fmtResult(r) {
   if (r.initMs != null) parts.push('init ' + r.initMs + 'ms');
   if (r.parseMs != null) parts.push('parse ' + r.parseMs + 'ms');
   if (r.wire) parts.push('wire=' + r.wire);
+  // 实验 Worker 开没开（§1.28）：真机报告里没这一项就不知道数字该怎么解释。
+  if (r.workerMode) parts.push('worker=' + r.workerMode);
   if (r.kernel) parts.push('kernel=' + JSON.stringify(r.kernel).slice(0, 120));
   if (r.measures) parts.push('measures=' + JSON.stringify(r.measures).slice(0, 160));
   // 分段耗时：iOS 上「慢在哪一段」只有这里能看到。少了它，账本里只剩 parse 总数，
