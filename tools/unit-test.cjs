@@ -928,14 +928,23 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const t1 = samples['1.STEP'];
   ok('R-KNIFE 1.STEP 已内嵌到 assets/samples.js', !!t1 && typeof t1.text === 'string',
     t1 ? 'len=' + t1.text.length : 'missing');
-  // 逐字节嵌入的判据：生产读法是 readFileBuffer + bytesToText（latin1 映射），
-  // 源文件 68,985 字节里含 146 个 GB2312 高位字节。若被当成 utf8 解码，
-  // 长度会变成 68,948 —— 这个差值就是「编码走错」的唯一可观测信号。
-  ok('R-KNIFE 1.STEP 按 latin1 逐字节嵌入（长度=字节数 68985，utf8 解码会得到 68948）',
-    !!t1 && t1.text.length === 68985, t1 ? 'len=' + t1.text.length : 'missing');
-  ok('R-KNIFE 1.STEP 的 146 个高位字节未被吞（编码往返的第二个判据）',
-    !!t1 && [...t1.text].filter((c) => c.charCodeAt(0) > 127).length === 146,
-    t1 ? 'nonAscii=' + [...t1.text].filter((c) => c.charCodeAt(0) > 127).length : 'missing');
+  // ⚠️ 这三条的数字在 2026-10-07 反转过一次。上一版按 latin1（字节→charCode）内嵌，
+  // 并在注释里声称「与生产 readFileBuffer + bytesToText 完全一致」——**那句话是错的**：
+  // bytesToText 是宽松 **UTF-8** 解码器（非法序列 → U+FFFD），不是 latin1。
+  // 1.STEP 含 146 个 GB2312 高位字节，于是两种读法给出可区分的三个数：
+  //     原始字节 68,985 │ 生产读法 68,948（72 个 U+FFFD）│ latin1 68,985（0 个 U+FFFD）
+  // 几何数值两边一致（差异只落在中文实体名/头部），所以错误**没被测量发现**，
+  // 只在回头核对「测试路径 ≡ 生产路径」这个前提时才暴露。
+  // ⇒ 「测试路径 ≡ 生产路径」不能靠注释声明，要靠**用生产那个函数生成内嵌文本**。
+  ok('R-KNIFE 1.STEP 内嵌长度 = 生产读法长度 68948（latin1 会得到 68985）',
+    !!t1 && t1.text.length === 68948, t1 ? 'len=' + t1.text.length : 'missing');
+  ok('R-KNIFE 1.STEP 含 72 个 U+FFFD（bytesToText 的签名；latin1 一个都没有）',
+    !!t1 && [...t1.text].filter((c) => c.charCodeAt(0) === 0xFFFD).length === 72,
+    t1 ? 'uFFFD=' + [...t1.text].filter((c) => c.charCodeAt(0) === 0xFFFD).length : 'missing');
+  // 整段内容的强钉：任一字节被改动都会翻掉它，比逐项统计更难蒙混。
+  ok('R-KNIFE 1.STEP 内嵌内容 FNV-1a = 0xeef5df08（生产读法的输出）',
+    !!t1 && (() => { let h = 0x811c9dc5; for (let i = 0; i < t1.text.length; i++) { h ^= t1.text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h === 0xeef5df08; })(),
+    t1 ? 'fnv=0x' + (() => { let h = 0x811c9dc5; for (let i = 0; i < t1.text.length; i++) { h ^= t1.text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16); })() : 'missing');
   ok('R-KNIFE 1.STEP 是完整 STEP（头尾标记齐全，截断的样本会安静地解析出半个模型）',
     !!t1 && t1.text.indexOf('ISO-10303-21;') === 0 && /END-ISO-10303-21;\s*$/.test(t1.text),
     t1 ? JSON.stringify(t1.text.slice(0, 16)) : 'missing');
