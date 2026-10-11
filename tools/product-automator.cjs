@@ -1,5 +1,5 @@
 // product-automator.cjs — 产品 DevTools 自动化验证
-//   启动 IDE 自动化端口 → reLaunch welcome → 调用 onLoadSample 加载示例 →
+//   启动 IDE 自动化端口 → reLaunch welcome → goTestPage 进测试页 → 调用 onLoadSample 加载示例 →
 //   轮询 viewer.data 直到 ready/error → 断言 triangleCount/edgeCount 与 golden 一致。
 // 用法: node tools/product-automator.cjs [--sample box.step] [--sample box.brep]
 const { spawn } = require('child_process');
@@ -74,6 +74,11 @@ const GOLDEN = {
       await mini.reLaunch('/pages/welcome/index');
       await sleep(2500);
       let p = await mini.currentPage();
+      // 示例入口已从首页迁至测试页（测试页有同名同实现 onLoadSample）：先经首页 goTestPage 进测试页再调
+      await p.callMethod('goTestPage');
+      await sleep(1500);
+      p = await mini.currentPage();
+      if (!/pages\/test/.test(p.path || '')) { rec.error = '未进入测试页: ' + p.path; out.samples.push(rec); console.log('  FAIL: no test page'); continue; }
       // 触发加载示例
       for (let attempt = 0; attempt < 8; attempt++) {
         try { await p.callMethod('onLoadSample', { currentTarget: { dataset: { key: sample } } }); break; }
@@ -269,6 +274,12 @@ const GOLDEN = {
       await mini.reLaunch('/pages/welcome/index');
       await sleep(2500);
       let p = await mini.currentPage();
+      // onForwardTest 已随示例入口迁至测试页：同样经 goTestPage 进测试页再调
+      await p.callMethod('goTestPage');
+      await sleep(1500);
+      p = await mini.currentPage();
+      if (!/pages\/test/.test(p.path || '')) { frec.error = '未进入测试页: ' + p.path; out.samples.push(frec); console.log('  FORWARD FAIL: no test page'); }
+      else {
       for (let a = 0; a < 8; a++) {
         try { await p.callMethod('onForwardTest'); break; }
         catch (e) {
@@ -292,6 +303,7 @@ const GOLDEN = {
         frec.ok = !!(data.ready && data.triangleCount === 12 && data.sourceText === '聊天文件' && diag && diag.forward);
         console.log(`  forward: ready=${data.ready} tri=${data.triangleCount} source=${data.sourceText} forward=${JSON.stringify(diag && diag.forward)} => ${frec.ok ? 'FORWARD PASS' : 'FORWARD FAIL'}`);
       } else { frec.error = 'no viewer data'; console.log('  FORWARD FAIL: no data'); }
+      }
     } catch (e) { frec.error = e.message; console.log('  FORWARD FAIL:', e.message); }
     out.samples.push(frec);
   }

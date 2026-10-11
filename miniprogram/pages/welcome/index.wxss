@@ -14,6 +14,3 @@
 .tag { font-size: 22rpx; color: var(--accent-2); border: 2rpx solid var(--accent); padding: 2rpx 14rpx; border-radius: 999rpx; }
 .meta { font-size: 24rpx; }
 .empty { padding: 40rpx 8rpx; text-align: center; }
-.samples { display: flex; gap: 18rpx; flex-wrap: wrap; }
-.sample { flex: 1 1 40%; text-align: center; color: var(--fg); font-size: 26rpx; }
-.sample.dev { margin-top: 18rpx; flex: 1 1 100%; color: var(--accent-2); }

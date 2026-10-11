@@ -1,16 +1,9 @@
 // welcome — 首页：文件历史 + 选文件入口（F1.3 / F2）
 const history = require('../../core/history');
-const { pickFile, saveToUserData, writeBufferToUserData, detectFormat, UnsupportedError } = require('../../core/file-intake');
-const samples = require('../../assets/samples');
+const { pickFile, saveToUserData, UnsupportedError } = require('../../core/file-intake');
 const debug = require('../../core/debug');
 const log = require('../../core/log');
 const feedback = require('../../core/feedback');
-
-function strToBuf(s) {
-  const a = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 0xff;
-  return a.buffer;
-}
 
 // 文件接收失败埋点（约束 #5：真机 readFile 不回调 / permission denied）。只记格式与分类，不记文件名。
 function fileReadEvent(phase, ext, e) {
@@ -63,55 +56,7 @@ Page({
     }
   },
 
-  async onLoadSample(e) {
-    const key = e.currentTarget.dataset.key;
-    const s = samples[key];
-    if (!s) return this.toast('示例不可用');
-    this.setData({ loading: true });
-    let format = '';
-    try {
-      format = detectFormat('.' + key.split('.').pop());
-      const name = key.replace(/\./g, '_') + '.' + format;
-      let buf;
-      if (s.text != null) buf = strToBuf(s.text);
-      else if (s.b64) buf = wx.base64ToArrayBuffer(s.b64);
-      else throw new Error('示例数据缺失');
-      const { savedPath } = await writeBufferToUserData(buf, name, format);
-      history.add({ name, format, size: buf.byteLength, ts: Date.now(), savedPath });
-      wx.navigateTo({ url: this.viewerUrl(savedPath, name, format, buf.byteLength, 'sample') });
-    } catch (err) {
-      this.toast(err.message || '加载示例失败');
-      fileReadEvent('write', format, err);
-    } finally {
-      this.setData({ loading: false });
-      this.refresh();
-    }
-  },
-
-  // dev：模拟「聊天素材打开（scene=1173）」链路 —— 把示例写成临时文件并注入 forwardMaterial
-  async onForwardTest() {
-    this.setData({ loading: true });
-    try {
-      const s = samples['box.step'];
-      const buf = strToBuf(s.text);
-      const { savedPath } = await writeBufferToUserData(buf, 'fwd.step', 'step');
-      const app = getApp();
-      app.globalData.forwardMaterial = {
-        type: 'application/step',
-        name: 'fwd.step',
-        path: savedPath,
-        size: buf.byteLength,
-      };
-      wx.reLaunch({ url: '/pages/viewer/index' });
-    } catch (e) {
-      this.toast(e.message || '模拟转发失败');
-    } finally {
-      this.setData({ loading: false });
-      this.refresh();
-    }
-  },
-
-  // dev：进入独立测试页（测试项注册在 core/worker-tests.js，便于后续扩展）
+  // dev：进入独立测试页（示例模型与模拟转发已迁至测试页；测试项注册在 core/worker-tests.js）
   goTestPage() {
     wx.navigateTo({ url: '/pages/test/index' });
   },

@@ -30,9 +30,13 @@ const ok = (name, cond, extra) => {
   mini.on('exception', (e) => logs.push('[exception] ' + JSON.stringify(e)));
 
   // 正常加载 box.step（延迟 renderer + await close 的新流程）
+  // 示例入口已从首页迁至测试页：经首页 goTestPage 进测试页再调 onLoadSample
   await mini.reLaunch('/pages/welcome/index');
   await sleep(2500);
   let p = await mini.currentPage();
+  await p.callMethod('goTestPage');
+  await sleep(1500);
+  p = await mini.currentPage();
   for (let a = 0; a < 8; a++) {
     try { await p.callMethod('onLoadSample', { currentTarget: { dataset: { key: 'box.step' } } }); break; }
     catch (e) {
