@@ -1660,6 +1660,24 @@ __pickCompareOldNew(limit) {
   // ⚠️ 这仍然是**判据**，不是修复。是否要用它修正精确率口径，
   //    取决于本轮量出来的 ambiguous 占比 —— 若占比极高，说明「92%」这类数字
   //    本身就掺了不可判定的样本，需要一并说明而不是假装是精确率。
+  // 共享顶点歧义 + 遮挡正确性审计（**统一口径**，取代分别用两个探针复核）
+  //
+  // ⚠️ 这段曾经有过一个严重错误：歧义审计只排除了「共享顶点无解」，
+  //    却**从未判断目标边是否被实体面遮挡** ⇒ 遮挡模式下被正确剔除的**背边**
+  //    全被记成 wrongReal。于是出现了自相矛盾的两个读数：
+  //      __pickOcclusionBlame  ⇒ front wrong=170，其中 150(88%) 是「目标边本就在背后」
+  //      __pickAmbiguityAudit  ⇒ front/interior wrongReal=150（判为「真实缺陷」）
+  //    同一批样本，两个探针给出互斥的归因。
+  //    ⇒ **任何"审计未选中"的口径，都必须同时区分「歧义」与「被挡」两件事**，
+  //      只拆一层会把下一层重新混进来。下面四类互斥且穷尽：
+  //
+  //      exact          选中目标边
+  //      miss           什么都没选中
+  //      wrongAmbiguous 选错，且该点两条边屏幕距离都≈0 ⇒ 判据无唯一解（不可判定）
+  //      wrongBehind    选错，且目标边本就在射线首个命中面之后 ⇒ **正确剔除**
+  //      wrongReal      选错，且目标边既无歧义也未被挡 ⇒ 真实缺陷
+  //
+  // 只有 wrongReal 才是「该修的东西」。
   __pickAmbiguityAudit(samplesPerEdge, edgeLimit, viewName, interiorOnly, ignoreOcc) {
     if (!this.viewer || !this.parsed) return { err: 'no viewer' };
     const edges = (this.parsed && this.parsed.edges) || [];
@@ -1674,8 +1692,10 @@ __pickCompareOldNew(limit) {
     //   ⚠️ 两组数字都要保留：内点数是用户实际手感，端点数暴露共享顶点密度。
     const tLo = interiorOnly ? 0.15 : 0;
     const tHi = interiorOnly ? 0.85 : 1;
-    let exact = 0, wrongAtVertex = 0, wrongAmbiguous = 0, wrongReal = 0, miss = 0;
+    let exact = 0, wrongBehind = 0, wrongAmbiguous = 0, wrongReal = 0, miss = 0;
     const realSamples = [];
+    const R = this.viewer.getOrbitRadius ? this.viewer.getOrbitRadius() : 100;
+    const slop = Math.max(1e-4, R * 0.2);
     for (let i = 0; i < limit; i++) {
       for (let k = 0; k < N; k++) {
         const t = tLo + (tHi - tLo) * (k / (N - 1));
@@ -1685,33 +1705,45 @@ __pickCompareOldNew(limit) {
         const res = this.viewer.pickEdgeDetail(px, py, { ignoreOcclusion: ignoreOcc });
         if (!res || res.edgeIndex < 0) { miss++; continue; }
         if (res.edgeIndex === i) { exact++; continue; }
-        const atVertex = !interiorOnly && (k === 0 || k === N - 1);
-        if (!atVertex) { wrongReal++; if (realSamples.length < 10) realSamples.push({ edge: i, k, picked: res.edgeIndex }); continue; }
-        // 端点样本：目标边在该点的 d² 与胜出边的 d² 都是 0 ⇒ 屏幕上不可分辨
+
+        // ① 先判「是否歧义」：目标边在��点的 d² 与胜出边的 d² 都≈0 ⇒ 屏幕上不可分辨。
+        //    注意：**内点也可能歧义** —— 相邻边在屏幕上贴合到亚像素时同样无唯一解，
+        //    所以这里不能靠 k===0 判定，必须实测 d²。
         const rr = this.viewer.edgeRange(i);
-        let tD2 = null;
+        let tD2 = null, tDepth = null;
         if (rr) {
           const [start, count] = rr;
-          let best = Infinity;
+          let best = Infinity, bestDepth = null;
           for (let q = 0; q < count; q++) {
             const r = this.viewer.__segNearestFor(px, py, start + q);
-            if (r && r.d2 < best) best = r.d2;
+            if (r && r.d2 < best) { best = r.d2; bestDepth = r.depth; }
           }
-          tD2 = best;
+          tD2 = best; tDepth = bestDepth;
         }
         const winD2 = res.screenDistPx * res.screenDistPx;
-        // 两条边在屏幕上重合到亚像素内 → 判据无唯一解
-        if (tD2 != null && tD2 <= 1e-6 && winD2 <= 1e-6) wrongAmbiguous++;
-        else wrongAtVertex++;
+        if (tD2 != null && tD2 <= 1e-6 && winD2 <= 1e-6) { wrongAmbiguous++; continue; }
+
+        // ② 再判「是否被挡」：目标边本就在射线首个命中面之后 ⇒ 剔除它是正确行为。
+        //    穿透模式下没有剔除发生，此时 behind 不该算作失败的一部分 ——
+        //    穿透选中别的边只可能是「更近的另一条边在屏幕上更贴」，那是正常的歧义/覆盖。
+        if (ignoreOcc === false) {
+          const probe = this.viewer.frontSurfaceProbe(px, py);
+          const front = probe ? probe.depth : null;
+          if (front != null && tDepth != null && tDepth > front + slop) { wrongBehind++; continue; }
+        }
+
+        // ③ 都不成立 ⇒ 真实的过度剔除 / 拾取缺陷（唯一该修的东西）
+        wrongReal++;
+        if (realSamples.length < 10) realSamples.push({ edge: i, k, picked: res.edgeIndex, tD2, winD2, tDepth });
       }
     }
-    const total = exact + wrongAtVertex + wrongAmbiguous + wrongReal + miss;
-    const wrongTotal = wrongAtVertex + wrongAmbiguous + wrongReal;
+    const total = exact + wrongBehind + wrongAmbiguous + wrongReal + miss;
+    const wrongTotal = wrongBehind + wrongAmbiguous + wrongReal;
     return {
       view: viewName || 'iso', interiorOnly: !!interiorOnly, tRange: [tLo, tHi],
       mode: ignoreOcc === false ? 'cull' : 'thru',
       total, exact, miss,
-      wrongAtVertex, wrongAmbiguous, wrongReal,
+      wrongBehind, wrongAmbiguous, wrongReal,
       // 残余失败里「几何上无唯一解」的占比 —— 越高说明精确率口径本身需要说明
       ambiguousShare: wrongTotal ? wrongAmbiguous / wrongTotal : 0,
       // 只计「可判定」样本后的精确率

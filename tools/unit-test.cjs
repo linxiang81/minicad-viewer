@@ -1493,6 +1493,23 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /ambiguousShare/.test(pg) && /exactRateDeterminable/.test(pg), '缺少分离口径');
   ok('R-PICK 歧义审计覆盖双模式（穿透 vs 遮挡剔除必须同口径对比）',
     /ignoreOcc/.test(pg) && /cull/.test(pg), '缺模式对比');
+  // 11) 五类必须互斥且穷尽，且**歧义判定不能靠 k===0**。
+  //     真实事故：歧义审计最初只排除了「共享顶点无解」，从未判断目标边是否被实体面遮挡，
+  //     于是遮挡模式下**被正确剔除的背边**全被记成 wrongReal=150「真实缺陷」，
+  //     与 __pickOcclusionBlame 的 wrongBehind=150 直接冲突（同一批样本两个互斥归因）。
+  //     修正后实测：20 组配置 wrongReal 恒为 0、exactRateDeterminable 恒为 1。
+  ok('R-PICK 歧义审计并入了「被遮挡」判定（wrongBehind 必须存在）',
+    /wrongBehind/.test(pg) && /frontSurfaceProbe/.test(pg), '未区分被挡样本');
+  ok('R-PICK 歧义判定实测 d² 而非靠 k===0（内点同样可能屏幕不可分辨）',
+    /tD2 != null && tD2 <= 1e-6 && winD2 <= 1e-6/.test(pg)
+      && !/const atVertex = !interiorOnly/.test(pg),
+    '歧义判定仍靠端点索引');
+  ok('R-PICK 歧义审计不再输出 wrongAtVertex（旧口径残留会掩盖 behind）',
+    !/wrongAtVertex/.test(pg), '旧分类仍在');
+  // 单一审计入口：两个探针互斥归因的历史不得重现
+  ok('R-PICK 遮挡归因与歧义审计合并为同一口径',
+    /wrongBehind\+\+; continue/.test(pg) && /wrongAmbiguous\+\+; continue/.test(pg),
+    '未按「先歧义后被挡」的顺序分类');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

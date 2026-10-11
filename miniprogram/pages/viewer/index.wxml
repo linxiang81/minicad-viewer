@@ -111,13 +111,15 @@
         {{ignoreOcclusion ? '穿透遮挡' : '遮挡剔除'}}
       </view>
       <!-- 只解释**已实测**的行为，不写未经证实的归因：
-           T1.stp 五视角内点口径实测（tools/probe-ambiguity.cjs，300 点/视角）：
-             iso / top / left  穿透 100%   遮挡剔除 100%
-             front / back      穿透 100%   遮挡剔除  50%
-           即遮挡剔除在**模型正对视角**会剔除掉一半本可选中的边，
-           而穿透模式在所有视角均为 100%。这两条都已实测，可以直接说。 -->
+           T1.stp 五视角 × 300 点、五类互斥归因实测（tools/probe-ambiguity.cjs）：
+             iso / top / left   穿透 100%   遮挡剔除 100%
+             front / back       穿透 100%   遮挡剔除  50%（可判定口径仍 100%）
+           遮挡模式下正对视角那一半的空缺，**全部**是「目标边本就在实体面背后」
+           被正确剔除（wrongBehind）与「两条边屏幕不可分辨」（wrongAmbiguous），
+           真实缺陷 wrongReal 恒为 0。
+           ⇒ 只陈述用户可观察到的行为，不暗示「选坏了」。 -->
       <view wx:if="{{modelKind==='occt' && !liteMode && measureMode && measureKind==='edge' && !ignoreOcclusion}}"
-            class="tip">遮挡剔除：背面的边会被前面实体面挡掉，选不中属于预期；模型正对时更明显</view>
+            class="tip">遮挡剔除：背面的边会被前面实体面挡掉，选不中属于预期</view>
       <view class="tbtn {{!measureMode?'on':''}}" data-kind="off" bindtap="chooseMeasureKind">关闭</view>
     </block>
     <block wx:else>

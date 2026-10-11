@@ -50,8 +50,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           out.rows.push(r);
           console.log(v + '/' + r.mode + ' => ' + JSON.stringify({
             total: r.total, exact: r.exact, miss: r.miss,
-            wrongAtVertex: r.wrongAtVertex, wrongAmbiguous: r.wrongAmbiguous, wrongReal: r.wrongReal,
-            exactRateRaw: r.exactRateRaw,
+            wrongBehind: r.wrongBehind, wrongAmbiguous: r.wrongAmbiguous, wrongReal: r.wrongReal,
+            exactRateRaw: r.exactRateRaw, exactRateDeterminable: r.exactRateDeterminable,
           }));
         }
       }
