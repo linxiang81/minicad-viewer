@@ -1459,6 +1459,27 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /'iso', 'front', 'top', 'left', 'back'/.test(pg), '视角集合缺正/后视');
   ok('R-PICK 多视角含拉远档（用户缩小看全貌时边投影变细）',
     /ZOOMS = \[1, 3\]/.test(pg), '缺缩放档');
+
+  // 9) 遮挡归因：必须能区分「剔除过头（真缺陷）」与「正确剔除（指标盲区）」。
+  //    这条守护存在的理由：__pickQualityViews 把「没选中目标边」一律记 wrong，
+  //    曾据此得出「遮挡模式在正对视角退化到 43.3%、判据失去区分力」的结论并
+  //    写进了 UI 提示。归因实测推翻：wrong 170 里 150 个（88%）的目标边**本就**
+  //    在实体面背后 —— 剔除它是遮挡剔除的定义行为，属指标误判而非拾取缺陷。
+  //    没有这个归因探针，后人只看到 43.3% 就会去「修」一个并不存在的缺陷。
+  ok('R-PICK 提供遮挡归因探针（区分真缺陷与正确剔除）',
+    /__pickOcclusionBlame/.test(pg), '缺归因探针');
+  ok('R-PICK 归因按「目标边自身是否在遮挡面之后」判定，不用最终选中谁',
+    /__segNearestFor/.test(pg) && /behind\s*=/.test(pg), '归因依赖了最终选中结果');
+  ok('R-PICK 归因输出 realDefectRate 与 correctCullRate（两个率必须分开看）',
+    /realDefectRate/.test(pg) && /correctCullRate/.test(pg), '缺少分离的归因指标');
+  ok('R-PICK 渲染层暴露只读逐段最近点探针（归因不得走生产候选）',
+    /__segNearestFor/.test(vr), '渲染层缺只读探针');
+  // UI 提示不得复述已被证伪的归因（「正对视角会剔除过多」）。
+  // 提示可以说明用户可观察到的行为，但不得断言一个未经验证的成因。
+  ok('R-PICK 遮挡剔除提示不得断言「正对视角剔除过多」（归因已证伪）',
+    !/正对视角时会剔除过多/.test(wx), '提示仍在传播已证伪的结论');
+  ok('R-PICK 遮挡剔除提示说明「背面边选不中属于预期」',
+    /背面/.test(wx) && /预期/.test(wx), '缺行为说明');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

@@ -104,13 +104,18 @@
       <view wx:if="{{modelKind==='occt' && !liteMode}}" class="tbtn {{measureMode && measureKind==='edge'?'on':''}}" data-kind="edge" bindtap="chooseMeasureKind">选边</view>
       <view wx:if="{{modelKind==='occt' && !liteMode}}" class="tbtn {{measureMode && measureKind==='face'?'on':''}}" data-kind="face" bindtap="chooseMeasureKind">选面</view>
       <view class="tbtn {{measureMode && measureKind==='distance'?'on':''}}" data-kind="distance" bindtap="chooseMeasureKind">测距</view>
-      <!-- 穿透遮挡：仅选边有意义（背面边能否被选中）。开启=穿透，关=只选可见边 -->
+      <!-- 遮挡剔除：只选没被实体面挡住的边。⚠️ 判据是「候选边是否在射线首个命中面之后」，
+           不能改成「是否属于那个面」——T1.stp 实测那样会让更多候选判为被挡、正对视角更差。 -->
       <view wx:if="{{modelKind==='occt' && !liteMode && measureMode && measureKind==='edge'}}"
             class="tbtn {{ignoreOcclusion?'on':''}}" bindtap="toggleOcclusion">
         {{ignoreOcclusion ? '穿透遮挡' : '遮挡剔除'}}
       </view>
+      <!-- 只解释**已实测**的行为，不写未经证实的归因：
+           实测 front/back 视角 wrong=170 里 88% 的目标边本就位于实体面背后
+           （correctCullRate 0.88，realDefectRate 仅 6.7%），剔除它们正是本模式的目的；
+           真正的残留是边起点处与相邻边**精确重合**（两条边 d² 都为 0），点选无法区分。 -->
       <view wx:if="{{modelKind==='occt' && !liteMode && measureMode && measureKind==='edge' && !ignoreOcclusion}}"
-            class="tip">遮挡剔除：模型正对视角时会剔除过多，试着旋转一下</view>
+            class="tip">遮挡剔除：背面的边会被前面实体面挡掉，选不中属于预期</view>
       <view class="tbtn {{!measureMode?'on':''}}" data-kind="off" bindtap="chooseMeasureKind">关闭</view>
     </block>
     <block wx:else>

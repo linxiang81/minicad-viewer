@@ -1047,6 +1047,15 @@ getOrbitRadius() { return orbit.radius; },
     },
     projectScreen(x, y, z) { const p = projectToScreen(x, y, z); return p; },
     pointSegDist2(px, py, ax, ay, bx, by) { return pointSegDist2(px, py, ax, ay, bx, by); },
+    // 诊断：指定某一条线段上离点击点最近的点的屏幕距离²与相机距离。
+    // 为什么单独暴露：遮挡归因需要「只看**目标边自己**那一段的深度」，
+    // 不能让 pickEdgeDetail 的全局最优候选代答——那会把「别的边挡住了」
+    // 误读成「这条边很深」。返回新对象（诊断路径不在点击热路径上）。
+    __segNearestFor(px, py, segIndex) {
+      refreshPickMatrix();
+      const r = segNearest(px, py, segIndex);
+      return { d2: r.d2, depth: r.depth, screenLen: r.screenLen };
+    },
     setMeasurePoints, clearMeasure,
     touchStart, touchMove, touchEnd,
     resize, getInfo, dispose, probeRender,

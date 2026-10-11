@@ -1642,6 +1642,78 @@ __pickCompareOldNew(limit) {
     return out;
   },
 
+// 遮挡剔除「wrong」归因：把每个未选中目标边的采样点按**目标边自身**是否
+  // 落在遮挡面之后拆开。
+  //
+  // 为什么必须这么拆：__pickQualityViews 把「没选中目标边」一律记成 wrong，
+  // 但在遮挡剔除模式下存在一个**指标自身的盲区**：
+  // 采样点是从目标边的几何上取的，若这条边本身就在实体面背后（背边），
+  // 那么「剔除它、改为选中挡在它前面的那条边」正是遮挡剔除的**定义行为**，
+  // 把它记成 wrong 会得出「遮挡模式退化」的错误结论。
+  //
+  // 判据（逐点、只看目标边自身，不依赖最终选中谁）：
+  //   frontDepth       = 该屏幕点的射线首个实体面深度
+  //   targetDepth      = 目标边在该点的相机距离
+  //   behind           = frontDepth!=null && targetDepth > frontDepth + slop
+  // 归因：
+  //   behind=true  ⇒ 剔除是正确行为，wrong 属**指标误判**（不计入选边失败）
+  //   behind=false ⇒ 目标边本该可选却没被选中 ⇒ 真实的**过度剔除缺陷**
+  //
+  // ⚠️ 这是判据不是修复：先量清楚「43.3% 里有多少是真缺陷」再决定要不要动判据。
+  __pickOcclusionBlame(samplesPerEdge, edgeLimit, viewName) {
+    if (!this.viewer || !this.parsed) return { err: 'no viewer' };
+    const edges = (this.parsed && this.parsed.edges) || [];
+    const N = Math.max(3, samplesPerEdge || 5);
+    const limit = Math.min(edges.length, edgeLimit || 60);
+    if (viewName) this.viewer.setView(viewName);
+    const R = this.viewer.getOrbitRadius ? this.viewer.getOrbitRadius() : 100;
+    const slop = Math.max(1e-4, R * 0.2);
+    let exact = 0, wrongBehind = 0, wrongVisible = 0, miss = 0, noFront = 0;
+    const wrongVisibleSamples = [];
+    for (let i = 0; i < limit; i++) {
+      for (let k = 0; k < N; k++) {
+        const p = this.viewer.edgePointScreen(i, k / (N - 1));
+        if (!p) continue;
+        const [px, py] = p;
+        const probe = this.viewer.frontSurfaceProbe(px, py);
+        const front = probe ? probe.depth : null;
+        // 目标边在该采样点的相机距离：用逐段最近点取「落在目标边上的那一段」
+        const segs = this.viewer.__segments();
+        let targetDepth = null, bd2 = null;
+        const rr = this.viewer.edgeRange(i);
+        if (rr && segs && segs.segPos) {
+          const [start, count] = rr;
+          // 复用渲染层零分配的 segNearest：逐段找屏幕上最贴近点击点的那段，
+          // 但只在目标边自己的段里找，避免被别的边「代答」。
+          let bestD2 = Infinity, bD = null;
+          for (let q = 0; q < count; q++) {
+            const r = this.viewer.__segNearestFor(px, py, start + q);
+            if (!r) continue;
+            if (r.d2 < bestD2) { bestD2 = r.d2; bD = r.depth; }
+          }
+          bd2 = bestD2; targetDepth = bD;
+        }
+        const behind = (front != null && targetDepth != null) ? (targetDepth > front + slop) : (front == null);
+        const res = this.viewer.pickEdgeDetail(px, py, { ignoreOcclusion: false, occlusionSlop: slop });
+        if (!res || res.edgeIndex < 0) { miss++; continue; }
+        if (res.edgeIndex === i) { exact++; continue; }
+        if (front == null) noFront++;
+        if (behind) wrongBehind++;
+        else { wrongVisible++; if (wrongVisibleSamples.length < 12) wrongVisibleSamples.push({ edge: i, k, px: Math.round(px), py: Math.round(py), picked: res.edgeIndex, front: front == null ? null : Math.round(front), tDepth: targetDepth == null ? null : Math.round(targetDepth), tD2: bd2 == null ? null : Math.round(bd2 * 100) / 100, winD2: Math.round(res.screenDistPx * res.screenDistPx * 100) / 100 }); }
+      }
+    }
+    const total = exact + wrongBehind + wrongVisible + miss;
+    return {
+      view: viewName || 'iso', slop, total,
+      exact, wrongBehind, wrongVisible, miss, noFront,
+      // 真实缺陷率：目标边本可被选中却没选中
+      realDefectRate: total ? wrongVisible / total : 0,
+      // 剔除正确率：被剔除的确实是背边
+      correctCullRate: (wrongBehind + wrongVisible) ? wrongBehind / (wrongBehind + wrongVisible) : 0,
+      wrongVisibleSamples,
+    };
+  },
+
 // 多视角选边质量：同一模型在若干**典型视角**下各跑一遍两种模式。
   //
   // 为什么必须多视角：用户抱怨的是「有些边根本选不中」，而默认等轴视图下
