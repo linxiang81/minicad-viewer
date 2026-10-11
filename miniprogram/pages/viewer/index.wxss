@@ -39,7 +39,11 @@
 .tbtn.share { line-height: 1.6; margin: 0; }
 .tbtn.share::after { border: none; }
 
-.mpanel { position: absolute; left: 18rpx; right: 18rpx; bottom: calc(120rpx + env(safe-area-inset-bottom)); z-index: 15; background: var(--bg-elev); border: 2rpx solid var(--border); border-radius: 18rpx; padding: 22rpx 24rpx; }
+/* 面板下沿要让开工具栏。默认工具栏 8 个按钮在窄屏折成 2 行，
+   原 120rpx 只够 1 行(103rpx)+17rpx 余量，正好压住第二行。
+   按钮高 = 14*2(padding) + 26*1.5(line-height) + 2*2(border) = 71rpx；
+   2 行工具栏全高 = 16 + 71 + 12(gap) + 71 + 16 = 186rpx，再留 10rpx 呼吸。 */
+.mpanel { position: absolute; left: 18rpx; right: 18rpx; bottom: calc(196rpx + env(safe-area-inset-bottom)); z-index: 15; background: var(--bg-elev); border: 2rpx solid var(--border); border-radius: 18rpx; padding: 22rpx 24rpx; }
 .mph { margin-bottom: 14rpx; }
 .mtitle { color: var(--fg); font-size: 28rpx; font-weight: 600; }
 .mclose { color: var(--fg-dim); font-size: 40rpx; line-height: 1; padding: 0 8rpx; }
