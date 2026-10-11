@@ -74,6 +74,8 @@ Page({
     mode: 'shaded',
     showModes: false, showViews: false, showMeasureMenu: false,
     measureMode: false, measureKind: 'edge',
+    // 选边是否穿透遮挡。默认 true（穿透）= 旧行为；false 时只选未被面挡住的边。
+    ignoreOcclusion: true,
     gridOn: true,
     unit: 'mm',
     theme: 'light',
@@ -597,6 +599,8 @@ Page({
 
   handleTap(x, y) {
     if (!this.viewer || !this.data.ready) return;
+    // 记录最近一次点击（遮挡模式切换后要重投同一个点，让差异立刻可见）
+    this._lastTap = [x, y];
     if (this.data.modelKind === 'dxf') return this.tapLine(x, y);
     if (!this.data.measureMode) return;
     const kind = this.data.measureKind;
@@ -627,7 +631,7 @@ Page({
     // lite 档没有边几何（edges 阶段被跳过）：入口已隐藏，这里再挡一次，
     // 避免残留 UI 变成「点了没反应」的按钮
     if (this.data.liteMode) { this.clearPanel(); return; }
-    const idx = this.viewer.pickEdge(x, y);
+    const idx = this.viewer.pickEdge(x, y, { ignoreOcclusion: this.data.ignoreOcclusion });
     if (idx < 0) { this.clearPanel(); return; }
     const edge = this.parsed.edges[idx];
     if (!edge) { this.clearPanel(); return; }
@@ -710,6 +714,39 @@ Page({
   },
 
   toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },
+
+  // 选边「穿透遮挡」开关：穿透=true 时背面的边也能选中（旧行为，也是选不中/选错的主因）；
+  // 关闭后只选未被面挡住的边。切换后立即重投当前选择，让用户立刻看到差异。
+  toggleOcclusion() {
+    const v = !this.data.ignoreOcclusion;
+    this.setData({ ignoreOcclusion: v });
+    if (this.viewer) {
+      this.viewer.setPickOptions({ ignoreOcclusion: v });
+      // 选中态可能因模式切换失效（被挡的边不再可选），重新拾取当前点
+      if (this.data.edgeInfo && this._lastTap) {
+        const r = this.viewer.pickEdgeDetail(this._lastTap[0], this._lastTap[1], { ignoreOcclusion: v });
+        if (r) this.setHighlightOnly(r.edgeIndex); else this.clearPanel();
+      }
+    }
+  },
+
+  // 只更新高亮（不重算面板文本）：遮挡模式切换后同一条边仍是同一条边
+  setHighlightOnly(idx) {
+    this.viewer.setHighlightEdge(idx);
+    const edge = this.parsed && this.parsed.edges[idx];
+    if (!edge) { this.clearPanel(); return; }
+    this.raw.edge = edge;
+    this.setData({
+      edgeInfo: {
+        type: EDGE_TYPE_ZH[edge.type] || edge.type || '其它',
+        lengthText: fmtLen(edge.length, this.data.unit),
+        v0Text: fmtVec3(edge.vertices && edge.vertices[0], this.data.unit),
+        v1Text: fmtVec3(edge.vertices && edge.vertices[1], this.data.unit),
+        closedText: edge.closed ? '是' : '否',
+      },
+      hasPanel: true,
+    });
+  },
 
   dismissGuide() {
     guide.markSeen();
@@ -1241,6 +1278,53 @@ Page({
       out.push({ i, picked, hit: picked >= 0, exact: picked === i });
     }
     return { items: out, totalMs, maxMs, avgMs: out.length ? totalMs / out.length : 0, edgeCount: out.length };
+  },
+
+  // 选边质量专项：两种遮挡模式各跑一遍，对每条边用**屏幕中点**与**沿线多点采样**做拾取。
+  //
+  // 为什么不能只看 __pickAll 的「命中率」：中点拾取只测「点在边上」，
+  // 测不到「点在边上但选错了旁边那条」这个真实故障（旧实现正是这样）。
+  // 沿线多点采样把每条边拆成若干点，逐点验「拾到的边是否属于该边」，
+  // 于是「选错」与「选不中」被分别计数（exact / wrong / miss）。
+  __pickQuality(samplesPerEdge) {
+    if (!this.viewer || !this.parsed) return { err: 'no viewer' };
+    const N = Math.max(3, samplesPerEdge || 9);
+    const edges = this.parsed.edges || [];
+    const modes = [
+      { key: 'thru', ignoreOcclusion: true },
+      { key: 'cull', ignoreOcclusion: false },
+    ];
+    const res = { edgeCount: edges.length, samplesPerEdge: N, modes: {} };
+    for (const mode of modes) {
+      let total = 0, exact = 0, wrong = 0, miss = 0;
+      const t0 = Date.now();
+      const wrongSamples = [];
+      for (let i = 0; i < edges.length; i++) {
+        const rng = this.viewer.edgeRange ? this.viewer.edgeRange(i) : null;
+        if (!rng) continue;
+        for (let k = 0; k < N; k++) {
+          const p = this.viewer.edgePointScreen(i, k / (N - 1));
+          if (!p) continue;
+          total++;
+          const r = this.viewer.pickEdgeDetail(p[0], p[1], { ignoreOcclusion: mode.ignoreOcclusion });
+          if (!r || r.edgeIndex < 0) { miss++; continue; }
+          if (r.edgeIndex === i) exact++;
+          else {
+            wrong++;
+            if (wrongSamples.length < 12) wrongSamples.push({ want: i, got: r.edgeIndex, at: k, px: +p[0].toFixed(1), py: +p[1].toFixed(1), cands: r.candidates, occl: r.occluded });
+          }
+        }
+      }
+      res.modes[mode.key] = {
+        total, exact, wrong, miss,
+        exactRate: total ? exact / total : 0,
+        wrongRate: total ? wrong / total : 0,
+        missRate: total ? miss / total : 0,
+        ms: Date.now() - t0,
+        wrongSamples,
+      };
+    }
+    return res;
   },
   __pickFaceTest() {
     if (!this.viewer) return { err: 'no viewer' };

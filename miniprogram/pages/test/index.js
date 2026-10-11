@@ -9,7 +9,7 @@
 // 新增测试：在 core/worker-tests.js 的 TESTS 里加一项即可，本页自动出现入口。
 const debug = require('../../core/debug');
 const history = require('../../core/history');
-const { detectFormat, writeBufferToUserData } = require('../../core/file-intake');
+const { detectFormat, writeBufferToUserData, copyLocalToUserData } = require('../../core/file-intake');
 const { createDiag, readTrail, readUnfinishedRun, readWarnings, stampDiag, markRunStart, markRunEnd } = require('../../core/diag');
 const samples = require('../../assets/samples');
 const workerTests = require('../../core/worker-tests');
@@ -109,6 +109,7 @@ Page({
     probeSummary: '',
     restoring: false,
     running: false,
+    localPath: '',
     log: '',
     diagHas: false,
     diagText: '',
@@ -386,6 +387,36 @@ Page({
       wx.reLaunch({ url: '/pages/viewer/index' });
     } catch (e) {
       this.toast((e && e.message) || '模拟转发失败');
+    } finally {
+      this.setData({ running: false });
+    }
+  },
+
+  onLocalPathInput(e) { this.setData({ localPath: e.detail.value }); },
+
+  // 从开发者工具可见的**本地绝对路径**加载一个真实大文件（dev only）。
+  //
+  // 为什么需要它：选边质量只能在**真实装配体**上量（2.7MB / 137 面 / 379 边的
+  // T1.stp 这类「边密集 + 互相遮挡」的模型才有代表性），而
+  //   ① 2.7MB 绝不能内嵌进 assets/samples.js（主包 ≤2MB，AGENTS R3）；
+  //   ② 桌面路径在真机上不存在，所以这只能是**开发者工具**里的 dev 入口。
+  // 落盘后走 USER_DATA_PATH + history.add，与「用户聊天转发一个文件」完全同一条路
+  // —— 于是 viewer / 选边 / 测量全部是生产代码路径，没有任何为测试开的旁门。
+  async onLoadLocalFile(e) {
+    const src = (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.path) || '';
+    if (!src) return this.toast('缺少文件路径');
+    this.setData({ running: true });
+    try {
+      const name = src.split(/[\\/]/).pop() || 'local.step';
+      const format = detectFormat(name);
+      if (!format) return this.toast('不支持的格式：' + name);
+      // copyFile 跨盘符在部分环境失败 → 退回 readFile + write
+      const saved = await copyLocalToUserData(src, name, format);
+      history.add({ name, format, size: saved.size || 0, ts: Date.now(), savedPath: saved.savedPath });
+      this.toast('已载入 ' + name + '，正在打开…', 1600);
+      wx.navigateTo({ url: this.viewerUrl(saved.savedPath, name, format, saved.size || 0, 'local') });
+    } catch (err) {
+      this.toast('加载失败：' + ((err && err.message) || err));
     } finally {
       this.setData({ running: false });
     }

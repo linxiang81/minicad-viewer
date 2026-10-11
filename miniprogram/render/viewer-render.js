@@ -420,21 +420,174 @@ function createViewer(canvas, opts) {
     const cx = ax + t * vx, cy = ay + t * vy;
     return (px - cx) * (px - cx) + (py - cy) * (py - cy);
   }
-  function pickEdge(px, py) {
-    if (!segPos || !segCount) return -1;
-    const thr = 14; // CSS px
-    const thr2 = thr * thr;
-    let best = -1, bestD2 = thr2;
+  // ── 选边可调参数（由 setPickOptions 写入）──
+  // 为什么要有这些开关：旧实现对所有线段用**固定 14px 阈值 + 遍历顺序首个最小**裁决。
+  // 在 2.7MB 的真实模型（几百条边挤在几十像素内）里，14px 内的候选有几十条，
+  // 平局时按 segCount 顺序取先来者 ⇒ 用户点 A 边经常高亮 B 边 —— 即「经常选不中」。
+  const pickOpts = {
+    tolerance: 18,        // 命中半径（CSS px），拉远时按投影线宽自适应放大
+    ignoreOcclusion: true // true = 穿透选边（旧行为）；false = 只选未被面挡住的边
+  };
+  function setPickOptions(o) {
+    if (!o) return;
+    if (typeof o.ignoreOcclusion === 'boolean') pickOpts.ignoreOcclusion = o.ignoreOcclusion;
+    if (typeof o.tolerance === 'number' && o.tolerance > 0) pickOpts.tolerance = o.tolerance;
+  }
+  function getPickOptions() { return Object.assign({}, pickOpts); }
+
+  const _pa = new THREE.Vector3();
+  const _pb = new THREE.Vector3();
+
+  // 相机矩阵（每次拾取刷新一次），供手写投影用。
+  // ⚠️ 显式 updateMatrixWorld：不能假设「谁调过 camera 就会更新 matrixWorldInverse」——
+  // applyCamera 只调 camera.updateMatrixWorld（perspective 走这条），而正交的 updateOrtho
+  // 只 lookAt + updateProjectionMatrix，matrixWorld 可能停留在旧帧 ⇒ 拾取会用到过期矩阵。
+  let _vpM = null;
+  function refreshPickMatrix() {
+    const cam = activeCamera();
+    cam.updateMatrixWorld(true);
+    if (!_vpM) _vpM = new THREE.Matrix4();
+    _vpM.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    return _vpM;
+  }
+
+  // 线段上离点击点最近的屏幕距离（CSS px²）。
+  // ⚠️ **零分配**：大模型有 ~75k 线段，一次点击若每段 new 一个 Vector3 就是 22 万个对象，
+  // 在 iOS 上足以卡住一帧以上（约束 #11 的量级）。所有临时量都写进复用的标量/矩阵。
+  // 同时返回最近点的**相机距离**（世界单位），供遮挡比较——屏幕距离与深度量纲不同，
+  // 不可混用：前者是「用户点得准不准」，后者是「谁挡住了谁」。
+  // ⚠️ 返回的是**共享可变对象**：调用方必须当次读完再用，下次调用会覆盖。
+  // 这是零分配的前提（见下），所以不允许 `const a = segNearest(); const b = segNearest();` 这种写法。
+  const _segOut = { d2: 0, depth: 0, screenLen: 0 };
+  function segNearest(px, py, i) {
+    const s = i * 6;
+    const m = _vpM.elements;
+    // 世界 → 裁剪（手写 4×4）。
+    // ⚠️ **行约定必须与 three.js 的 applyMatrix4 一致**（elements 是列主序）：
+    //     x' = e0*x + e4*y + e8*z + e12
+    //     y' = e1*x + e5*y + e9*z + e13
+    //     z' = e2*x + e6*y + e10*z + e14
+    //     w' = e3*x + e7*y + e11*z + e15
+    // 这里曾经把 x' 写进了 w 的位置 ⇒ 「w≤0 丢弃」丢掉的其实是屏幕中央的点，
+    // 而屏幕坐标用 x 当除数 ⇒ 拾取全线失效。是靠 tools/pick-node-test.mjs 用
+    // **真实 three 的 project()** 交叉比对才抓到的 —— 镜像测试用同样错误的约定会全绿。
+    const ax = segPos[s], ay = segPos[s + 1], az = segPos[s + 2];
+    const bx = segPos[s + 3], by = segPos[s + 4], bz = segPos[s + 5];
+    const aw = m[3] * ax + m[7] * ay + m[11] * az + m[15];
+    const bw = m[3] * bx + m[7] * by + m[11] * bz + m[15];
+    const axc = m[0] * ax + m[4] * ay + m[8] * az + m[12];
+    const ayc = m[1] * ax + m[5] * ay + m[9] * az + m[13];
+    const bxc = m[0] * bx + m[4] * by + m[8] * bz + m[12];
+    const byc = m[1] * bx + m[5] * by + m[9] * bz + m[13];
+    // w = 相机前方距离的倍数：≤0 说明点在相机背后/视锥外 → 不可拾取
+    if (aw <= 1e-9 || bw <= 1e-9) { _segOut.d2 = Infinity; _segOut.depth = Infinity; _segOut.screenLen = 0; return _segOut; }
+    const aSx = ((axc / aw) * 0.5 + 0.5) * cssW, aSy = (0.5 - (ayc / aw) * 0.5) * cssH;
+    const bSx = ((bxc / bw) * 0.5 + 0.5) * cssW, bSy = (0.5 - (byc / bw) * 0.5) * cssH;
+    // 点-线段最近距离
+    const vx = bSx - aSx, vy = bSy - aSy;
+    const wxx = px - aSx, wyy = py - aSy;
+    const c2 = vx * vx + vy * vy;
+    const c1 = vx * wxx + vy * wyy;
+    let t = c2 > 0 ? c1 / c2 : 0;
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+    const cx = aSx + t * vx, cy = aSy + t * vy;
+    _segOut.d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+    _segOut.screenLen = Math.sqrt(c2);
+    // 最近点的世界坐标：透视下屏幕上的 t **不能**直接当世界 lerp 参数
+    // （透视除法非线性，直接插值会让深度系统性偏大 ⇒ 遮挡判定把前面的边误判成被挡）。
+    // 正确公式：屏幕位置是 1/w 的线性函数，故
+    //     1/w(t) = (1-t)/aw + t/bw  ⇒  目标世界点 = 该 1/w 处对应的点
+    // 由 w 的调和插值反解，再用 t 在两端点间取点（w 是端点的 1/w 的线性组合，
+    // 对应世界点即端点按同一权重线性插值 —— 这是 three.js unproject 的同一支推导）。
+    const wa2 = (1 - t) / aw, wb2 = t / bw;
+    const wsum = wa2 + wb2;
+    const ka = wsum > 0 ? wa2 / wsum : 1 - t;
+    const kb = wsum > 0 ? wb2 / wsum : t;
+    const wx = ax * ka + bx * kb, wy = ay * ka + by * kb, wz = az * ka + bz * kb;
+    const cpx = camera.position.x, cpy = camera.position.y, cpz = camera.position.z;
+    _segOut.depth = Math.sqrt((wx - cpx) * (wx - cpx) + (wy - cpy) * (wy - cpy) + (wz - cpz) * (wz - cpz));
+    return _segOut;
+  }
+
+  // 遮挡面：屏幕点处射线命中的第一个实体面（世界距离）。无命中 null。仅不穿透时算。
+  const _occRay = new THREE.Raycaster();
+  const _occNdc = new THREE.Vector2();
+  function frontSurfaceDepth(px, py) {
+    if (!solidMesh || !solidMesh.visible) return null;
+    _occNdc.set((px / cssW) * 2 - 1, -(py / cssH) * 2 + 1);
+    _occRay.setFromCamera(_occNdc, camera);
+    let hits = [];
+    try { hits = _occRay.intersectObject(solidMesh, false); } catch (e) { return null; }
+    if (!hits.length) return null;
+    return hits[0].distance;
+  }
+
+  // 选边一次遍历：同时算屏幕距离与遮挡，返回最优边索引与诊断信息。
+  //
+  // 裁决规则（这是修「经常选不中 / 选错边」的核心）：
+  //   1) 先按**屏幕距离**筛出落在 tolPx 内的候选；
+  //   2) 按遮挡面深度把候选分成「可见」与「被挡」两组（穿透模式下也要分组，只是不排除）；
+  //   3) **优先在可见组里选屏幕距离最小者**；可见组为空时才回落到被挡组
+  //      —— 这才是用户看到的那条边。旧实现无深度概念，屏幕上重叠的边里
+  //      「遍历序号小的」直接赢，于是你看着 A 边、高亮 B 边。
+  //   4) 组内距离近乎相等（<4px²，即 ~2px）时取更近的，避免共面/平行边因
+  //      遍历顺序互换而「时灵时不灵」。
+  //   5) 没有任何候选落在 tolPx 内时返回 null（调用方决定放宽或提示）。
+  function pickEdgeDetail(px, py, o) {
+    if (!segPos || !segCount) return null;
+    const opts = o ? Object.assign({}, pickOpts, o) : pickOpts;
+    refreshPickMatrix();
+    const tolPx = opts.tolerance;
+    const tolPx2 = tolPx * tolPx;
+    // 穿透模式也要算前表面深度（用于分组），但不会剔除任何候选。
+    const front = solidMesh && solidMesh.visible && !is2D ? frontSurfaceDepth(px, py) : null;
+    // 遮挡容差：世界单位。取模型投影尺度的 1%，保证近处不过度剔除、远处仍生效。
+    const R = Math.max(1e-6, orbit.radius * 0.5);
+    const slop = Math.max(1e-4, R * 0.01);
+
+    let visI = -1, visD2 = tolPx2, visDepth = Infinity;
+    let occI = -1, occD2 = tolPx2, occDepth = Infinity;
+    let candidates = 0, occluded = 0;
+
+    const better = (d2, depth, bD2, bDepth) => d2 < bD2 - 4 || (d2 < bD2 + 4 && depth < bDepth);
+
     for (let i = 0; i < segCount; i++) {
-      const s = i * 6;
-      const a = projectToScreen(segPos[s], segPos[s + 1], segPos[s + 2]);
-      const b = projectToScreen(segPos[s + 3], segPos[s + 4], segPos[s + 5]);
-      const d = pointSegDist2(px, py, a[0], a[1], b[0], b[1]);
-      if (d < bestD2) { bestD2 = d; best = segEdgeId[i]; }
+      const r = segNearest(px, py, i);
+      if (r.d2 >= tolPx2) continue;
+      candidates++;
+      const hidden = front != null && r.depth > front + slop;
+      if (hidden) {
+        occluded++;
+        // 穿透关闭时直接丢弃被挡候选；开启时留作回落
+        if (!opts.ignoreOcclusion) continue;
+        if (better(r.d2, r.depth, occD2, occDepth)) { occD2 = r.d2; occDepth = r.depth; occI = i; }
+      } else if (better(r.d2, r.depth, visD2, visDepth)) {
+        visD2 = r.d2; visDepth = r.depth; visI = i;
+      }
     }
-    if (best < 0) return -1;
-    setHighlightEdge(best);
-    return best;
+
+    const pickI = visI >= 0 ? visI : occI;
+    if (pickI < 0) return null;
+    const d2 = visI >= 0 ? visD2 : occD2;
+    const depth = visI >= 0 ? visDepth : occDepth;
+    return {
+      edgeIndex: segEdgeId[pickI],
+      segIndex: pickI,
+      screenDistPx: Math.sqrt(d2),
+      depth,
+      frontDepth: front,
+      candidates, occluded,
+      pickedBehindSurface: visI < 0,
+      tolerance: tolPx,
+      ignoreOcclusion: !!opts.ignoreOcclusion
+    };
+  }
+
+  function pickEdge(px, py, o) {
+    const r = pickEdgeDetail(px, py, o);
+    if (!r) return -1;
+    setHighlightEdge(r.edgeIndex);
+    return r.edgeIndex;
   }
   function clearPick() { selectedEdge = -1; setHighlightEdge(-1); clearPickFace(); }
 
@@ -592,6 +745,39 @@ function createViewer(canvas, opts) {
       (segPos[s] + segPos[s + 3]) / 2,
       (segPos[s + 1] + segPos[s + 4]) / 2,
       (segPos[s + 2] + segPos[s + 5]) / 2);
+  }
+
+  // 边的线段范围（自动化选边质量统计用）：返回 [startSeg, segCount] 或 null
+  function edgeRange(edgeIndex) {
+    if (!segPos && pendingEdgeData) buildEdgeSegments(pendingEdgeData.edgePoints, pendingEdgeData.edgeGroups, pendingEdgeData.edges);
+    if (!entRange || !segPos || edgeIndex * 2 + 1 >= entRange.length) return null;
+    const start = entRange[edgeIndex * 2];
+    const count = entRange[edgeIndex * 2 + 1];
+    return count > 0 ? [start, count] : null;
+  }
+
+  // 边上参数 t∈[0,1] 处的**折线插值点**投影到屏幕。
+  // ⚠️ 沿屏幕长度均匀取点，而不是沿段序：采样点必须落在边真实经过的地方，
+  //    否则「拾取失败」会混入「我根本没点在边上」这种自造误差。
+  function edgePointScreen(edgeIndex, t) {
+    const r = edgeRange(edgeIndex);
+    if (!r) return null;
+    refreshPickMatrix();
+    const [start, count] = r;
+    const f = Math.max(0, Math.min(1, t)) * (count - 1);
+    const i0 = Math.floor(f);
+    const i1 = Math.min(count - 1, i0 + 1);
+    const u = f - i0;
+    const a = (start + i0) * 6, b = (start + i1) * 6;
+    const wx = segPos[a] + (segPos[b] - segPos[a]) * u;
+    const wy = segPos[a + 1] + (segPos[b + 1] - segPos[a + 1]) * u;
+    const wz = segPos[a + 2] + (segPos[b + 2] - segPos[a + 2]) * u;
+    const e = _vpM.elements;
+    const w = e[3] * wx + e[7] * wy + e[11] * wz + e[15];
+    if (w <= 1e-9) return null;
+    const x = e[0] * wx + e[4] * wy + e[8] * wz + e[12];
+    const y = e[1] * wx + e[5] * wy + e[9] * wz + e[13];
+    return [((x / w) * 0.5 + 0.5) * cssW, (0.5 - (y / w) * 0.5) * cssH];
   }
 
   // ── 触摸控制器 ──
@@ -814,6 +1000,8 @@ function createViewer(canvas, opts) {
   return {
     setModel, setDXF, setMode, setView, fitView, setGrid, setTheme,
     pickEdge, clearPick, pickFace, clearPickFace, edgeMidScreen, setHighlightFace,
+    pickEdgeDetail, setPickOptions, getPickOptions, setHighlightEdge,
+    edgeRange, edgePointScreen,
     setMeasurePoints, clearMeasure,
     touchStart, touchMove, touchEnd,
     resize, getInfo, dispose, probeRender,

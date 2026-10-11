@@ -54,6 +54,12 @@
         <view class="sample card" data-key="box.glb" bindtap="onLoadSample">方盒 GLB</view>
       </view>
       <view class="sample card dev" bindtap="onForwardTest">模拟聊天转发（dev）</view>
+      <!-- 真实大文件（dev）：路径填开发者工具能读到的本地绝对路径，如 C:\...\T1.stp。
+           不内嵌样本是因为 2.7MB 会顶爆主包（≤2MB）；落盘后走的仍是生产读法。 -->
+      <view class="sec-title" style="margin-top:12rpx">本地真实文件（dev）</view>
+      <input class="card inp" value="{{localPath}}" placeholder="本地绝对路径，如 C:\Users\...\T1.stp"
+             bindinput="onLocalPathInput" confirm-type="done" />
+      <view class="sample card dev" bindtap="onLoadLocalFile" data-path="{{localPath}}">载入并打开该文件</view>
     </view>
 
     <!-- 特性探针 -->

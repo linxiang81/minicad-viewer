@@ -211,4 +211,53 @@ function readStepText(filePath, timeoutMs) {
   });
 }
 
-module.exports = { pickFile, saveToUserData, writeBufferToUserData, readFileBuffer, readStepText, bytesToText, detectFormat, UnsupportedError };
+// 从**开发者工具可见的本地绝对路径**复制文件到 USER_DATA_PATH（dev only）。
+//
+// 为什么要有它：选边质量必须在真实装配体上量（T1.stp：2.7MB / 137 面 / 379 边），
+// 而 2.7MB 内嵌进 assets/samples.js 会把主包顶爆（≤2MB，AGENTS R3），
+// 所以走「桌面文件 → USER_DATA_PATH」这条路。落盘后与「聊天转发文件」同一条生产路径。
+//
+// ⚠️ copyFile 在跨盘符 / 部分沙箱下会失败，故必须 fallback 到 readFile+writeFile，
+//    否则这个入口在某些机器上会「有时能开有时不能」，而症状与文件损坏同形。
+// ⚠️ 真机上不存在桌面路径，调用方必须挂在 isDebug() 之下（AGENTS §4）。
+function copyLocalToUserData(srcPath, name, format, timeoutMs) {
+  timeoutMs = timeoutMs || 20000;
+  const ts = Date.now();
+  const savedName = safeStoreName(name, format, ts);
+  const savedPath = `${USER_DIR()}/${savedName}`;
+  return new Promise((resolve, reject) => {
+    const done = (fn, arg) => { try { fn(arg); } catch (e) { /* ignore */ } };
+    // 1) 直接复制（最快，2.7MB 也不进 JS 堆）
+    try {
+      FSM().copyFile({
+        srcPath, destPath: savedPath,
+        success: () => {
+          // copyFile 不给大小，补一次 stat 让调用方能显示尺寸
+          try {
+            FSM().stat({
+              path: savedPath,
+              success: (r) => resolve({ savedPath, savedName, size: (r && r.stats && r.stats.size) || 0 }),
+              fail: () => resolve({ savedPath, savedName, size: 0 }),
+            });
+          } catch (e) { resolve({ savedPath, savedName, size: 0 }); }
+        },
+        fail: () => fallback(),
+      });
+    } catch (e) { fallback(); }
+
+    // 2) 兜底：读进内存再写（大文件会吃内存，仅在 copyFile 不可用时走）
+    function fallback() {
+      done(() => {
+        readFileBuffer(srcPath, timeoutMs).then((buf) => {
+          FSM().writeFile({
+            filePath: savedPath, data: buf, encoding: 'binary',
+            success: () => resolve({ savedPath, savedName, size: buf.byteLength }),
+            fail: (e) => reject(new Error('写入文件失败：' + ((e && e.errMsg) || 'copyFile 与 readFile 都不可用'))),
+          });
+        }, (e) => reject(e));
+      });
+    }
+  });
+}
+
+module.exports = { pickFile, saveToUserData, writeBufferToUserData, copyLocalToUserData, readFileBuffer, readStepText, bytesToText, detectFormat, UnsupportedError };
