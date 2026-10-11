@@ -1341,6 +1341,105 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /match: '06L'/.test(wtLiveL) && /match = 'GL13035'/.test(wtLiveL), 'match 未分别指定');
 }
 
+// ── R-PICK：选边质量（用户报「经常选不中 / 有些边根本选不中」）──
+// 为什么单测只钉「接线与结构」而不重算算法：算法本身由 tools/pick-node-test.mjs
+// 用真实 three.project() 做数值验证（见那个文件的头注释）。这里钉的是
+// 「页面/WXML 真的接上了」与「护栏没被后人悄悄拆掉」——
+// 历史上这两类守护最容易被当成调试噪音删掉，而它们与被测行为不同形、不会自己报警。
+{
+  const vr = fs.readFileSync(path.join(ROOT, 'render/viewer-render.js'), 'utf8');
+  const pg = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
+  const wx = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxml'), 'utf8');
+
+  // 1) 投影行约定：w 取第 3 行（elements 列主序）。
+  //    这条曾真实出错：把 x' 写进 w 的位置 ⇒「w<=0 丢弃」丢的是屏幕中央的点
+  //    ⇒ 整条拾取全线失效，而所有断言都看不出问题（症状与「选不中」完全同形）。
+  ok('R-PICK 生产 segNearest 的 w 取第 3 行（three applyMatrix4 约定）',
+    /const aw = m\[3\] \* ax \+ m\[7\] \* ay \+ m\[11\] \* az \+ m\[15\]/.test(vr),
+    'w 约定错误');
+  ok('R-PICK 生产 segNearest 的 x 取第 0 行',
+    /const axc = m\[0\] \* ax \+ m\[4\] \* ay \+ m\[8\] \* az \+ m\[12\]/.test(vr), 'x 约定错误');
+
+  // 2) 裁决必须**只认屏幕距离**（不得偏向深度 / 不得做「可见组优先」）。
+  //    「可见组优先」曾让穿透语义反过来：用户点在背面边上时，可见的邻居边把它挤掉，
+  //    实测 T1.stp 精确率 92.45% → 16.6%。
+  ok('R-PICK 拾取按屏幕距离裁决且不含可见组优先',
+    /const pickI = /i.test(vr) === false && /r\.d2 < bestD2 \|\|/.test(vr), '裁决含深度偏置或分组');
+  // 3) 深度插值必须用 1/w 空间，不能是朴素 lerp（否则前面的边会被误判成被挡）。
+  ok('R-PICK 最近点深度用 1/w 空间插值', /\(1 - t\) \/ aw/.test(vr) && /t \/ bw/.test(vr),
+    '退化成朴素 lerp');
+
+  // 4) 旧实现基线（固定 14px）不得回到生产路径。
+  ok('R-PICK 旧的固定 14px 阈值已下线', !/const thr = 14/.test(vr), '旧实现回来了');
+  // 4b) 裁决必须**严格单调**于屏幕距离。
+  //     曾写成 `d2 < bestD2 - 4 || (d2 < bestD2 + 4 && depth < bestDepth)`，
+  //     后果是「已精确命中（d²=0）的边」被「差 1px 但更近的邻居边」推翻 ——
+  //     实测 T1.stp（664 边）精确率从 92.45% 塌到 24.85%。
+  //     「差一点点」不是「打平」，拿深度去裁决它必然选错。
+  ok('R-PICK 裁决严格单调于屏幕距离（d² 更小必赢）',
+    /if \(r\.d2 < bestD2 \|\| \(r\.d2 === bestD2 && r\.depth < bestDepth\)\)/.test(vr),
+    '裁决不是严格单调');
+  ok('R-PICK 生产已无「|d² 差 <Npx² 就比深度」的 tie-break',
+    !/bestD2 - 4/.test(vr) && !/bestD2 \+ 4/.test(vr), 'tie-break 回来了');
+  ok('R-PICK 默认命中半径仍是实测过的 14px（18px 实测更差）',
+    /tolerance:\s*14/.test(vr), '阈值被改成了没有实测依据的值');
+
+  // 5) 零分配护栏：大模型 7.5 万线段，每段 new 一个 Vector3 就是 22 万个对象。
+  //    iOS 上足以卡住一帧以上（约束 #11 的量级），而**症状是「点不动」**，
+  //    与「选不中」难以区分 ⇒ 必须钉住。
+  //
+  //    提取函数体用**括号配对**而不是正则：正则 `\n  \}` 依赖缩进，重排代码就会静默失配
+  //    （第一版就是这么写的，失配后 segFn 为 null，报错信息还长得像被测代码坏了）。
+  function functionBody(src, name) {
+    const i = src.indexOf('function ' + name);
+    if (i < 0) return null;
+    const open = src.indexOf('{', i);
+    if (open < 0) return null;
+    let depth = 0;
+    for (let k = open; k < src.length; k++) {
+      if (src[k] === '{') depth++;
+      else if (src[k] === '}') { depth--; if (depth === 0) return src.slice(open + 1, k); }
+    }
+    return null;
+  }
+  const segBody = functionBody(vr, 'segNearest');
+  ok('R-PICK segNearest 的函数体可提取（提取失败即视为守护失效）', !!segBody, segBody ? 'ok' : 'not found');
+  ok('R-PICK segNearest 内不得出现 new Vector3（零分配，iOS 上会卡帧）',
+    !!segBody && !/new Vector3/.test(segBody),
+    segBody ? ((segBody.match(/new Vector3/g) || []).length + ' occurrences') : 'n/a');
+  // 反证：提取器本身能看见函数体（否则上面那条恒为真）
+  ok('R-PICK 函数体提取器有效（能看到 segNearest 的真实代码）',
+    !!segBody && segBody.indexOf('segPos[s]') >= 0, segBody ? segBody.slice(0, 80) : 'null');
+
+  // 6) 页面必须把开关传下去 + UI 存在（否则 setPickOptions 是装饰）。
+  ok('R-PICK 页面 tapEdge 传入 ignoreOcclusion',
+    /pickEdge\(x, y, \{ ignoreOcclusion: this\.data\.ignoreOcclusion \}\)/.test(pg), '未传参');
+  ok('R-PICK 页面有 toggleOcclusion', /toggleOcclusion\(\)/.test(pg), '缺开关');
+  ok('R-PICK WXML 渲染遮挡开关且只在选边态出现',
+    /bindtap="toggleOcclusion"/.test(wx) && /measureKind==='edge'/.test(wx), 'WXML 未接线');
+  ok('R-PICK 默认仍是穿透（不改变既有手感，避免「升级后选不中」被误判为回归）',
+    /ignoreOcclusion:\s*true/.test(vr) && /ignoreOcclusion:\s*true/.test(pg), '默认被改了');
+
+  // 7) 自动化探针：__pickQuality 必须**两种模式都跑**且区分 exact/wrong/miss。
+  //    只统计「命中率」的话，「选错边」与「没选中」会同形 —— 那正是旧实现的故障形态。
+  ok('R-PICK __pickQuality 分别统计 exact/wrong/miss',
+    /exactRate/.test(pg) && /wrongRate/.test(pg) && /missRate/.test(pg), '统计维度缺失');
+  ok('R-PICK __pickQuality 覆盖两种遮挡模式',
+    /key: 'thru'/.test(pg) && /key: 'cull'/.test(pg), '只跑了一种模式');
+  ok('R-PICK 旧实现基线单独提供（与新实现同源则差异恒为 0）',
+    /__pickQualityBaselineStart/.test(pg) && /const thr2 = 14 \* 14/.test(pg), '缺旧基线');
+
+  // 8) 测试页本地文件入口：只能挂在 dev 下，且必须有 copyFile 兜底。
+  const fi = fs.readFileSync(path.join(ROOT, 'core/file-intake.js'), 'utf8');
+  ok('R-PICK 提供 copyLocalToUserData（真实大文件不走内嵌，主包 ≤2MB）',
+    /function copyLocalToUserData/.test(fi), '缺入口');
+  ok('R-PICK copyLocalToUserData 有 copyFile→readFile 兜底',
+    /copyFile/.test(fi) && /readFileBuffer\(srcPath/.test(fi), '无兜底');
+  const tp = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  ok('R-PICK 测试页 onLoadLocalFile 走 USER_DATA_PATH + history（非测试旁门）',
+    /copyLocalToUserData/.test(tp) && /history\.add/.test(tp), '未走生产落盘');
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });

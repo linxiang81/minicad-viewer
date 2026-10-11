@@ -33,6 +33,9 @@ const ok = (name, cond, extra) => {
   else { fail++; console.log('  FAIL ' + name + (extra !== undefined ? ' :: ' + extra : '')); }
 };
 
+const norm3 = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
 // ── 相机（用真实 three 建，投影矩阵也来自 three）──
 const cssW = 375, cssH = 667;
 function makeCam(camPos, target) {
@@ -89,34 +92,36 @@ function segNearest(el, segPos, camPos, px, py, i) {
   const depth = Math.hypot(wx - camPos[0], wy - camPos[1], wz - camPos[2]);
   return { d2, depth, screenLen };
 }
+// ── 两种模式的裁决：必须**语义不同**，且都不得依赖遍历顺序──
+// 穿透模式：纯屏幕距离，不碰深度（穿透 = 不管谁挡着）。
+// 遮挡模式：先剔除被挡候选，再取屏幕距离最小者。
 function pickEdgeNew(el, segPos, segEdgeId, camPos, px, py, o) {
   o = o || {};
-  const tolPx = o.tolerance || 18;
+  const tolPx = o.tolerance || 14;
   const tolPx2 = tolPx * tolPx;
-  const front = o.frontDepth != null ? o.frontDepth : Infinity;
+  // 只有遮挡模式才需要 front（生产同款：穿透不调射线）
+  const front = (!o.ignoreOcclusion && o.frontDepth != null) ? o.frontDepth : Infinity;
   const slop = o.slop != null ? o.slop : 0;
-  let visI = -1, visD2 = tolPx2, visDepth = Infinity;
-  let occI = -1, occD2 = tolPx2, occDepth = Infinity;
+  let bestI = -1, bestD2 = tolPx2, bestDepth = Infinity;
   let candidates = 0, occluded = 0;
-  const better = (d2, depth, bD2, bDepth) => d2 < bD2 - 4 || (d2 < bD2 + 4 && depth < bDepth);
   for (let i = 0; i < segEdgeId.length; i++) {
     const r = segNearest(el, segPos, camPos, px, py, i);
     if (r.d2 >= tolPx2) continue;
     candidates++;
-    if (r.depth > front + slop) {
-      occluded++;
-      if (!o.ignoreOcclusion) continue;
-      if (better(r.d2, r.depth, occD2, occDepth)) { occD2 = r.d2; occDepth = r.depth; occI = i; }
-    } else if (better(r.d2, r.depth, visD2, visDepth)) {
-      visD2 = r.d2; visDepth = r.depth; visI = i;
+    if (r.depth > front + slop) { occluded++; continue; }
+    // 严格单调：d² 更小必赢；完全相等才比深度。
+    // ⚠️ 不得写回 `d2 < bestD2 - 4 || (d2 < bestD2 + 4 && depth < bestDepth)`：
+    //    那会把「已精确命中（d²=0）」的边让给「差 1px 但更近」的邻居边
+    //    （实测 T1.stp：精确率 24.85% vs 92.45%）。
+    if (r.d2 < bestD2 || (r.d2 === bestD2 && r.depth < bestDepth)) {
+      bestD2 = r.d2; bestDepth = r.depth; bestI = i;
     }
   }
-  const pickI = visI >= 0 ? visI : occI;
   return {
-    edgeIndex: pickI < 0 ? -1 : segEdgeId[pickI],
+    edgeIndex: bestI < 0 ? -1 : segEdgeId[bestI],
     candidates, occluded,
-    pickedBehindSurface: visI < 0,
-    screenDistPx: pickI < 0 ? -1 : Math.sqrt(visI >= 0 ? visD2 : occD2),
+    pickedBehindSurface: front !== Infinity && bestI >= 0 && bestDepth > front + slop,
+    screenDistPx: bestI < 0 ? -1 : Math.sqrt(bestD2),
   };
 }
 
@@ -265,7 +270,7 @@ ok('遮挡面深度可解析求得（射线命中前盒前面）', isFinite(fron
 
 // ── 遮挡剔除：被挡的后盒边选不中（且剔除真的生效）──
 const cull = pickEdgeNew(el, sc.segPos, sc.segEdgeId, camPos, probe.sx, probe.sy,
-  { tolerance: 18, frontDepth, slop: 0, ignoreOcclusion: false });
+  { tolerance: 14, frontDepth, slop: 0, ignoreOcclusion: false });
 // ── 遮挡剔除：被挡的后盒边选不中（且剔除真的生效）──
 // 注意该点的实测几何（见下方断言的 extra 输出）：
 //   后盒边 110 的屏幕距离 d2≈0（最贴合点击点），前盒的边 d2≈296（≈17px，勉强在阈值内）。
@@ -278,25 +283,28 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
   'got ' + cull.edgeIndex + ' behind=' + cull.pickedBehindSurface);
 
 // ── 穿透：屏幕位置只有被挡边可选时（把前盒整体移出该点邻域）──
-// 构造方式：只保留后盒的边集，frontDepth 取场景 A 的前表面深度 ⇒ 所有候选都被判为被挡。
-// 这正是「关掉遮挡剔除就能穿透过前面的面」的语义。
+// 构造方式：只保留后盒的边集，且**显式给一个前表面深度** ⇒ 全部候选被判为被挡。
+// 这是「穿透关闭就能穿透过前面的面」的语义。
+//
+// ⚠️ 2026-10-12 的教训：穿透模式**不得**先做「可见组优先」再回落。
+//    实测 T1.stp（664 边）时那版精确率从 92.45% 塌到 16.6% —— 用户点在背面边上，
+//    可见的邻居边把它挤掉了，与「穿透」语义正好相反。
+//    这里的 frontDepth 在穿透模式下必须被**忽略**，由下面两条断言钉住。
 {
   const backOnly = { segPos: sc.segPos.slice(12 * 6), segEdgeId: sc.segEdgeId.slice(12) };
+  // 故意把 frontDepth 传进去：穿透模式若误用它就会返回 -1
   const thruOnly = pickEdgeNew(el, backOnly.segPos, backOnly.segEdgeId, camPos, probe.sx, probe.sy,
-    { tolerance: 18, frontDepth, slop: 0, ignoreOcclusion: true });
-  if (thruOnly.edgeIndex !== 110) {
-    console.log('    [debug] probe=(' + probe.sx.toFixed(2) + ',' + probe.sy.toFixed(2) + ')'
-      + ' front=' + frontDepth.toFixed(2) + ' segs=' + (backOnly.segPos.length / 6)
-      + ' ids=' + Array.from(backOnly.segEdgeId).join(','));
-  }
-  ok('穿透开启时能选中被前面的面挡住的边（用户要的「穿透过前面的面」）',
-    thruOnly.edgeIndex === 110, 'got ' + thruOnly.edgeIndex);
-  ok('穿透结果标记为「选在遮挡面之后」（UI 可据此提示）', thruOnly.pickedBehindSurface === true,
-    'pickedBehindSurface=' + thruOnly.pickedBehindSurface);
+    { tolerance: 14, frontDepth, slop: 0, ignoreOcclusion: true });
+  ok('穿透模式：即使给了 frontDepth 也**不**剔除候选（穿透 = 不管谁挡着）',
+    thruOnly.edgeIndex === 110, 'got ' + thruOnly.edgeIndex + ' occluded=' + thruOnly.occluded);
+  ok('穿透模式：候选数不被 frontDepth 削减', thruOnly.candidates > 0 && thruOnly.occluded === 0,
+    'candidates=' + thruOnly.candidates + ' occluded=' + thruOnly.occluded);
   const cullOnly = pickEdgeNew(el, backOnly.segPos, backOnly.segEdgeId, camPos, probe.sx, probe.sy,
-    { tolerance: 18, frontDepth, slop: 0, ignoreOcclusion: false });
-  ok('穿透关闭时同一点选不中（只返回空，而不是选中被挡边）', cullOnly.edgeIndex === -1,
+    { tolerance: 14, frontDepth, slop: 0, ignoreOcclusion: false });
+  ok('遮挡模式：同一点选不中（只返回空，而不是选中被挡边）', cullOnly.edgeIndex === -1,
     'got ' + cullOnly.edgeIndex);
+  ok('遮挡模式确实标记出被挡候选（剔除真的生效）', cullOnly.occluded > 0,
+    'candidates=' + cullOnly.candidates + ' occluded=' + cullOnly.occluded);
 }
 
 // ── 关键产品行为：屏幕距离完全相同时，**可见边优先于被挡边**（旧实现的真实缺陷）──
@@ -331,8 +339,17 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
     const s108 = offSeg * 6; // ⚠️ 不能硬编码 10：场景 B 里 id=108 的**线段下标**不是 10
     const a = [off.segPos[s108], off.segPos[s108 + 1], off.segPos[s108 + 2]];
     const b = [off.segPos[s108 + 3], off.segPos[s108 + 4], off.segPos[s108 + 5]];
-    // 沿视线方向平移 far 副本：把 z 拉远，使它在屏幕上的**中点**仍落在同一点附近
-    const far = [[a[0], a[1], a[2] + 25], [b[0], b[1], b[2] + 25]];
+    // 沿**背离相机**的方向平移 far 副本 ⇒ 屏幕位置几乎不变（透视下沿视线移动不改变投影），
+    // 而深度确实变远。沿固定 +z 平移是错的：那会让它在屏幕上横向/纵向漂移
+    // （实测 farD2=50px），于是测到的是「距离裁决」而不是「遮挡裁决」。
+    // ⚠️ vdir 指向**相机**（camPos - p），所以要往深处走必须**减**它，加它反而变近
+    //   （第一版写成加，测出 near=171 > far=146，near/far 标签整个反了）。
+    const vdir = norm3([camPos[0] - off.segPos[s108], camPos[1] - off.segPos[s108 + 1], camPos[2] - off.segPos[s108 + 2]]);
+    const SHIFT = 25;
+    const far = [
+      [a[0] - vdir[0] * SHIFT, a[1] - vdir[1] * SHIFT, a[2] - vdir[2] * SHIFT],
+      [b[0] - vdir[0] * SHIFT, b[1] - vdir[1] * SHIFT, b[2] - vdir[2] * SHIFT],
+    ];
     const two = new Float64Array(12);
     two.set([...a, ...b], 0);        // 边 1：近
     two.set([...far[0], ...far[1]], 6); // 边 2：远
@@ -343,15 +360,18 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
     ok('构造前提：近边 depth < front < 远边 depth',
       nearDepth < front && front < farDepth,
       'near=' + nearDepth.toFixed(1) + ' front=' + front.toFixed(1) + ' far=' + farDepth.toFixed(1));
+    const dNear = segNearest(el, two, camPos, op.sx, op.sy, 0);
+    const dFar = segNearest(el, two, camPos, op.sx, op.sy, 1);
+    ok('构造前提：两条边屏幕距离确实几乎相同（否则测的是距离裁决而非遮挡）',
+      Math.abs(dNear.d2 - dFar.d2) < 4, 'nearD2=' + dNear.d2.toFixed(2) + ' farD2=' + dFar.d2.toFixed(2));
     const r1 = pickEdgeNew(el, two, ids2, camPos, op.sx, op.sy,
-      { tolerance: 18, frontDepth: front, slop: 0, ignoreOcclusion: false });
+      { tolerance: 14, frontDepth: front, slop: 0, ignoreOcclusion: false });
+    ok('遮挡模式：同屏重叠时不选被挡的那条（选可见的近边）', r1.edgeIndex === 1,
+      'got ' + r1.edgeIndex + ' candidates=' + r1.candidates + ' occluded=' + r1.occluded);
     const r2 = pickEdgeNew(el, two, ids2, camPos, op.sx, op.sy,
-      { tolerance: 18, frontDepth: front, slop: 0, ignoreOcclusion: true });
-    ok('屏幕距离相同时优先选可见（近）的边 —— 遮挡模式', r1.edgeIndex === 1,
-      'got ' + r1.edgeIndex + ' candidates=' + r1.candidates);
-    ok('屏幕距离相同时优先选可见（近）的边 —— 穿透模式', r2.edgeIndex === 1,
-      'got ' + r2.edgeIndex + ' candidates=' + r2.candidates);
-    ok('穿透模式未选到遮挡面之后的边', !r2.pickedBehindSurface, 'behind=' + r2.pickedBehindSurface);
+      { tolerance: 14, frontDepth: front, slop: 0, ignoreOcclusion: true });
+    ok('穿透模式：同屏重叠时按屏幕距离裁决且不剔除（occluded=0）', r2.edgeIndex === 1 && r2.occluded === 0,
+      'got ' + r2.edgeIndex + ' occluded=' + r2.occluded);
   }
 }
 
@@ -375,9 +395,9 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
   ok('场景 B：后盒竖边投影在屏幕内', !!op, 'null');
   if (op) {
     const rC = pickEdgeNew(el, off.segPos, off.segEdgeId, camPos, op.sx, op.sy,
-      { tolerance: 18, frontDepth: Infinity, slop: 0, ignoreOcclusion: false });
+      { tolerance: 14, frontDepth: Infinity, slop: 0, ignoreOcclusion: false });
     const rT = pickEdgeNew(el, off.segPos, off.segEdgeId, camPos, op.sx, op.sy,
-      { tolerance: 18, frontDepth: Infinity, slop: 0, ignoreOcclusion: true });
+      { tolerance: 14, frontDepth: Infinity, slop: 0, ignoreOcclusion: true });
     ok('未被遮挡的远边在遮挡模式下也能选中（不能过度剔除）', rC.edgeIndex === 108, 'got ' + rC.edgeIndex);
     ok('未被遮挡的远边在穿透模式下同样能选中（两种模式结果一致）', rT.edgeIndex === 108, 'got ' + rT.edgeIndex);
   }
@@ -420,7 +440,7 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
   const REP = 20;
   const t0 = performance.now();
   for (let k = 0; k < REP; k++) {
-    pickEdgeNew(el, bigPos, bigIds, camPos, cssW / 2, cssH / 2, { tolerance: 18, frontDepth: Infinity });
+    pickEdgeNew(el, bigPos, bigIds, camPos, cssW / 2, cssH / 2, { tolerance: 14, frontDepth: Infinity });
   }
   const avg = (performance.now() - t0) / REP;
   ok('大规模（7.5 万线段）单次拾取 < 60ms（一次点击要即时响应）', avg < 60, 'avg=' + avg.toFixed(1) + 'ms');
@@ -435,6 +455,12 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
     /const aw = m\[3\] \* ax \+ m\[7\] \* ay \+ m\[11\] \* az \+ m\[15\]/.test(src)
     && /const axc = m\[0\] \* ax \+ m\[4\] \* ay \+ m\[8\] \* az \+ m\[12\]/.test(src), 'row convention wrong');
   ok('R-MIRROR 生产保留遮挡剔除分支', /r\.depth > front \+ slop/.test(src), 'missing occlude');
+  // 穿透模式**不得**调 frontSurfaceDepth（每点击一次射线求交，大模型上是纯浪费），
+  // 也不得做「可见组优先」—— 后者曾让 T1.stp 精确率从 92.45% 塌到 16.6%。
+  ok('R-MIRROR 生产只在遮挡模式才算 frontSurfaceDepth（穿透不付射线求交的代价）',
+    /!opts\.ignoreOcclusion && solidMesh/.test(src), '穿透仍在算 front');
+  ok('R-MIRROR 生产已无「可见组优先」分组（该分支把穿透语义搞反了）',
+    !/visI/.test(src) && !/occI/.test(src), '分组裁决仍��');
   ok('R-MIRROR 生产默认穿透（不改变旧的手感）', /ignoreOcclusion:\s*true/.test(src), 'default changed');
   ok('R-MIRROR 旧实现（固定 14px 阈值）已下线', !/const thr = 14/.test(src), 'old impl still present');
   ok('R-MIRROR 生产导出 pickEdgeDetail / setPickOptions',
@@ -446,6 +472,67 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
   const wxml = fs.readFileSync(path.join(ROOT, 'miniprogram/pages/viewer/index.wxml'), 'utf8');
   ok('R-MIRROR WXML 渲染遮挡开关（只在选边态出现）',
     /bindtap="toggleOcclusion"/.test(wxml) && /measureKind==='edge'/.test(wxml), 'missing wxml toggle');
+}
+
+// ── 退化回归：已精确命中的边不得被「差一点点但更近」的邻居边抢走 ──
+// 2026-10-12 T1.stp 实测：tie-break 写成「|d² 差 <4px² 时比深度」时，
+// 精确率从 92.45% 塌到 24.85%。构造两条边：一条 d²≈0（就在点击点上），
+// 一条 d² 略大但**更近**；正确裁决必须选 d² 更小的那条。
+{
+  const off = offsetScene();
+  let op = null, seg = -1;
+  for (let i = 0; i < off.segEdgeId.length; i++) {
+    if (off.segEdgeId[i] !== 108) continue;
+    seg = i; const s = i * 6;
+    const mid = [
+      (off.segPos[s] + off.segPos[s + 3]) / 2,
+      (off.segPos[s + 1] + off.segPos[s + 4]) / 2,
+      (off.segPos[s + 2] + off.segPos[s + 5]) / 2,
+    ];
+    const p = projThree(cam, mid);
+    if (p) op = { sx: p.sx, sy: p.sy };
+    break;
+  }
+  if (op && seg >= 0) {
+    const s = seg * 6;
+    const a = [off.segPos[s], off.segPos[s + 1], off.segPos[s + 2]];
+    const b = [off.segPos[s + 3], off.segPos[s + 4], off.segPos[s + 5]];
+    // 邻居边：沿**屏幕横向**平移极小量（制造 d² > 0），同时沿视线拉近（深度更小）。
+    // ⚠️ 只沿视线平移制造不出 d²>0：透视投影下沿视线移动几乎不改变屏幕位置
+    //    （实测 d² 恒为 0）—— 于是测到的是「完全相等按深度」这个**另一个**分支。
+    //    必须给一个横向偏移把两条线在屏幕上错开。
+    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+    const vdir = norm3([camPos[0] - mid[0], camPos[1] - mid[1], camPos[2] - mid[2]]);
+    // 相机右向量 = normalize(cross(up, viewDir))，与视线正交 ⇒ 横向平移
+    const right = norm3(cross3([0, 1, 0], vdir));
+    const SH_DEPTH = 1.5;  // 朝相机拉近 ⇒ 深度更小
+    const SH_SIDE = 0.6;   // 横向错开 ⇒ d² > 0（≈ SH_SIDE² 量级）
+    const nb = [
+      [a[0] + right[0] * SH_SIDE + vdir[0] * SH_DEPTH,
+       a[1] + right[1] * SH_SIDE + vdir[1] * SH_DEPTH,
+       a[2] + right[2] * SH_SIDE + vdir[2] * SH_DEPTH],
+      [b[0] + right[0] * SH_SIDE + vdir[0] * SH_DEPTH,
+       b[1] + right[1] * SH_SIDE + vdir[1] * SH_DEPTH,
+       b[2] + right[2] * SH_SIDE + vdir[2] * SH_DEPTH],
+    ];
+    const two = new Float64Array(12);
+    two.set([...a, ...b], 0);
+    two.set([...nb[0], ...nb[1]], 6);
+    const ids2 = Int32Array.from([1, 2]);
+    const dNear = segNearest(el, two, camPos, op.sx, op.sy, 0);
+    const dOther = segNearest(el, two, camPos, op.sx, op.sy, 1);
+    ok('构造前提：目标边 d² ≈ 0', dNear.d2 < 1, 'd2=' + dNear.d2.toFixed(4));
+    ok('构造前提：邻居边 d² 略大（<4px²）且**更近**',
+      dOther.d2 > dNear.d2 && dOther.d2 < 4 && dOther.depth < dNear.depth,
+      'other d2=' + dOther.d2.toFixed(4) + ' depth=' + dOther.depth.toFixed(2)
+      + ' vs near d2=' + dNear.d2.toFixed(4) + ' depth=' + dNear.depth.toFixed(2));
+    const r = pickEdgeNew(el, two, ids2, camPos, op.sx, op.sy,
+      { tolerance: 14, frontDepth: Infinity, ignoreOcclusion: true });
+    ok('精确命中的边不被「差一点点但更近」的邻居边抢走', r.edgeIndex === 1,
+      'got ' + r.edgeIndex + ' (want 1)');
+  } else {
+    ok('退化回归场景可构造', false, 'no probe');
+  }
 }
 
 console.log(`\nPICK ${pass} passed, ${fail} failed`);

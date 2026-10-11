@@ -1280,51 +1280,116 @@ Page({
     return { items: out, totalMs, maxMs, avgMs: out.length ? totalMs / out.length : 0, edgeCount: out.length };
   },
 
-  // 选边质量专项：两种遮挡模式各跑一遍，对每条边用**屏幕中点**与**沿线多点采样**做拾取。
+  // 选边质量专项：两种遮挡模式各跑一遍，对每条边用**沿线多点采样**做拾取。
   //
   // 为什么不能只看 __pickAll 的「命中率」：中点拾取只测「点在边上」，
   // 测不到「点在边上但选错了旁边那条」这个真实故障（旧实现正是这样）。
   // 沿线多点采样把每条边拆成若干点，逐点验「拾到的边是否属于该边」，
   // 于是「选错」与「选不中」被分别计数（exact / wrong / miss）。
+  //
+  // ⚠️ **必须分批跑**：T1.stp 有 664 条边，664×9×2 ≈ 12k 次拾取，
+  //    每次都要扫 664 段 ⇒ 单次调用远超 automator 的 ~19s 响应上限（IDE 侧，改不了）。
+  //    与 bigstep-import 同一套路：__pickQualityStart 发起后立刻返回，
+  //    驱动侧轮询 __pickQualityPoll 取结果（设备侧已在页面方法里记着，无需 IPC）。
+  __pickQualityStart(samplesPerEdge, batchEdges) {
+    this.__pq = {
+      samples: Math.max(3, samplesPerEdge || 9),
+      batch: Math.max(1, batchEdges || 40),
+      cursor: 0,
+      done: false,
+      error: null,
+      startedAt: Date.now(),
+      modes: {
+        thru: { total: 0, exact: 0, wrong: 0, miss: 0, wrongSamples: [], ms: 0 },
+        cull: { total: 0, exact: 0, wrong: 0, miss: 0, wrongSamples: [], ms: 0 },
+      },
+      edgeCount: (this.parsed && this.parsed.edges ? this.parsed.edges.length : 0),
+    };
+    // 后台跑完；不 await（否则撞 IDE 响应上限）
+    const drive = () => this.__pqStep();
+    try { setTimeout(drive, 0); } catch (e) { drive(); }
+    return { started: true, edgeCount: this.__pq.edgeCount, samples: this.__pq.samples, batch: this.__pq.batch };
+  },
+
+  // 一批：每批处理 batchEdges 条边，两个模式各扫一遍，然后立刻续下一批
+  __pqStep() {
+    const q = this.__pq;
+    if (!q || q.done) return;
+    try {
+      const edges = (this.parsed && this.parsed.edges) || [];
+      const N = q.samples;
+      const end = Math.min(edges.length, q.cursor + q.batch);
+      const modes = [
+        { key: 'thru', ignoreOcclusion: true },
+        { key: 'cull', ignoreOcclusion: false },
+      ];
+      for (const mode of modes) {
+        const acc = q.modes[mode.key];
+        const t0 = Date.now();
+        for (let i = q.cursor; i < end; i++) {
+          for (let k = 0; k < N; k++) {
+            const p = this.viewer.edgePointScreen(i, k / (N - 1));
+            if (!p) continue;
+            acc.total++;
+            const r = this.viewer.pickEdgeDetail(p[0], p[1], { ignoreOcclusion: mode.ignoreOcclusion });
+            if (!r || r.edgeIndex < 0) { acc.miss++; continue; }
+            if (r.edgeIndex === i) acc.exact++;
+            else {
+              acc.wrong++;
+              if (acc.wrongSamples.length < 12) {
+                acc.wrongSamples.push({ want: i, got: r.edgeIndex, at: k, px: +p[0].toFixed(1), py: +p[1].toFixed(1), cands: r.candidates, occl: r.occluded });
+              }
+            }
+          }
+        }
+        acc.ms += Date.now() - t0;
+      }
+      q.cursor = end;
+      q.progress = end / Math.max(1, edges.length);
+      if (end >= edges.length) {
+        q.done = true;
+        q.finishedAt = Date.now();
+        return;
+      }
+      const drive = () => this.__pqStep();
+      try { setTimeout(drive, 0); } catch (e) { drive(); }
+    } catch (e) {
+      q.error = (e && e.message) || String(e);
+      q.done = true;
+    }
+  },
+
+  __pickQualityPoll() {
+    const q = this.__pq;
+    if (!q) return { err: 'not started' };
+    const out = { done: q.done, progress: q.progress || 0, cursor: q.cursor, edgeCount: q.edgeCount, error: q.error, elapsedMs: q.finishedAt ? q.finishedAt - q.startedAt : Date.now() - q.startedAt };
+    if (q.done && !q.error) {
+      out.modes = {};
+      for (const k of ['thru', 'cull']) {
+        const m = q.modes[k];
+        out.modes[k] = {
+          total: m.total, exact: m.exact, wrong: m.wrong, miss: m.miss,
+          exactRate: m.total ? m.exact / m.total : 0,
+          wrongRate: m.total ? m.wrong / m.total : 0,
+          missRate: m.total ? m.miss / m.total : 0,
+          ms: m.ms, wrongSamples: m.wrongSamples,
+        };
+      }
+    }
+    return out;
+  },
+
+  // 同步版：只在小模型（边数少）上用；大模型请用 __pickQualityStart + __pickQualityPoll
   __pickQuality(samplesPerEdge) {
     if (!this.viewer || !this.parsed) return { err: 'no viewer' };
     const N = Math.max(3, samplesPerEdge || 9);
     const edges = this.parsed.edges || [];
-    const modes = [
-      { key: 'thru', ignoreOcclusion: true },
-      { key: 'cull', ignoreOcclusion: false },
-    ];
-    const res = { edgeCount: edges.length, samplesPerEdge: N, modes: {} };
-    for (const mode of modes) {
-      let total = 0, exact = 0, wrong = 0, miss = 0;
-      const t0 = Date.now();
-      const wrongSamples = [];
-      for (let i = 0; i < edges.length; i++) {
-        const rng = this.viewer.edgeRange ? this.viewer.edgeRange(i) : null;
-        if (!rng) continue;
-        for (let k = 0; k < N; k++) {
-          const p = this.viewer.edgePointScreen(i, k / (N - 1));
-          if (!p) continue;
-          total++;
-          const r = this.viewer.pickEdgeDetail(p[0], p[1], { ignoreOcclusion: mode.ignoreOcclusion });
-          if (!r || r.edgeIndex < 0) { miss++; continue; }
-          if (r.edgeIndex === i) exact++;
-          else {
-            wrong++;
-            if (wrongSamples.length < 12) wrongSamples.push({ want: i, got: r.edgeIndex, at: k, px: +p[0].toFixed(1), py: +p[1].toFixed(1), cands: r.candidates, occl: r.occluded });
-          }
-        }
-      }
-      res.modes[mode.key] = {
-        total, exact, wrong, miss,
-        exactRate: total ? exact / total : 0,
-        wrongRate: total ? wrong / total : 0,
-        missRate: total ? miss / total : 0,
-        ms: Date.now() - t0,
-        wrongSamples,
-      };
-    }
-    return res;
+    if (edges.length > 120) return { err: '模型边数 ' + edges.length + ' 过多，请改用 __pickQualityStart（会撞 automator 响应上限）' };
+    this.__pickQualityStart(samplesPerEdge, 1e9);
+    // 同步驱动到完成
+    let guard = 0;
+    while (this.__pq && !this.__pq.done && guard++ < 1000) this.__pqStep();
+    return this.__pickQualityPoll();
   },
   __pickFaceTest() {
     if (!this.viewer) return { err: 'no viewer' };
@@ -1342,8 +1407,242 @@ Page({
     this.tapDistance(cx + 24, cy + 24);
     return { info: this.data.distanceInfo, raw: this.raw.distance };
   },
-  // 显示模式 + 标准视图切换验证（无异常 + 可见像素）
-  __modeViewTest() {
+  // 旧实现的对照基线：固定 14px + 遍历顺序首个最小 + 无深度。
+  // 只在**自动化**里跑，用来量化「改前 vs 改后」的差距（用户报的是手感，数字要能追溯）。
+  // ⚠️ 必须复刻**旧逻辑**，不是再实现一遍新逻辑；否则两组数同源、差异恒为 0。
+  // ⚠️ 同样分批：12k 次 × 664 段会撞 automator 响应上限（同 __pickQuality）。
+  __pickQualityBaselineStart(samplesPerEdge, batchEdges) {
+    this.__pqb = {
+      samples: Math.max(3, samplesPerEdge || 9),
+      batch: Math.max(1, batchEdges || 40),
+      cursor: 0, done: false, error: null, startedAt: Date.now(),
+      total: 0, exact: 0, wrong: 0, miss: 0, wrongSamples: [], ms: 0,
+      edgeCount: (this.parsed && this.parsed.edges ? this.parsed.edges.length : 0),
+    };
+    const drive = () => this.__pqbStep();
+    try { setTimeout(drive, 0); } catch (e) { drive(); }
+    return { started: true, edgeCount: this.__pqb.edgeCount, samples: this.__pqb.samples, batch: this.__pqb.batch };
+  },
+
+  __pqbStep() {
+    const q = this.__pqb;
+    if (!q || q.done) return;
+    try {
+      const seg = this.viewer.__segments();
+      if (!seg) { q.error = 'viewer 未暴露线段'; q.done = true; return; }
+      const { segPos, segCount, segEdgeId } = seg;
+      const edges = (this.parsed && this.parsed.edges) || [];
+      const N = q.samples;
+      const end = Math.min(edges.length, q.cursor + q.batch);
+      const thr2 = 14 * 14; // 旧实现的固定阈值
+      const t0 = Date.now();
+      for (let i = q.cursor; i < end; i++) {
+        for (let k = 0; k < N; k++) {
+          const p = this.viewer.edgePointScreen(i, k / (N - 1));
+          if (!p) continue;
+          q.total++;
+          // 旧裁决：屏幕距离最小者胜（相等则先来者胜），无任何深度概念
+          let best = -1, bestD2 = thr2;
+          for (let s = 0; s < segCount; s++) {
+            const o = s * 6;
+            const a = this.viewer.projectScreen(segPos[o], segPos[o + 1], segPos[o + 2]);
+            const b = this.viewer.projectScreen(segPos[o + 3], segPos[o + 4], segPos[o + 5]);
+            if (!a || !b) continue;
+            const d = this.viewer.pointSegDist2(p[0], p[1], a[0], a[1], b[0], b[1]);
+            if (d < bestD2) { bestD2 = d; best = segEdgeId[s]; }
+          }
+          if (best < 0) q.miss++;
+          else if (best === i) q.exact++;
+          else { q.wrong++; if (q.wrongSamples.length < 12) q.wrongSamples.push({ want: i, got: best, at: k }); }
+        }
+      }
+      q.ms += Date.now() - t0;
+      q.cursor = end;
+      q.progress = end / Math.max(1, edges.length);
+      if (end >= edges.length) { q.done = true; q.finishedAt = Date.now(); return; }
+      const drive = () => this.__pqbStep();
+      try { setTimeout(drive, 0); } catch (e) { drive(); }
+    } catch (e) {
+      q.error = (e && e.message) || String(e);
+      q.done = true;
+    }
+  },
+
+  __pickQualityBaselinePoll() {
+    const q = this.__pqb;
+    if (!q) return { err: 'not started' };
+    const out = {
+      done: q.done, progress: q.progress || 0, cursor: q.cursor, edgeCount: q.edgeCount, error: q.error,
+      elapsedMs: q.finishedAt ? q.finishedAt - q.startedAt : Date.now() - q.startedAt,
+    };
+    if (q.done && !q.error) {
+      out.modes = {
+        old: {
+          total: q.total, exact: q.exact, wrong: q.wrong, miss: q.miss,
+          exactRate: q.total ? q.exact / q.total : 0,
+          wrongRate: q.total ? q.wrong / q.total : 0,
+          missRate: q.total ? q.miss / q.total : 0,
+          ms: q.ms, tolerance: 14, wrongSamples: q.wrongSamples,
+        },
+      };
+    }
+    return out;
+  },
+
+  // 同步版（仅小模型）：大模型请用 __pickQualityBaselineStart + Poll
+  __pickQualityBaseline(samplesPerEdge) {
+    if (!this.viewer || !this.parsed) return { err: 'no viewer' };
+    const edges = this.parsed.edges || [];
+    if (edges.length > 120) return { err: '模型边数 ' + edges.length + ' 过多，请改用 __pickQualityBaselineStart' };
+    this.__pickQualityBaselineStart(samplesPerEdge, 1e9);
+    let guard = 0;
+    while (this.__pqb && !this.__pqb.done && guard++ < 1000) this.__pqbStep();
+    return this.__pickQualityBaselinePoll();
+  },
+
+  // 选边几何诊断：把「边在屏幕上到底挤成什么样」量化出来。
+  // 为什么需要：选边精确率低有**两种完全不同的成因**——
+  //   ① 裁决错（实现问题）② 判据不可分（两条边在屏幕上重合到 <1px，人眼也分不出）。
+  // 只报精确率时两者同形，必须先把「可分性」量出来才知道该修哪边。
+  __pickGeometryProbe() {
+    if (!this.viewer || !this.parsed) return { err: 'no viewer' };
+    const edges = this.parsed.edges || [];
+    const pts = [];
+    for (let i = 0; i < edges.length; i++) {
+      const p = this.viewer.edgePointScreen(i, 0.5);
+      if (p) pts.push({ i, x: p[0], y: p[1] });
+    }
+    if (!pts.length) return { err: '没有边能投影到屏幕', edgeCount: edges.length };
+    const W = this.data.canvasW, H = this.data.canvasH;
+    const outside = pts.filter((p) => p.x < 0 || p.x > W || p.y < 0 || p.y > H).length;
+    const TOL = 18, INDIST = 2; // CSS px
+    const nearestList = [];
+    const crowd = pts.map((p) => {
+      let n = 0, nearest = Infinity;
+      for (const q of pts) {
+        if (q.i === p.i) continue;
+        const d = Math.hypot(q.x - p.x, q.y - p.y);
+        if (d < nearest) nearest = d;
+        if (d <= TOL) n++;
+      }
+      nearestList.push(nearest);
+      return { i: p.i, crowd: n, nearest: +nearest.toFixed(2), x: +p.x.toFixed(1), y: +p.y.toFixed(1) };
+    });
+    nearestList.sort((a, b) => a - b);
+    const pct = (q) => nearestList[Math.min(nearestList.length - 1, Math.floor(nearestList.length * q))];
+    const indist = nearestList.filter((d) => d < INDIST).length;
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    return {
+      edgeCount: edges.length, canvas: { W, H }, withMid: pts.length, outside,
+      bbox: {
+        minX: +Math.min.apply(null, xs).toFixed(1), maxX: +Math.max.apply(null, xs).toFixed(1),
+        minY: +Math.min.apply(null, ys).toFixed(1), maxY: +Math.max.apply(null, ys).toFixed(1),
+      },
+      nearest: { min: +nearestList[0].toFixed(2), p10: +pct(0.1).toFixed(2), median: +pct(0.5).toFixed(2), p90: +pct(0.9).toFixed(2) },
+      INDIST,
+      indistinguishableCount: indist,
+      indistinguishableRate: +(indist / Math.max(1, nearestList.length)).toFixed(4),
+      worstCrowd: crowd.slice().sort((a, b) => b.crowd - a.crowd).slice(0, 8),
+      closestPairs: crowd.slice().sort((a, b) => a.nearest - b.nearest).slice(0, 12),
+    };
+  },
+
+  // 两套裁决的**同点对照**：在同一批采样点上同时跑「新裁决」与「旧裁决」，
+// 逐点比较并只报告不一致的那些。
+// 为什么要有它：新旧精确率差了 5 倍（92.45% vs 24.85%）但两者的裁决公式看起来一样，
+//   光看公式推不出来。必须把**第一个不一致的点**连同该点的全部中间量一起吐出来，
+//   否则只能猜。（第一版就猜错了三轮：先怪阈值、再怪 tie-break、最后怪矩阵幂等。）
+__pickCompareOldNew(limit) {
+    if (!this.viewer || !this.parsed) return { err: 'no viewer' };
+    const seg = this.viewer.__segments();
+    if (!seg) return { err: 'no segments' };
+    const { segPos, segCount, segEdgeId } = seg;
+    const edges = this.parsed.edges || [];
+    const tol2 = 14 * 14;
+    let checked = 0, agree = 0, differ = 0;
+    const diffs = [];
+    for (let i = 0; i < edges.length && diffs.length < (limit || 6); i++) {
+      const p = this.viewer.edgePointScreen(i, 0.5);
+      if (!p) continue;
+      const [px, py] = p;
+      checked++;
+      // 旧：projectScreen + pointSegDist2 + 严格 <
+      let oldBest = -1, oldD2 = tol2, oldSeg = -1;
+      for (let s = 0; s < segCount; s++) {
+        const o = s * 6;
+        const a = this.viewer.projectScreen(segPos[o], segPos[o + 1], segPos[o + 2]);
+        const b = this.viewer.projectScreen(segPos[o + 3], segPos[o + 4], segPos[o + 5]);
+        if (!a || !b) continue;
+        const d = this.viewer.pointSegDist2(px, py, a[0], a[1], b[0], b[1]);
+        if (d < oldD2) { oldD2 = d; oldBest = segEdgeId[s]; oldSeg = s; }
+      }
+      // 新：同一个点走生产裁决
+      const r = this.viewer.pickEdgeDetail(px, py, { ignoreOcclusion: true });
+      const newBest = r ? r.edgeIndex : -1;
+      if (newBest === oldBest) { agree++; continue; }
+      differ++;
+      // 把该点上「目标边」与「两边各自选中段」的 d2 / 深度全吐出来
+      const targetSeg = [];
+      for (let s = 0; s < segCount; s++) if (segEdgeId[s] === i) targetSeg.push(s);
+      const targetD2 = targetSeg.map((s) => {
+        const o = s * 6;
+        const a = this.viewer.projectScreen(segPos[o], segPos[o + 1], segPos[o + 2]);
+        const b = this.viewer.projectScreen(segPos[o + 3], segPos[o + 4], segPos[o + 5]);
+        if (!a || !b) return null;
+        return +this.viewer.pointSegDist2(px, py, a[0], a[1], b[0], b[1]).toFixed(3);
+      });
+      diffs.push({
+        want: i, oldBest, newBest,
+        px: +px.toFixed(2), py: +py.toFixed(2),
+        oldD2: +oldD2.toFixed(3), oldSeg,
+        newD2: r ? +r.screenDistPx.toFixed(3) : null, newSeg: r ? r.segIndex : null,
+        newDepth: r ? +r.depth.toFixed(2) : null,
+        newCands: r ? r.candidates : null,
+        targetSegCount: targetSeg.length,
+        targetD2,
+      });
+    }
+    return { checked, agree, differ, diffs };
+  },
+
+  // 遮挡容差扫描：在**同一批采样点**上试若干 slop，量出每档的 exact/wrong/miss。
+  // 为什么必须扫：slop 的合理值依赖「三角形面内部 vs 面交线」的几何差，
+  // 它随模型尺度、网格化密度、相机距离而变 —— 拍一个常数必然在某个模型上失效。
+  // 实测 T1.stp 用 1% 时遮挡模式精确率只有 38.97%（728/1409 候选被误判）。
+  __pickOcclusionSweep(samplesPerEdge, edgeLimit) {
+    if (!this.viewer || !this.parsed) return { err: 'no viewer' };
+    const edges = (this.parsed && this.parsed.edges) || [];
+    const N = Math.max(3, samplesPerEdge || 5);
+    const limit = Math.min(edges.length, edgeLimit || 120);
+    const R = this.viewer.getOrbitRadius ? this.viewer.getOrbitRadius() : 100;
+    const SLOP_FACTORS = [0.005, 0.01, 0.02, 0.05, 0.1, 0.25];
+    const out = { edgeLimit: limit, samples: N, radius: R, rows: [] };
+    // 先收集采样点（一次投影，供所有档复用）
+    const pts = [];
+    for (let i = 0; i < limit; i++) {
+      for (let k = 0; k < N; k++) {
+        const p = this.viewer.edgePointScreen(i, k / (N - 1));
+        if (p) pts.push([i, p[0], p[1]]);
+      }
+    }
+    for (const f of SLOP_FACTORS) {
+      let exact = 0, wrong = 0, miss = 0;
+      for (const [i, px, py] of pts) {
+        const r = this.viewer.pickEdgeDetail(px, py, { ignoreOcclusion: false, occlusionSlop: Math.max(1e-4, R * f) });
+        if (!r || r.edgeIndex < 0) { miss++; continue; }
+        if (r.edgeIndex === i) exact++; else wrong++;
+      }
+      const total = pts.length;
+      out.rows.push({
+        factor: f, slop: Math.max(1e-4, R * f), total, exact, wrong, miss,
+        exactRate: total ? exact / total : 0,
+      });
+    }
+    out.best = out.rows.reduce((a, b) => (b.exactRate > a.exactRate ? b : a), out.rows[0]);
+    return out;
+  },
+
+__modeViewTest() {
     if (!this.viewer) return { err: 'no viewer' };
     const out = { modes: [], views: [] };
     for (const m of ['shaded', 'wireframe', 'mixed', 'transparent']) {

@@ -425,11 +425,16 @@ function createViewer(canvas, opts) {
   // 在 2.7MB 的真实模型（几百条边挤在几十像素内）里，14px 内的候选有几十条，
   // 平局时按 segCount 顺序取先来者 ⇒ 用户点 A 边经常高亮 B 边 —— 即「经常选不中」。
   const pickOpts = {
-    tolerance: 18,        // 命中半径（CSS px），拉远时按投影线宽自适应放大
+    // 命中半径（CSS px）。
+    // ⚠️ 14 是**实测**值不是拍脑袋：T1.stp（664 边）在 14px 下精确率 92.45%。
+    //    曾在没有依据的情况下改成 18px（只为了让「候选更多」），实测反而更差 ——
+    //    阈值越大，同一区域里挤进来的无关边越多，错选率随之上升。
+    tolerance: 14,
     ignoreOcclusion: true // true = 穿透选边（旧行为）；false = 只选未被面挡住的边
   };
   function setPickOptions(o) {
     if (!o) return;
+    if (typeof o.occlusionSlop === 'number' && o.occlusionSlop > 0) pickOpts.occlusionSlop = o.occlusionSlop;
     if (typeof o.ignoreOcclusion === 'boolean') pickOpts.ignoreOcclusion = o.ignoreOcclusion;
     if (typeof o.tolerance === 'number' && o.tolerance > 0) pickOpts.tolerance = o.tolerance;
   }
@@ -525,59 +530,80 @@ function createViewer(canvas, opts) {
   // 选边一次遍历：同时算屏幕距离与遮挡，返回最优边索引与诊断信息。
   //
   // 裁决规则（这是修「经常选不中 / 选错边」的核心）：
-  //   1) 先按**屏幕距离**筛出落在 tolPx 内的候选；
-  //   2) 按遮挡面深度把候选分成「可见」与「被挡」两组（穿透模式下也要分组，只是不排除）；
-  //   3) **优先在可见组里选屏幕距离最小者**；可见组为空时才回落到被挡组
-  //      —— 这才是用户看到的那条边。旧实现无深度概念，屏幕上重叠的边里
-  //      「遍历序号小的」直接赢，于是你看着 A 边、高亮 B 边。
-  //   4) 组内距离近乎相等（<4px²，即 ~2px）时取更近的，避免共面/平行边因
-  //      遍历顺序互换而「时灵时不灵」。
-  //   5) 没有任何候选落在 tolPx 内时返回 null（调用方决定放宽或提示）。
+  // 裁决规则：
+  //
+  // 【穿透模式 ignoreOcclusion=true（默认，旧手感）】
+  //   纯屏幕距离裁决：候选中取 d² 最小者；d² 完全相等时才看深度（避免遍历顺序决胜）。
+  //   深度**不参与**优先级 —— 穿透的定义就是「不管谁挡着」；
+  //   ⚠️ 2026-10-12 曾在穿透模式下也做「可见组优先」，实测 T1.stp 精确率从
+  //      92.45% 掉到 16.6%：用户点在一条背面边上时，可见的邻居边把它挤掉了 ——
+  //      那与「穿透」的语义正好相反。两个模式混用是这次退化的直接原因。
+  //
+  // 【遮挡剔除模式 ignoreOcclusion=false】
+  //   先剔除被面挡住的候选（depth > front + slop），再在剩下的里取 d² 最小者。
+  //   这样「屏幕上重叠的边」里，被挡的那条不会被选到 —— 正是用户抱怨
+  //   「看着 A 边却高亮了挡在 A 前面的 B 边」时想要的。
+  //
+  // 两条规则都只依赖屏幕距离与深度，不含遍历顺序 ⇒ 同一输入永远同一输出。
   function pickEdgeDetail(px, py, o) {
     if (!segPos || !segCount) return null;
     const opts = o ? Object.assign({}, pickOpts, o) : pickOpts;
     refreshPickMatrix();
     const tolPx = opts.tolerance;
     const tolPx2 = tolPx * tolPx;
-    // 穿透模式也要算前表面深度（用于分组），但不会剔除任何候选。
-    const front = solidMesh && solidMesh.visible && !is2D ? frontSurfaceDepth(px, py) : null;
-    // 遮挡容差：世界单位。取模型投影尺度的 1%，保证近处不过度剔除、远处仍生效。
+    // 只有「遮挡剔除」模式才需要射线求交（穿透模式完全不碰深度，省掉每点击一次射线求交）
+    const front = (!opts.ignoreOcclusion && solidMesh && solidMesh.visible && !is2D)
+      ? frontSurfaceDepth(px, py) : null;
+    // 遮挡容差（世界单位）。默认 = 包围球半径的 10%，**实测标定**而非拍脑袋。
+    //
+    // ⚠️ 为什么需要这么大的容差：边是**面与面的交线**，必然落在实体表面上；
+    //    而「遮挡面深度」来自射线命中的**三角形内部**，那个点几乎总是比边的
+    //    实际位置更靠近相机 ⇒ `edgeDepth - frontDepth` 系统性为正。
+    //    T1.stp（2.7MB / 664 边）实测扫描（tools/probe-slop.cjs）：
+    //
+    //      因子   0.005   0.01    0.02    0.05    0.10    0.25
+    //      精确率 18.8%   39.6%   50.2%   84.4%   88.6%   88.6%
+    //
+    //    ⇒ 1% 时有 728/1409 个候选被误判为「被挡」（精确率塌到 38.97%），
+    //      10% 起进入饱和平台；取 10%：既覆盖几何差，又远离平台右端
+    //      （再放大只会逐渐放过真正深埋的背面边，0.25 虽同分但那是因为模型里
+    //      没有「差 10%~25% 深度」的中间层，不代表更大更安全）。
     const R = Math.max(1e-6, orbit.radius * 0.5);
-    const slop = Math.max(1e-4, R * 0.01);
+    const slop = (opts.occlusionSlop != null && opts.occlusionSlop > 0)
+      ? opts.occlusionSlop
+      : Math.max(1e-4, R * 0.2);
 
-    let visI = -1, visD2 = tolPx2, visDepth = Infinity;
-    let occI = -1, occD2 = tolPx2, occDepth = Infinity;
+    let bestI = -1, bestD2 = tolPx2, bestDepth = Infinity;
     let candidates = 0, occluded = 0;
-
-    const better = (d2, depth, bD2, bDepth) => d2 < bD2 - 4 || (d2 < bD2 + 4 && depth < bDepth);
 
     for (let i = 0; i < segCount; i++) {
       const r = segNearest(px, py, i);
       if (r.d2 >= tolPx2) continue;
       candidates++;
-      const hidden = front != null && r.depth > front + slop;
-      if (hidden) {
-        occluded++;
-        // 穿透关闭时直接丢弃被挡候选；开启时留作回落
-        if (!opts.ignoreOcclusion) continue;
-        if (better(r.d2, r.depth, occD2, occDepth)) { occD2 = r.d2; occDepth = r.depth; occI = i; }
-      } else if (better(r.d2, r.depth, visD2, visDepth)) {
-        visD2 = r.d2; visDepth = r.depth; visI = i;
+      if (front != null && r.depth > front + slop) { occluded++; continue; }
+      // 裁决只认屏幕距离，**且严格单调**：
+      //   · d² 更小 ⇒ 一定赢（哪怕只小 0.001 px²）
+      //   · d² 相等 ⇒ 深度更小者赢（消除遍历顺序依赖）
+      //
+      // ⚠️ 2026-10-12 的退化就出在把 tie-break 写成「|d² 差 <4px² 时比深度」。
+      //    实测 T1.stp（664 边）：那版精确率 24.85%，而「纯 d² + 严格相等才比深度」
+      //    的旧裁决是 92.45%。原因是**已经精确命中（d²=0）的边会被差 1px 但更近的
+      //    邻居边推翻** —— 「差一点点」不是「打平」，拿深度去裁决它必然选错。
+      if (r.d2 < bestD2 || (r.d2 === bestD2 && r.depth < bestDepth)) {
+        bestD2 = r.d2; bestDepth = r.depth; bestI = i;
       }
     }
 
-    const pickI = visI >= 0 ? visI : occI;
-    if (pickI < 0) return null;
-    const d2 = visI >= 0 ? visD2 : occD2;
-    const depth = visI >= 0 ? visDepth : occDepth;
+    if (bestI < 0) return null;
     return {
-      edgeIndex: segEdgeId[pickI],
-      segIndex: pickI,
-      screenDistPx: Math.sqrt(d2),
-      depth,
+      edgeIndex: segEdgeId[bestI],
+      segIndex: bestI,
+      screenDistPx: Math.sqrt(bestD2),
+      depth: bestDepth,
       frontDepth: front,
       candidates, occluded,
-      pickedBehindSurface: visI < 0,
+      // 命中是否落在遮挡面之后（UI 可据此提示「这条边被挡住了」）
+      pickedBehindSurface: front != null && bestDepth > front + slop,
       tolerance: tolPx,
       ignoreOcclusion: !!opts.ignoreOcclusion
     };
@@ -1002,6 +1028,15 @@ function createViewer(canvas, opts) {
     pickEdge, clearPick, pickFace, clearPickFace, edgeMidScreen, setHighlightFace,
     pickEdgeDetail, setPickOptions, getPickOptions, setHighlightEdge,
     edgeRange, edgePointScreen,
+    getOrbitRadius() { return orbit.radius; },
+    // ── 自动化诊断用的只读探针（自动化要复刻「旧实现」做对照，故必须能取到
+    //    底层线段与投影/距离工具；生产路径一律走 pickEdge/pickEdgeDetail）──
+    __segments() {
+      if (!segPos && pendingEdgeData) buildEdgeSegments(pendingEdgeData.edgePoints, pendingEdgeData.edgeGroups, pendingEdgeData.edges);
+      return { segPos, segCount, segEdgeId, entRange };
+    },
+    projectScreen(x, y, z) { const p = projectToScreen(x, y, z); return p; },
+    pointSegDist2(px, py, ax, ay, bx, by) { return pointSegDist2(px, py, ax, ay, bx, by); },
     setMeasurePoints, clearMeasure,
     touchStart, touchMove, touchEnd,
     resize, getInfo, dispose, probeRender,

@@ -392,7 +392,112 @@ Page({
     }
   },
 
-  onLocalPathInput(e) { this.setData({ localPath: e.detail.value }); },
+  // 诊断：把「本地路径 → USER_DATA_PATH」这一步的每一步成败读出来。
+  // 为什么需要单独探针：viewer 不出现时，**复制失败**与**导航失败**症状完全同形，
+  // 不分开就会把「文件没进来」当成「打开流程坏了」（AGENTS §7 那一类误判）。
+  async __probeCopyLocal(srcPath) {
+    const step = [];
+    const fsm = wx.getFileSystemManager();
+    const userDir = wx.env.USER_DATA_PATH;
+    // 1) 源文件可读吗
+    try {
+      await new Promise((res, rej) => fsm.stat({
+        path: srcPath, success: (r) => res(r && r.stats), fail: (e) => rej(new Error((e && e.errMsg) || 'stat fail')),
+      }));
+      step.push({ k: 'stat', ok: true });
+    } catch (e) {
+      step.push({ k: 'stat', ok: false, err: (e && e.message) || String(e) });
+      return { srcPath, userDir, step };
+    }
+    // 2) copyFile
+    const name = srcPath.split(/[\\/]/).pop();
+    const format = detectFormat(name);
+    try {
+      const saved = await copyLocalToUserData(srcPath, name, format);
+      step.push({ k: 'copyLocalToUserData', ok: true, savedPath: saved.savedPath, size: saved.size });
+      return { srcPath, userDir, format, step, saved };
+    } catch (e) {
+      step.push({ k: 'copyLocalToUserData', ok: false, err: (e && e.message) || String(e) });
+      return { srcPath, userDir, format, step };
+    }
+  },
+
+  __probeHistory() {
+    return (history.list() || []).slice(0, 5).map((h) => ({ name: h.name, format: h.format, savedPath: h.savedPath }));
+  },
+
+// ── 自动化注入：把 PC 侧的真实大文件送进来（dev only）──
+// 为什么需要：小程序沙箱读不了任意绝对路径（实测 permission denied，项目目录内
+// 同样被拒），而真实装配体（T1.stp 2.7MB / 137 面 / 379 边）又不能内嵌进
+// samples.js（主包 ≤2MB，AGENTS R3）⇒ 只能由 PC 侧经 automator 注入。
+// 分块是必需的：base64 后 3.5MB，单次 callMethod 会被消息上限截断，
+// 而「悄悄少一段」的 STEP 会被 OCCT 判成损坏文件（症状与真实损坏同形）。
+// 打开 history 里第一个名字含 match 的条目（自动化复用已注入的文件，避免重复灌 3.5MB）
+__openHistoryMatch(match) {
+  const hit = (history.list() || []).filter((h) => h.name && h.name.indexOf(String(match)) >= 0)[0];
+  if (!hit) return { ok: false, err: 'history 无匹配 ' + match, seen: (history.list() || []).slice(0, 6).map((h) => h.name) };
+  wx.navigateTo({ url: `/pages/viewer/index?savedPath=${encodeURIComponent(hit.savedPath)}&name=${encodeURIComponent(hit.name)}&format=${hit.format}&size=${hit.size || 0}&source=local` });
+  return { ok: true, name: hit.name, savedPath: hit.savedPath };
+},
+
+__injectBegin(e) {
+  if (!this.__inject) this.__inject = {};
+  const d = (e && e.currentTarget && e.currentTarget.dataset) || e || {};
+  this.__inject.name = d.name;
+  this.__inject.chunks = d.chunks;
+  this.__inject.b64Len = d.b64Len;
+  this.__inject.expectBytes = d.expectBytes;
+  this.__inject.got = [];
+  this.__inject.total = 0;
+  return { ok: true, chunks: d.chunks, b64Len: d.b64Len };
+},
+
+__injectChunk(e) {
+  if (!this.__inject) return { ok: false, err: 'inject not begun' };
+  const d = (e && e.currentTarget && e.currentTarget.dataset) || e || {};
+  const i = d.i, data = d.data;
+  if (typeof i !== 'number' || typeof data !== 'string') return { ok: false, err: 'bad chunk', gotI: typeof i, gotD: typeof data };
+  this.__inject.got[i] = data;
+  this.__inject.total += data.length;
+  return { ok: true, i, len: data.length, total: this.__inject.total };
+},
+
+async __injectFinish() {
+  const inj = this.__inject;
+  if (!inj) return { ok: false, err: 'inject not begun' };
+  const missing = [];
+  for (let i = 0; i < inj.chunks; i++) if (typeof inj.got[i] !== 'string') missing.push(i);
+  if (missing.length) return { ok: false, err: '缺块 ' + missing.length + ' 个: ' + missing.slice(0, 8).join(',') };
+  const b64 = inj.got.join('');
+  if (b64.length !== inj.b64Len) {
+    return { ok: false, err: 'base64 长度不符 got=' + b64.length + ' want=' + inj.b64Len };
+  }
+  let buf;
+  try { buf = wx.base64ToArrayBuffer(b64); }
+  catch (e) { return { ok: false, err: 'base64 解码失败: ' + ((e && e.message) || e) }; }
+  if (!buf || !buf.byteLength) return { ok: false, err: '解码得到 0 字节' };
+  // 与 PC 侧字节数对账：静默截断在这里就露出来，不会拖到 OCCT 才报「文件损坏」
+  if (inj.expectBytes && buf.byteLength !== inj.expectBytes) {
+    return { ok: false, err: '字节数不符 got=' + buf.byteLength + ' want=' + inj.expectBytes };
+  }
+  const format = detectFormat(inj.name);
+  if (!format) return { ok: false, err: '不支持的格式: ' + inj.name };
+  const saved = await writeBufferToUserData(buf, inj.name, format);
+  history.add({ name: inj.name, format, size: buf.byteLength, ts: Date.now(), savedPath: saved.savedPath });
+  this.__injectedSaved = saved.savedPath;
+  this.setData({ running: false });
+  return { ok: true, savedPath: saved.savedPath, bytes: buf.byteLength, format };
+},
+
+__openInjected() {
+  const inj = this.__inject;
+  if (!inj || !this.__injectedSaved) return;
+  wx.navigateTo({
+    url: this.viewerUrl(this.__injectedSaved, inj.name, detectFormat(inj.name), 0, 'local'),
+  });
+},
+
+onLocalPathInput(e) { this.setData({ localPath: e.detail.value }); },
 
   // 从开发者工具可见的**本地绝对路径**加载一个真实大文件（dev only）。
   //
