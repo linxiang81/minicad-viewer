@@ -1476,10 +1476,23 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /__segNearestFor/.test(vr), '渲染层缺只读探针');
   // UI 提示不得复述已被证伪的归因（「正对视角会剔除过多」）。
   // 提示可以说明用户可观察到的行为，但不得断言一个未经验证的成因。
-  ok('R-PICK 遮挡剔除提示不得断言「正对视角剔除过多」（归因已证伪）',
+  ok('R-PICK 遮挡剔除提示不得断言「正对视角剔除过多」（该成因已被归因实测推翻）',
     !/正对视角时会剔除过多/.test(wx), '提示仍在传播已证伪的结论');
   ok('R-PICK 遮挡剔除提示说明「背面边选不中属于预期」',
     /背面/.test(wx) && /预期/.test(wx), '缺行为说明');
+
+  // 10) 歧义审计：必须能把「几何上无唯一解」的样本与真缺陷分开。
+  //     实测 iso/top/left 的 withEndpoints 失败 100% 是共享顶点歧义
+  //     （ambiguousShare=1，内点口径精确率 100%）；用端点口径的精确率直接汇报，
+  //     会把不可判定的样本算成拾取失败。
+  ok('R-PICK 提供歧义审计（区分共享顶点无解样本与真缺陷）',
+    /__pickAmbiguityAudit/.test(pg), '缺歧义审计');
+  ok('R-PICK 歧义审计支持内点口径（端点样本在几何上无唯一解）',
+    /interiorOnly/.test(pg) && /0\.15/.test(pg) && /0\.85/.test(pg), '缺内点口径');
+  ok('R-PICK 歧义审计分别输出 ambiguousShare 与 exactRateDeterminable',
+    /ambiguousShare/.test(pg) && /exactRateDeterminable/.test(pg), '缺少分离口径');
+  ok('R-PICK 歧义审计覆盖双模式（穿透 vs 遮挡剔除必须同口径对比）',
+    /ignoreOcc/.test(pg) && /cull/.test(pg), '缺模式对比');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

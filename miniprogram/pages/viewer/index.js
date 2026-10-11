@@ -1642,7 +1642,86 @@ __pickCompareOldNew(limit) {
     return out;
   },
 
-// 遮挡剔除「wrong」归因：把每个未选中目标边的采样点按**目标边自身**是否
+// 共享顶点歧义度量：残余失败里有多少是**几何上无法区分**的。
+  //
+  // 为什么还要再拆一层：__pickOcclusionBlame 把「目标边没被选中」记成 wrongVisible，
+  // 实测残余全部落在边的**端点**（k=0）且 tD2===winD2===0。但「点落在共享顶点上」
+  // 并不自动等于「拾取错了」—— 相邻两条边**都**经过那个顶点，两条边的 d² 都精确为 0，
+  // 裁决走到「d² 相等」这一支时由深度决胜，选中哪条都是合法的。
+  //
+  // 换句话说：**如果点恰好落在共享顶点上，「必须选中边 i」这个判据本身是病态的**，
+  // 它要求拾取器做到几何上不可能的区分。这类样本不该计入精确率分母。
+  //
+  // 判据（逐点）：
+  //   sharedVertex = 点是否精确落在目标边的端点上（t=0 或 t=1）
+  //   同屏重合    = 目标边与胜出边在**屏幕像素尺度**上不可分辨（d² 同为 0）
+  // 两者同时成立 ⇒ 该样本对「选中边 i」没有唯一正确答案 ⇒ 计入 ambiguous，不计 defect。
+  //
+  // ⚠️ 这仍然是**判据**，不是修复。是否要用它修正精确率口径，
+  //    取决于本轮量出来的 ambiguous 占比 —— 若占比极高，说明「92%」这类数字
+  //    本身就掺了不可判定的样本，需要一并说明而不是假装是精确率。
+  __pickAmbiguityAudit(samplesPerEdge, edgeLimit, viewName, interiorOnly, ignoreOcc) {
+    if (!this.viewer || !this.parsed) return { err: 'no viewer' };
+    const edges = (this.parsed && this.parsed.edges) || [];
+    const N = Math.max(3, samplesPerEdge || 5);
+    const limit = Math.min(edges.length, edgeLimit || 60);
+    if (viewName) this.viewer.setView(viewName);
+    // interiorOnly：只采**内点**（t 避开两端）。
+    // 为什么需要：t=0/1 恰好落在相邻边共用的顶点上，那里两条边的屏幕距离都精确为 0，
+    //   「必须选中边 i」在几何上无唯一解 —— 实测 iso/top/left 三个视角的失败
+    //   100% 属于此类（ambiguousShare=1，可判定精确率 100%）。
+    //   端点采样统计的是「用户根本分不清自己点了哪条边」的样本，不代表点击手感。
+    //   ⚠️ 两组数字都要保留：内点数是用户实际手感，端点数暴露共享顶点密度。
+    const tLo = interiorOnly ? 0.15 : 0;
+    const tHi = interiorOnly ? 0.85 : 1;
+    let exact = 0, wrongAtVertex = 0, wrongAmbiguous = 0, wrongReal = 0, miss = 0;
+    const realSamples = [];
+    for (let i = 0; i < limit; i++) {
+      for (let k = 0; k < N; k++) {
+        const t = tLo + (tHi - tLo) * (k / (N - 1));
+        const p = this.viewer.edgePointScreen(i, t);
+        if (!p) continue;
+        const [px, py] = p;
+        const res = this.viewer.pickEdgeDetail(px, py, { ignoreOcclusion: ignoreOcc });
+        if (!res || res.edgeIndex < 0) { miss++; continue; }
+        if (res.edgeIndex === i) { exact++; continue; }
+        const atVertex = !interiorOnly && (k === 0 || k === N - 1);
+        if (!atVertex) { wrongReal++; if (realSamples.length < 10) realSamples.push({ edge: i, k, picked: res.edgeIndex }); continue; }
+        // 端点样本：目标边在该点的 d² 与胜出边的 d² 都是 0 ⇒ 屏幕上不可分辨
+        const rr = this.viewer.edgeRange(i);
+        let tD2 = null;
+        if (rr) {
+          const [start, count] = rr;
+          let best = Infinity;
+          for (let q = 0; q < count; q++) {
+            const r = this.viewer.__segNearestFor(px, py, start + q);
+            if (r && r.d2 < best) best = r.d2;
+          }
+          tD2 = best;
+        }
+        const winD2 = res.screenDistPx * res.screenDistPx;
+        // 两条边在屏幕上重合到亚像素内 → 判据无唯一解
+        if (tD2 != null && tD2 <= 1e-6 && winD2 <= 1e-6) wrongAmbiguous++;
+        else wrongAtVertex++;
+      }
+    }
+    const total = exact + wrongAtVertex + wrongAmbiguous + wrongReal + miss;
+    const wrongTotal = wrongAtVertex + wrongAmbiguous + wrongReal;
+    return {
+      view: viewName || 'iso', interiorOnly: !!interiorOnly, tRange: [tLo, tHi],
+      mode: ignoreOcc === false ? 'cull' : 'thru',
+      total, exact, miss,
+      wrongAtVertex, wrongAmbiguous, wrongReal,
+      // 残余失败里「几何上无唯一解」的占比 —— 越高说明精确率口径本身需要说明
+      ambiguousShare: wrongTotal ? wrongAmbiguous / wrongTotal : 0,
+      // 只计「可判定」样本后的精确率
+      exactRateDeterminable: (exact + wrongReal) ? exact / (exact + wrongReal) : null,
+      exactRateRaw: total ? exact / total : 0,
+      realSamples,
+    };
+  },
+
+  // 遮挡剔除「wrong」归因：把每个未选中目标边的采样点按**目标边自身**是否
   // 落在遮挡面之后拆开。
   //
   // 为什么必须这么拆：__pickQualityViews 把「没选中目标边」一律记成 wrong，
