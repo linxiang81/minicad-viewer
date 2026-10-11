@@ -83,11 +83,6 @@
       <view class="mrow"><text class="mlab">点1</text><text class="mval mono">{{distanceInfo.aText}}</text></view>
       <view class="mrow"><text class="mlab">点2</text><text class="mval mono">{{distanceInfo.bText}}</text></view>
     </block>
-    <view class="mact">
-      <view class="tbtn" bindtap="copyResult">复制</view>
-      <button class="tbtn share" open-type="share">分享</button>
-      <view class="tbtn ghost" bindtap="clearSelection">取消选择</view>
-    </view>
   </view>
 
   <!-- 工具栏 -->
