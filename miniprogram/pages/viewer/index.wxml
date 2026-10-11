@@ -109,6 +109,8 @@
             class="tbtn {{ignoreOcclusion?'on':''}}" bindtap="toggleOcclusion">
         {{ignoreOcclusion ? '穿透遮挡' : '遮挡剔除'}}
       </view>
+      <view wx:if="{{modelKind==='occt' && !liteMode && measureMode && measureKind==='edge' && !ignoreOcclusion}}"
+            class="tip">遮挡剔除：模型正对视角时会剔除过多，试着旋转一下</view>
       <view class="tbtn {{!measureMode?'on':''}}" data-kind="off" bindtap="chooseMeasureKind">关闭</view>
     </block>
     <block wx:else>

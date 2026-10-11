@@ -38,6 +38,8 @@
 .tbtn.ghost { background: transparent; }
 .tbtn.share { line-height: 1.6; margin: 0; }
 .tbtn.share::after { border: none; }
+/* 测量菜单里的一条提示（如遮挡剔除的正对视角限制）—— 不占一整行按钮 */
+.tip { flex: 1 1 100%; font-size: 22rpx; color: var(--fg-dim, #6b7a90); line-height: 1.5; margin-top: 8rpx; }
 
 /* 面板下沿要让开工具栏。默认工具栏 8 个按钮在窄屏折成 2 行，
    原 120rpx 只够 1 行(103rpx)+17rpx 余量，正好压住第二行。

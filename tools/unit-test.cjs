@@ -1417,8 +1417,19 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-PICK 页面有 toggleOcclusion', /toggleOcclusion\(\)/.test(pg), '缺开关');
   ok('R-PICK WXML 渲染遮挡开关且只在选边态出现',
     /bindtap="toggleOcclusion"/.test(wx) && /measureKind==='edge'/.test(wx), 'WXML 未接线');
-  ok('R-PICK 默认仍是穿透（不改变既有手感，避免「升级后选不中」被误判为回归）',
-    /ignoreOcclusion:\s*true/.test(vr) && /ignoreOcclusion:\s*true/.test(pg), '默认被改了');
+  // 遮挡剔除在**正对视角**会过度剔除（T1.stp 实测 43.3% vs 穿透 86.7%，
+  // 且把容差放大到 2R 才恢复 ⇒ 二值判据在该视角失去区分力，不是调参问题）。
+  // 这是用户必须知道的限制 ⇒ 开关切到「遮挡剔除」时必须给出提示，
+  // 否则用户只会认为「选边坏了」。提示消失也要一并钉住。
+  ok('R-PICK 遮挡剔除开启时给出「正对视角会过度剔除」的提示',
+    /!ignoreOcclusion/.test(wx) && /遮挡剔除/.test(wx) && /正对视角/.test(wx), '缺提示');
+  ok('R-PICK 提示只在遮挡剔除态出现（默认穿透不给提示）',
+    /ignoreOcclusion\}\}/.test(wx), '提示条件错误');
+  ok('R-PICK 默认命中半径仍是实测过的 14px（18px 实测更差）',
+    /tolerance:\s*14/.test(vr), '阈值被改成了没有实测依据的值');
+  // 遮挡容差默认值必须是被实测扫描定出来的那个
+  ok('R-PICK 遮挡容差默认 R*0.2（T1.stp 扫描：10% 因子处进入饱和平台）',
+    /R \* 0\.2/.test(vr), '容差默认值与实测不符');
 
   // 7) 自动化探针：__pickQuality 必须**两种模式都跑**且区分 exact/wrong/miss。
   //    只统计「命中率」的话，「选错边」与「没选中」会同形 —— 那正是旧实现的故障形态。
@@ -1436,8 +1447,18 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-PICK copyLocalToUserData 有 copyFile→readFile 兜底',
     /copyFile/.test(fi) && /readFileBuffer\(srcPath/.test(fi), '无兜底');
   const tp = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  ok('R-PICK 生产默认穿透（不改变既有手感，避免「升级后选不中」被误判为回归）',
+    /ignoreOcclusion:\s*true/.test(vr) && /ignoreOcclusion:\s*true/.test(pg), '默认被改了');
   ok('R-PICK 测试页 onLoadLocalFile 走 USER_DATA_PATH + history（非测试旁门）',
     /copyLocalToUserData/.test(tp) && /history\.add/.test(tp), '未走生产落盘');
+
+  // 多视角量测：默认视角复现不出用户的故障，必须保留多视角这一路。
+  ok('R-PICK 提供多视角选边量测（默认等轴视角 miss 恒为 0，复现不出故障）',
+    /__pickQualityViews/.test(pg), '缺多视角量测');
+  ok('R-PICK 多视角覆盖正对视角（front/back 是遮挡判据失效的那个视角）',
+    /'iso', 'front', 'top', 'left', 'back'/.test(pg), '视角集合缺正/后视');
+  ok('R-PICK 多视角含拉远档（用户缩小看全貌时边投影变细）',
+    /ZOOMS = \[1, 3\]/.test(pg), '缺缩放档');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
