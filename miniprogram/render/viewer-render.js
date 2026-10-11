@@ -1028,7 +1028,17 @@ function createViewer(canvas, opts) {
     pickEdge, clearPick, pickFace, clearPickFace, edgeMidScreen, setHighlightFace,
     pickEdgeDetail, setPickOptions, getPickOptions, setHighlightEdge,
     edgeRange, edgePointScreen,
-    getOrbitRadius() { return orbit.radius; },
+    // 诊断：某个屏幕点的射线是否命中实体面、命中深度是多少（无命中返回 null）
+    frontSurfaceProbe(px, py) {
+      const d = frontSurfaceDepth(px, py);
+      return { hasSolid: !!(solidMesh && solidMesh.visible), depth: d, is2D };
+    },
+getOrbitRadius() { return orbit.radius; },
+    // 按倍数拉远/拉近（自动化多视角量测用；用户侧走双指缩放）
+    zoomBy(k) {
+      if (!is2D && k > 0) { orbit.radius = Math.max(orbit.radius * k, 0.02); applyCamera(); }
+      return orbit.radius;
+    },
     // ── 自动化诊断用的只读探针（自动化要复刻「旧实现」做对照，故必须能取到
     //    底层线段与投影/距离工具；生产路径一律走 pickEdge/pickEdgeDetail）──
     __segments() {

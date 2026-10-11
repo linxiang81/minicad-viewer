@@ -1642,6 +1642,92 @@ __pickCompareOldNew(limit) {
     return out;
   },
 
+// 多视角选边质量：同一模型在若干**典型视角**下各跑一遍两种模式。
+  //
+  // 为什么必须多视角：用户抱怨的是「有些边根本选不中」，而默认等轴视图下
+  // T1.stp 的 miss 率是 0% —— 也就是说**默认视角复现不出用户的故障**。
+  // 真实使用会旋转/缩放；某些视角下模型会侧视、边会退化成「屏幕上极短的点」
+  // 或「深度层次拉开」，那才是 miss 的来源。测不出来就等于没测。
+  //
+  // 视角选「用户真的会转到的」那几个：等轴 / 正视 / 俯视 / 侧视，
+  // 外加一个**拉远 3 倍**（模拟用户缩小看全貌）。
+  __pickQualityViews(samplesPerEdge, edgeLimit) {
+    if (!this.viewer || !this.parsed) return { err: 'no viewer' };
+    const edges = (this.parsed && this.parsed.edges) || [];
+    const N = Math.max(3, samplesPerEdge || 5);
+    const limit = Math.min(edges.length, edgeLimit || 80);
+    const VIEWS = ['iso', 'front', 'top', 'left', 'back'];
+    const ZOOMS = [1, 3];
+    const rows = [];
+    const origView = this.data.mode;
+    for (const zoom of ZOOMS) {
+      for (const v of VIEWS) {
+        this.viewer.setView(v);
+        if (zoom !== 1) this.viewer.zoomBy(zoom);
+        const pts = [];
+        for (let i = 0; i < limit; i++) {
+          for (let k = 0; k < N; k++) {
+            const p = this.viewer.edgePointScreen(i, k / (N - 1));
+            if (p) pts.push([i, p[0], p[1]]);
+          }
+        }
+        const acc = { thru: { e: 0, w: 0, m: 0 }, cull: { e: 0, w: 0, m: 0 } };
+        for (const [i, px, py] of pts) {
+          for (const mode of [{ k: 'thru', occ: true }, { k: 'cull', occ: false }]) {
+            const r = this.viewer.pickEdgeDetail(px, py, { ignoreOcclusion: mode.occ });
+            const a = acc[mode.k];
+            if (!r || r.edgeIndex < 0) a.m++;
+            else if (r.edgeIndex === i) a.e++;
+            else a.w++;
+          }
+        }
+        const t = pts.length || 1;
+        rows.push({
+          view: v, zoom, samples: pts.length,
+          thru: { exact: acc.thru.e, wrong: acc.thru.w, miss: acc.thru.m, exactRate: acc.thru.e / t },
+          cull: { exact: acc.cull.e, wrong: acc.cull.w, miss: acc.cull.m, exactRate: acc.cull.e / t },
+        });
+      }
+    }
+    // 复位视角
+    this.viewer.fitView();
+    this.viewer.setMode(origView || 'shaded');
+    const worst = rows.reduce((a, b) => (b.thru.exactRate < a.thru.exactRate ? b : a), rows[0]);
+    return { edgeLimit: limit, samples: N, rows, worst };
+  },
+
+// 定位「某个视角下遮挡模式精确率塌陷」的原因：是容差不够，还是射线本身失效。
+  // 量三个东西：被剔除候选的深度差分布（相对 front）、射线是否命中、以及
+  // 若把容差放大到 0.5R 是否恢复。
+  __pickOcclusionDiagnose(view) {
+    if (!this.viewer || !this.parsed) return { err: 'no viewer' };
+    this.viewer.setView(view || 'front');
+    const edges = this.parsed.edges || [];
+    const limit = Math.min(edges.length, 40);
+    const N = 5;
+    const pts = [];
+    for (let i = 0; i < limit; i++) {
+      for (let k = 0; k < N; k++) {
+        const p = this.viewer.edgePointScreen(i, k / (N - 1));
+        if (p) pts.push([i, p[0], p[1]]);
+      }
+    }
+    const R = this.viewer.getOrbitRadius() * 0.5;
+    const run = (slop) => {
+      let e = 0, w = 0, m = 0;
+      for (const [i, px, py] of pts) {
+        const r = this.viewer.pickEdgeDetail(px, py, { ignoreOcclusion: false, occlusionSlop: slop });
+        if (!r || r.edgeIndex < 0) m++; else if (r.edgeIndex === i) e++; else w++;
+      }
+      return { slop, exact: e, wrong: w, miss: m, exactRate: e / Math.max(1, pts.length) };
+    };
+    const rows = [0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 1.0].map((f) => run(Math.max(1e-4, R * f * 2)));
+    // 射线命中率：遮挡判定依赖射线，若射线在某些视角打不中，front=Infinity ⇒ 全放行
+    const probe = this.viewer.frontSurfaceProbe ? this.viewer.frontSurfaceProbe(pts[0][1], pts[0][2]) : null;
+    this.viewer.fitView();
+    return { view: view || 'front', R, samples: pts.length, rows, probe };
+  },
+
 __modeViewTest() {
     if (!this.viewer) return { err: 'no viewer' };
     const out = { modes: [], views: [] };
