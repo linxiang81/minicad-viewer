@@ -3,7 +3,12 @@
     bindtouchstart="onTouchStart" bindtouchmove="onTouchMove" bindtouchend="onTouchEnd"
     disable-scroll="true"></canvas>
 
-  <!-- 顶部信息栏（下移避让状态栏；右侧让出微信胶囊） -->
+  <!-- 自定义导航返回按钮（custom 导航栏无原生返回键，左上角自绘） -->
+  <view class="navback" style="top:{{navTop}}px;" bindtap="goBack">
+    <view class="navback-chev"></view>
+  </view>
+
+  <!-- 顶部信息栏（下移避让状态栏；右侧让出微信胶囊；左侧让出返回按钮） -->
   <view class="topbar" style="padding-top:{{navTop}}px; padding-right:{{navRight}}px;">
     <view class="tname">{{fileName}}</view>
     <view class="tmeta">

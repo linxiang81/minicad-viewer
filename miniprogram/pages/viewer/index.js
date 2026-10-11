@@ -202,6 +202,15 @@ Page({
     try { if (this._onThemeChange) wx.offThemeChange(this._onThemeChange); } catch (e) {}
     this.cleanup();
   },
+  // 自定义导航栏返回：页面栈>1 时 navigateBack，否则（从聊天素材直接进入）reLaunch 回首页
+  goBack() {
+    const pages = getCurrentPages();
+    if (pages.length > 1) {
+      wx.navigateBack({ delta: 1 });
+    } else {
+      wx.reLaunch({ url: '/pages/welcome/index' });
+    }
+  },
   onShareAppMessage() {
     let title = '数模快读 · ' + (this.data.fileName || '3D 模型');
     if (this.data.edgeInfo) title += ' | 边长 ' + this.data.edgeInfo.lengthText;
