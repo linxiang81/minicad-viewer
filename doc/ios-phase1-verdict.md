@@ -1692,9 +1692,12 @@ GL13035（1.4 MB）与 06L（5.8 MB）落在不同的档。这一点 PC 测不�
 todo 第 6 项（推翻假设）的条件未触发。注意这仍是单次运行（n=1），
 「稳定」二字需重复确认。
 
-**未验证（仍欠）**：`getVolume` ops/s —— `bench-probe` 标了 `danger:true`，
-页面会弹 `wx.showModal` 确认框，自动化点不了（点了会挂死驱动）。
-需在手机上手动进测试页跑 bench-probe，读 `opsPerSec` 与 `worker=` 对照 28.53。
+**已验证（19:14 用户手动跑 bench-probe，`worker=experimental`）**：
+`getVolume` ops/s = **1803.33**（5410 次 / 3000 ms，avg 554.5 µs/op），
+相对标准 worker 的 28.53 是 **63×** —— 官方「数倍」兑现且超预期；
+甚至超过 PC/JIT 的 1576。运行内曲线 614→552 µs/op 后走平（轻微热身即稳，
+无分层编译式爬升）。心跳 maxGap=201ms/ticks=15 ⇒ 3 s 长计算期间主线程活着，
+H6（冻结）在 experimental worker 下不成立。
 
 存档：`logs/ios-expworker-verify.json`（gitignored，只留本地）。
 
