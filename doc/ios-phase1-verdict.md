@@ -1669,3 +1669,36 @@ GL13035（1.4 MB）与 06L（5.8 MB）落在不同的档。这一点 PC 测不�
 - 如果是，iOS 上的 `getVolume` ops/s 与 `import` 耗时是否真的变化、变化多少；
 - GL13035 / 06L 是否还死在 ≈39 s —— **墙钟上限若来自「标准 worker 非真并行导致冻结」，
   开了实验 worker 之后它应当消失；若仍然存在，说明我们对上限的猜测是错的。**
+
+### 1.30 2026-10-11 19:07：真机验证 —— `worker=experimental`，墙钟上限消失
+
+复用用户已开的 DevTools 实例直连（`ios-remote.cjs` 的预检会因残留实例 exit 3，
+而重起实例会引入「扫码连到别的实例」的头号故障源；`systemInfo` 确认为真实硬件
+`iPhone 13 mini<iPhone14,4>`，非模拟器）。构建 `ba3f675`，SDK 3.17.3。
+
+#### 1.30.1 三个问题的答案
+
+- `workerMode` = **`experimental`**（kernel-load / parse-step / 两个 bigstep 的摘要一致）。
+  门控按设计放行：iOS + SDK 3.17.3 ≥ 2.13.0 + 实现提供 `onProcessKilled`。
+- GL13035 import = **1848 ms**（PC 1530 ms，约 1.2×）；06L.stp import = **8611 ms**
+  （PC 7970 ms，约 1.08×）。此前两者在标准 worker 下稳定死在 +38.7~40.4 s，
+  现在一次通过，耗时与 PC 同量级。
+- parse-step golden 5/5，阶段耗时 import=70ms/measure=3ms/edges=4ms/faces=7ms/
+  tessellate=11ms —— 小文件路径未被开关破坏。
+
+#### 1.30.2 结论与剩余
+
+**墙钟上限消失** ⇒ §1.28「标准 worker 非真并行导致冻结」的猜测方向成立；
+todo 第 6 项（推翻假设）的条件未触发。注意这仍是单次运行（n=1），
+「稳定」二字需重复确认。
+
+**未验证（仍欠）**：`getVolume` ops/s —— `bench-probe` 标了 `danger:true`，
+页面会弹 `wx.showModal` 确认框，自动化点不了（点了会挂死驱动）。
+需在手机上手动进测试页跑 bench-probe，读 `opsPerSec` 与 `worker=` 对照 28.53。
+
+存档：`logs/ios-expworker-verify.json`（gitignored，只留本地）。
+
+⚠️ 顺带发现的工具洞（未修）：`ios-remote.cjs` 的 `BUILD` 取的是账本里存的旧指纹，
+本轮账本甚至没有 build 戳（`unknown`）。下次改完代码重跑，旧 pass 会被当成
+「同一份代码」跳过 —— 新代码一次不跑、读数却像已验证。本轮用 `--fresh` 绕过；
+修法是 `modeTestPage` 开头现算指纹并回写 `ledger.build`。
