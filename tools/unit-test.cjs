@@ -1510,6 +1510,41 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-PICK 遮挡归因与歧义审计合并为同一口径',
     /wrongBehind\+\+; continue/.test(pg) && /wrongAmbiguous\+\+; continue/.test(pg),
     '未按「先歧义后被挡」的顺序分类');
+
+  // 12) **默认着色模式下必须能选边**（真实故障，用户实测发现）。
+  //     事故链：setModel 只把边几何存进 pendingEdgeData；setMode('shaded') 因
+  //     `if (mode !== 'shaded')` 不触发 ensureEdgeLines ⇒ segPos 恒为 null；
+  //     而 pickEdgeDetail 入口只有 `if (!segPos...) return null` **无兜底**
+  //     ⇒ 默认着色模式点选恒返回 picked=null。切线框后 edgeLines 缓存了 segPos，
+  //     切回着色也继续正常 ⇒ 症状「切一次模式就好了」。
+  const pickBody = functionBody(vr, 'pickEdgeDetail');
+  ok('R-PICK pickEdgeDetail 入口先触发延迟构建（否则默认着色模式恒选不中）',
+    !!pickBody && /ensureEdgeLines\(\)/.test(pickBody.slice(0, 1200)),
+    '入口未接上延迟构建');
+  ok('R-PICK pickEdgeDetail 的 null 早退在构建之后',
+    !!pickBody && /ensureEdgeLines\(\);\s*\n\s*if \(!segPos \|\| !segCount\) return null;/.test(vr),
+    '构建与早退顺序颠倒');
+  // 守卫陷阱：量测接口不得自己把被测对象修好。
+  // __segments() 历史上带 `if (!segPos...) buildEdgeSegments(...)`，于是所有探针
+  // 都会替待测路径建好 segPos，量到 100% 而真实用户选不中 ⇒ 必须有只读变体。
+  ok('R-PICK 提供只读 seg 状态探针 __segState（不得触发构建）',
+    /__segState\(\)\s*\{/.test(vr), '缺只读状态探针');
+  // ⚠️ 不能用 functionBody()：__segState 是**对象字面量里的方法**，不是函数声明，
+  //    提取器取不到会得到 'not found'，而断言若写成「取不到就跳过」就恒为真。
+  //    这里直接从方法名截到下一个同缩进的方法，确保真的看得到它的函数体。
+  const segStateStart = vr.indexOf('__segState()');
+  const segStateEnd = segStateStart >= 0 ? vr.indexOf('},\n', segStateStart) : -1;
+  const segStateBody = segStateStart >= 0 && segStateEnd > segStateStart
+    ? vr.slice(segStateStart, segStateEnd) : null;
+  ok('R-PICK __segState 方法体可提取（提取失败即视为守护失效）', !!segStateBody,
+    segStateBody ? 'ok' : 'not found');
+  ok('R-PICK __segState 内不得出现 buildEdgeSegments/ensureEdgeLines（量测不得修好被测对象）',
+    !!segStateBody && !/buildEdgeSegments|ensureEdgeLines/.test(segStateBody),
+    segStateBody ? '有构建副作用' : 'not found');
+  ok('R-PICK 记录延迟构建耗时 lastBuildMs（判断首次卡顿是否可接受）',
+    /lastBuildMs/.test(vr), '缺构建耗时指标');
+  ok('R-PICK ensureEdgeLines 在 segPos 已建时不重复构建',
+    /if \(!segPos\) \{/.test(vr), '会重复分配大数组');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

@@ -1753,6 +1753,67 @@ __pickCompareOldNew(limit) {
     };
   },
 
+  // 选边模式诊断：验证「默认着色模式下 segPos 未构建 ⇒ 选不中」。
+  //
+  // ⚠️ 这三个方法**不得**经过 viewer.__segments()/edgePointScreen/edgeRange ——
+  //    那些接口会替调用方构建 segPos，把待测状态修好。
+  //    __pickModeState 只读 __segState()（无构建副作用）。
+  __pickModeState() {
+    if (!this.viewer) return { err: 'no viewer' };
+    const st = this.viewer.__segState();
+    return Object.assign({ mode: this.data.mode, ready: !!this.data.ready }, st);
+  },
+  // 只读方式量取「纯延迟构建耗时」：不预先调用 edgePointScreen（它自己会构建）。
+  // 这是判断「方案A 首次卡顿 vs 方案C 预热」的唯一依据。
+  // ⚠️ 必须走一条**不构建**的取点路径：这里直接用只读 __segState 前后对比计时。
+  __pickModeBuildCost() {
+    if (!this.viewer) return { err: 'no viewer' };
+    const before = this.viewer.__segState();
+    if (!before.segPosNull) return { skipped: 'already built', segCount: before.segCount };
+    const t0 = Date.now();
+    // 生产路径：第一次选边必然触发 ensureEdgeLines
+    this.viewer.pickEdgeDetail(1, 1, { ignoreOcclusion: true });
+    const pickMs = Date.now() - t0;
+    const after = this.viewer.__segState();
+    return { pickMs, buildMs: after.buildMs, segCountAfter: after.segCount, segPosNullAfter: after.segPosNull };
+  },
+
+  // 走**真实生产链路** pickEdgeDetail，不用任何诊断替代路径。
+  // ⚠️ 调用方必须传**确实落在某条边上的**屏幕坐标：空白处点选返回 null 是正确行为，
+  //    不能据此判断「选不中」。取点请用 __pickModePickAtEdge（它用只读投影，不触发构建）。
+  __pickModePickAtEdge(edgeIndex, t) {
+    if (!this.viewer || !this.data.ready) return { err: 'not ready' };
+    const p = this.viewer.edgePointScreen(edgeIndex == null ? 0 : edgeIndex, t == null ? 0.5 : t);
+    if (!p) return { err: 'edge not projectable', edgeIndex };
+    return this.__pickModeTap(p[0], p[1]);
+  },
+  __pickModeTap(x, y) {
+    if (!this.viewer || !this.data.ready) return { err: 'not ready' };
+    const before = this.viewer.__segState();
+    const t0 = Date.now();
+    const detail = this.viewer.pickEdgeDetail(x, y, { ignoreOcclusion: this.data.ignoreOcclusion });
+    const pickMs = Date.now() - t0;
+    const after = this.viewer.__segState();
+    return {
+      mode: this.data.mode,
+      segPosNullBefore: before.segPosNull,
+      segCountBefore: before.segCount,
+      picked: detail ? detail.edgeIndex : null,
+      hitPanel: !!this.data.hasPanel,
+      // 关键：点选前后 segPos 是否发生构建（若构建了，说明被测路径自己救了场）
+      segPosNullAfter: after.segPosNull,
+      segCountAfter: after.segCount,
+      // 首次点选（含延迟构建）与后续点选分别耗时
+      buildMs: after.buildMs,
+      pickMs,
+    };
+  },
+  __pickSetMode(mode) {
+    if (!this.viewer) return { err: 'no viewer' };
+    this.viewer.setMode(mode);
+    return { ok: true, mode };
+  },
+
   // 遮挡剔除「wrong」归因：把每个未选中目标边的采样点按**目标边自身**是否
   // 落在遮挡面之后拆开。
   //

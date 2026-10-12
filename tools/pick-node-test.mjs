@@ -465,6 +465,27 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
   ok('R-MIRROR 旧实现（固定 14px 阈值）已下线', !/const thr = 14/.test(src), 'old impl still present');
   ok('R-MIRROR 生产导出 pickEdgeDetail / setPickOptions',
     /pickEdgeDetail, setPickOptions, getPickOptions/.test(src), 'not exported');
+
+  // ⚠️ 本文件用的是自己复刻的 pickEdgeNew，**从不调用生产 createViewer**
+  //    ⇒ 上面 38 项验证的是**算法数学**，不是**生产接线**。
+  //    真实事故：默认着色模式下 pickEdgeDetail 入口没有触发 ensureEdgeLines，
+  //    segPos 恒为 null ⇒ 恒返回 null，而本文件全部 38 项照样全绿。
+  //    所以生产接线必须在这里被显式断言，否则这类故障永远测不到。
+  ok('R-MIRROR 生产 pickEdgeDetail 入口触发 ensureEdgeLines（默认着色模式否则恒选不中）',
+    /function pickEdgeDetail\(px, py, o\)\s*\{[\s\S]{0,900}?ensureEdgeLines\(\);[\s\S]{0,120}?if \(!segPos \|\| !segCount\) return null;/.test(src),
+    '入口未接上延迟构建');
+  ok('R-MIRROR 生产 setMode 只在非 shaded 时建边线（延迟构建的前提，不得删）',
+    /if \(mode !== 'shaded'\) ensureEdgeLines\(\);/.test(src), '延迟构建条件被改动');
+  // 量测陷阱守卫：__segments 有构建副作用，必须另有真正只读的变体
+  ok('R-MIRROR 存在只读 __segState（__segments 带构建副作用，会污染待测状态）',
+    /__segState\(\)\s*\{/.test(src), '缺只读状态探针');
+  const segS = src.indexOf('__segState()');
+  const segE = segS >= 0 ? src.indexOf('},\n', segS) : -1;
+  const segBodyTxt = segS >= 0 && segE > segS ? src.slice(segS, segE) : null;
+  ok('R-MIRROR __segState 方法体可提取（取不到即守护失效）', !!segBodyTxt, 'not found');
+  ok('R-MIRROR __segState 内无构建副作用（量测不得修好被测对象）',
+    !!segBodyTxt && !/buildEdgeSegments|ensureEdgeLines/.test(segBodyTxt),
+    segBodyTxt ? '有副作用' : 'not found');
   const pg = fs.readFileSync(path.join(ROOT, 'miniprogram/pages/viewer/index.js'), 'utf8');
   ok('R-MIRROR 页面 tapEdge 把 ignoreOcclusion 传给拾取',
     /pickEdge\(x, y, \{ ignoreOcclusion: this\.data\.ignoreOcclusion \}\)/.test(pg), 'not passed through');

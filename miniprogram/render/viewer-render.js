@@ -79,6 +79,8 @@ function createViewer(canvas, opts) {
   let faces = [];
   let dirty = true;
   let lastModel = null;
+  let lastMode = 'shaded';
+  let lastBuildMs = 0;
   let lastMeshStats = null;
 
   function applyCamera() {
@@ -177,7 +179,13 @@ function createViewer(canvas, opts) {
   function ensureEdgeLines() {
     if (edgeLines) return edgeLines;
     if (!pendingEdgeData) return null;
-    if (!segPos) buildEdgeSegments(pendingEdgeData.edgePoints, pendingEdgeData.edgeGroups, pendingEdgeData.edges);
+    // segPos 已建但 edgeLines 为空（例如：选边只建了几何时序又释放了线框资源）时
+    // 不要再跑一遍 buildEdgeSegments —— 那会重新分配 37908 段的大数组。
+    if (!segPos) {
+      const t0 = Date.now();
+      buildEdgeSegments(pendingEdgeData.edgePoints, pendingEdgeData.edgeGroups, pendingEdgeData.edges);
+      lastBuildMs = Date.now() - t0;
+    }
     if (!segCount) return null;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(segPos, 3));
@@ -332,6 +340,7 @@ function createViewer(canvas, opts) {
   }
 
   function setMode(mode) {
+    lastMode = mode;
     if (!solidMesh) return;
     // 线框/混合/透明需要边线 → 首次使用时才创建
     if (mode !== 'shaded') ensureEdgeLines();
@@ -546,6 +555,15 @@ function createViewer(canvas, opts) {
   //
   // 两条规则都只依赖屏幕距离与深度，不含遍历顺序 ⇒ 同一输入永远同一输出。
   function pickEdgeDetail(px, py, o) {
+    // ⚠️ **必须先触发延迟构建**：setModel 只把边几何放进 pendingEdgeData，
+    //    且 setMode('shaded') 因 `if (mode !== 'shaded')` 不会调 ensureEdgeLines
+    //    ⇒ 默认着色模式下 segPos 恒为 null。
+    //    原先此处只有 `if (!segPos || !segCount) return null;`，**没有兜底**，
+    //    于是默认着色模式下点选恒返回 null（实测 picked=null，segCount=0），
+    //    表现为「点了完全没反应」；切到线框触发构建后才恢复，切回着色因
+    //    `if (edgeLines) return edgeLines;` 缓存了 segPos 于是继续正常。
+    //    ensureEdgeLines 只在 segPos 缺失时构建，已就位时立即返回，无重复开销。
+    ensureEdgeLines();
     if (!segPos || !segCount) return null;
     const opts = o ? Object.assign({}, pickOpts, o) : pickOpts;
     refreshPickMatrix();
@@ -1044,6 +1062,24 @@ getOrbitRadius() { return orbit.radius; },
     __segments() {
       if (!segPos && pendingEdgeData) buildEdgeSegments(pendingEdgeData.edgePoints, pendingEdgeData.edgeGroups, pendingEdgeData.edges);
       return { segPos, segCount, segEdgeId, entRange };
+    },
+    // ⚠️ 诊断专用：**只读** segPos 状态，绝不触发构建。
+    //    为什么必须与 __segments 分开：__segments() 里有
+    //    `if (!segPos && pendingEdgeData) buildEdgeSegments(...)`，
+    //    会替调用方把边线段建好 ⇒ 任何经过它的探针都会量到「一切正常」，
+    //    而真实用户走 pickEdgeDetail（无此兜底）恰恰可能选不中。
+    //    这个「量测自己修好了被测对象」的陷阱让此前所有自动化精确率数字失效。
+    __segState() {
+      return {
+        segPosNull: segPos === null,
+        segCount,
+        pendingEdgeData: !!pendingEdgeData,
+        edgeLinesExists: !!edgeLines,
+        hasEdgeMeta: (edgeMeta && edgeMeta.length) || 0,
+        mode: lastMode,
+        // 首次延迟构建耗时（ms）：判断「方案A 首次卡顿」是否可接受的依据
+        buildMs: lastBuildMs,
+      };
     },
     projectScreen(x, y, z) { const p = projectToScreen(x, y, z); return p; },
     pointSegDist2(px, py, ax, ay, bx, by) { return pointSegDist2(px, py, ax, ay, bx, by); },
