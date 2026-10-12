@@ -87,6 +87,8 @@ Page({
     modelKind: 'occt',
     canvasW: 0, canvasH: 0,
     navTop: 26, navRight: 24, panelTop: 84, statusBarHeight: 20,
+    // 选边引导提示：进入选边时出现，5 秒后自动消失（一次会话只提示一次）
+    edgeTip: false,
   },
 
   onLoad(options) {
@@ -202,6 +204,8 @@ Page({
   },
   onUnload() {
     try { if (this._onThemeChange) wx.offThemeChange(this._onThemeChange); } catch (e) {}
+    // 定时器必须在卸载时清掉：否则 5 秒后 setData 打到已销毁的页面
+    if (this._edgeTipTimer) { clearTimeout(this._edgeTipTimer); this._edgeTipTimer = null; }
     this.cleanup();
   },
   // 自定义导航栏返回：页面栈>1 时 navigateBack，否则（从聊天素材直接进入）reLaunch 回首页
@@ -704,6 +708,7 @@ Page({
       this.setData({ measureMode: false, measureKind: this.data.measureKind, showMeasureMenu: false });
       this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
       this.measurePts = [];
+      this.hideEdgeTip();
       this.clearPanel();
       return;
     }
@@ -711,6 +716,24 @@ Page({
     this.measurePts = [];
     this.clearPanel();
     this.setData({ measureMode: true, measureKind: kind, showMeasureMenu: false });
+    if (kind === 'edge') this.showEdgeTip();
+  },
+
+  // 选边引导提示：5 秒自动消失。
+  // 为什么需要它：默认着色模式下模型是**实心**的，边被表面遮住，
+  // 用户很难判断线到底在哪、也难以点中；切到线框才看得见全部边。
+  // 这不是缺陷说明，是**操作引导** —— 用户能自己解决，不必当成故障。
+  showEdgeTip() {
+    this.hideEdgeTip();
+    this.setData({ edgeTip: true });
+    this._edgeTipTimer = setTimeout(() => {
+      this._edgeTipTimer = null;
+      this.setData({ edgeTip: false });
+    }, 5000);
+  },
+  hideEdgeTip() {
+    if (this._edgeTipTimer) { clearTimeout(this._edgeTipTimer); this._edgeTipTimer = null; }
+    if (this.data.edgeTip) this.setData({ edgeTip: false });
   },
 
   toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },

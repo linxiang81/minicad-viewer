@@ -1545,6 +1545,32 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /lastBuildMs/.test(vr), '缺构建耗时指标');
   ok('R-PICK ensureEdgeLines 在 segPos 已建时不重复构建',
     /if \(!segPos\) \{/.test(vr), '会重复分配大数组');
+
+  // 13) 选边引导提示（用户需求：进入选边后给 tooltip，5 秒自动消失）
+  ok('R-PICK 页面提供 showEdgeTip / hideEdgeTip',
+    /showEdgeTip\(\)/.test(pg) && /hideEdgeTip\(\)/.test(pg), '缺提示控制');
+  ok('R-PICK 选边提示 5 秒后自动消失', /5000/.test(pg), '消失延时不是 5 秒');
+  ok('R-PICK 重进选边会重置提示计时（先清旧定时器再设新的）',
+    /showEdgeTip\(\)\s*\{\s*\n\s*this\.hideEdgeTip\(\)/.test(pg), '重进未重置计时');
+  ok('R-PICK 关闭测量时清掉提示定时器',
+    /kind === 'off'[\s\S]{0,320}?hideEdgeTip\(\)/.test(pg), '关闭测量未清理');
+  ok('R-PICK onUnload 清理选边提示定时器（否则 setData 打到已销毁页面）',
+    /onUnload\(\)\s*\{[\s\S]{0,400}?clearTimeout\(this\._edgeTipTimer\)/.test(pg), '卸载未清理定时器');
+  const vw = wx; // 已有的页面 WXML 源（前文读取，避免重复 readFileSync 与路径拼接）
+  const vcss = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxss'), 'utf8');
+  ok('R-PICK WXML 渲染选边提示且受 edgeTip 控制',
+    /wx:if="\{\{edgeTip\}\}"/.test(vw), 'WXML 未接线');
+  ok('R-PICK 选边提示指向「模式 → 线框」（引导用户切线框才看得见边）',
+    /线框/.test(vw), '提示未给出解法');
+  // 非模态：提示自身不得是全屏遮罩（那会挡住工具栏，用户连「切线框」都点不了）。
+  // 反向断言必须真能失败：若有人给 .edge-tip 加 inset:0 + 背景，这里要红。
+  const edgeTipRule = (vcss.match(/\.edge-tip\s*\{[\s\S]*?\}/) || [''])[0];
+  ok('R-PICK 选边提示样式块可提取（取不到即守护失效）', !!edgeTipRule.trim(), 'not found');
+  ok('R-PICK 选边提示非模态（不得 inset:0 全屏遮挡，否则用户点不到「模式」）',
+    !!edgeTipRule && !/inset\s*:/.test(edgeTipRule) && !/position:\s*fixed/.test(edgeTipRule),
+    edgeTipRule ? '疑似全屏遮罩' : 'not found');
+  ok('R-PICK 选边提示 z-index 低于测量面板（不得盖住结果面板）',
+    /z-index:\s*1[0-9]/.test(edgeTipRule), 'z-index 过高');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

@@ -41,6 +41,20 @@
 /* 测量菜单里的一条提示（如遮挡剔除的正对视角限制）—— 不占一整行按钮 */
 .tip { flex: 1 1 100%; font-size: 22rpx; color: var(--fg-dim, #6b7a90); line-height: 1.5; margin-top: 8rpx; }
 
+/* 选边引导：5 秒自动消失的轻提示。
+   位置选在**画布上方居中**：底部被工具栏(2行~186rpx)与测量面板
+   (bottom:196rpx)占满，顶部又有 topbar ⇒ 放在两者之间最不挡操作。
+   非模态（无遮罩、不拦截触摸）：用户若已会点，直接忽略即可。 */
+.edge-tip {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  top: 22%; z-index: 18;
+  max-width: 76%;
+  padding: 16rpx 24rpx; border-radius: 16rpx;
+  background: var(--bg-elev); border: 2rpx solid var(--border);
+  box-shadow: 0 6rpx 24rpx rgba(0,0,0,0.12);
+}
+.edge-tip-txt { color: var(--fg); font-size: 25rpx; line-height: 1.5; }
+
 /* 面板下沿要让开工具栏。默认工具栏 8 个按钮在窄屏折成 2 行，
    原 120rpx 只够 1 行(103rpx)+17rpx 余量，正好压住第二行。
    按钮高 = 14*2(padding) + 26*1.5(line-height) + 2*2(border) = 71rpx；

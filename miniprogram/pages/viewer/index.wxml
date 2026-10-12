@@ -134,6 +134,13 @@
     </block>
   </view>
 
+  <!-- 选边引导（5 秒自动消失）：默认着色模式下模型是实心的，边被表面遮住，
+       看不见线在哪就很难点中 ⇒ 引导切「模式 → 线框」。
+       刻意做成**非模态**轻提示：不打断操作，用户若已会点则直接忽略。 -->
+  <view wx:if="{{edgeTip}}" class="edge-tip">
+    <text class="edge-tip-txt">选不中？切「模式 → 线框」能看清所有边</text>
+  </view>
+
   <!-- 首次使用引导 -->
   <view wx:if="{{showGuide}}" class="overlay guide">
     <view class="gcard">
