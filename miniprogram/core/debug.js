@@ -39,4 +39,20 @@ function isDebug() {
   return cached;
 }
 
-module.exports = { isDebug, envVersion, decide, FORCE };
+// 运行版本标识（真机验证用）。
+//
+// 为什么需要：iOS 的「更多打开方式」列表里**体验版与正式版只显示一个图标**
+// （Android 会列出多个同名图标，至少能看出有两条），肉眼完全分不出当前打开的是
+// 哪一版 —— 于是「以为在验体验版、实际验的是正式版」这类错误极容易发生且不易察觉。
+// 水印直接读 envVersion，一眼可辨。
+//
+// 刻意**不显示 develop**：开发者工具 / 预览 / 真机调试本来就能区分，
+// 没必要占界面；只给 trial / release 显示，正式版用户看到的是一行低调的「正式版」。
+function versionBadge() {
+  const e = envVersion();
+  if (e === 'trial') return { text: '体验版', tone: 'trial' };
+  if (e === 'release') return { text: '正式版', tone: 'release' };
+  return { text: '', tone: '' }; // develop / 取不到 → 不渲染
+}
+
+module.exports = { isDebug, envVersion, decide, versionBadge, FORCE };

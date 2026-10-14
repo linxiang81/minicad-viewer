@@ -17,6 +17,8 @@
       <text wx:if="{{sourceText}}" class="muted">· {{sourceText}}</text>
       <text wx:if="{{ready}}" class="muted">· {{triangleCount}} 面 / {{edgeCount}} 边</text>
     </view>
+    <!-- 运行版本水印：iOS 聊天素材入口只显示一个图标，体验版/正式版肉眼分不出 -->
+    <view wx:if="{{verBadge}}" class="verbadge {{verBadge.tone}}">{{verBadge.text}}</view>
   </view>
 
   <!-- 加载/进度 -->

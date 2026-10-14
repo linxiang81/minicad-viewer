@@ -25,6 +25,17 @@
 .tag { color: var(--accent-2); border: 2rpx solid var(--accent); padding: 0 12rpx; border-radius: 999rpx; font-size: 22rpx; }
 .muted { color: var(--fg-dim); }
 
+/* 运行版本水印（体验版/正式版；develop 不显示）。
+   正式版也要显示：微信的图标列表在 iOS 上只给一个体验版/正式版共用图标，
+   不标就无从判断当前跑的是哪一版。低调即可，别抢信息栏的视觉重量。 */
+.verbadge { display: inline-block; margin-top: 8rpx; padding: 2rpx 14rpx; border-radius: 999rpx; font-size: 20rpx; line-height: 1.6; }
+.verbadge.trial { color: #92400e; background: rgba(245, 158, 11, 0.18); border: 1rpx solid rgba(245, 158, 11, 0.45); }
+.verbadge.release { color: #166534; background: rgba(34, 197, 94, 0.16); border: 1rpx solid rgba(34, 197, 94, 0.4); }
+@media (prefers-color-scheme: dark) {
+  .verbadge.trial { color: #fcd34d; background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.35); }
+  .verbadge.release { color: #86efac; background: rgba(34, 197, 94, 0.14); border-color: rgba(34, 197, 94, 0.32); }
+}
+
 .spin { width: 64rpx; height: 64rpx; border: 6rpx solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: sp 0.8s linear infinite; }
 .ptext { color: var(--fg); font-size: 28rpx; }
 .pbar { width: 60%; height: 8rpx; background: var(--border); border-radius: 999rpx; overflow: hidden; }

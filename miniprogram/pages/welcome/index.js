@@ -16,11 +16,14 @@ function fileReadEvent(phase, ext, e) {
 }
 
 Page({
-  data: { history: [], hasHistory: false, loading: false, tip: '', showSelfTest: false },
+  data: { history: [], hasHistory: false, loading: false, tip: '', showSelfTest: false, verBadge: null },
 
   onLoad() {
     // 开发态（develop）才显示底部自测区；体验版/正式版（客户使用）隐藏，见 core/debug.js
     this.setData({ showSelfTest: debug.isDebug() });
+    // 运行版本水印：iOS 的聊天素材入口只显示一个图标，体验版/正式版肉眼分不出
+    const b = debug.versionBadge();
+    this.setData({ verBadge: b.text ? b : null });
     this.refresh();
   },
   onShow() { this.refresh(); },

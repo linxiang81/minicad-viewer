@@ -11,6 +11,7 @@ const history = require('../../core/history');
 const guide = require('../../core/guide');
 const log = require('../../core/log');
 const feedback = require('../../core/feedback');
+const debug = require('../../core/debug');
 
 // 聊天素材（supportedMaterials）的 MimeType → 内部格式
 const MIME_FMT = { 'application/step': 'step', 'application/dxf': 'dxf' };
@@ -89,6 +90,10 @@ Page({
     navTop: 26, navRight: 24, panelTop: 84, statusBarHeight: 20,
     // 选边引导提示：进入选边时出现，5 秒后自动消失（一次会话只提示一次）
     edgeTip: false,
+    // 运行版本水印（体验版/正式版；develop 不显示）。iOS 的聊天素材入口只显示
+    // 一个图标，肉眼分不出打开的是体验版还是正式版 —— 而从聊天打开**直进本页**，
+    // 根本看不到首页水印，所以这里必须也标一份。
+    verBadge: null,
   },
 
   onLoad(options) {
@@ -144,6 +149,10 @@ Page({
       modelKind,
       measureKind: modelKind === 'mesh' ? 'distance' : 'edge',
     });
+    // 版本水印（体验版/正式版；develop 不显示）—— 从聊天素材打开直进本页时，
+    // 首页看不到，这里是唯一能确认「我现在验的是哪一版」的地方。
+    const vb = debug.versionBadge();
+    if (vb.text) this.setData({ verBadge: vb });
     // 本次加载的会话标识（不可逆，避免文件名进日志）；load.* 系列事件共用
     this.loadId = log.hash8(Date.now() + ':' + Math.random());
     this.lastStage = null;
