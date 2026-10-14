@@ -285,6 +285,11 @@ Page({
     const app = this.app || getApp();
     const fm = app && app.consumeForwardMaterial ? app.consumeForwardMaterial() : null;
     if (!fm || !fm.path || this._forwardRedirecting) return;
+    // 与「正在打开的那个」是同一个文件 → 不重建页面。
+    // 跨页面实例的去重在 app.consumeForwardMaterial 里做（本次启动的进入参数只交付一次）；
+    // 这里只挡「本页面实例内、onLoad 已经消费过同一条」的情况，否则 onLoad→onShow
+    // 会把刚准备好的文件又推倒重来一次。
+    if (this.forward && this.forward.tempPath === fm.path) return;
     this._forwardRedirecting = true;
     const name = fm.name || '模型';
     const format = fmtFromForward(fm);

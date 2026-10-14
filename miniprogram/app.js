@@ -18,6 +18,9 @@ App({
     _pkgDwgReady: null,
     // 聊天素材（supportedMaterials）转发文件，scene=1173
     forwardMaterial: null,
+    // 「本次启动」的进入参数是否已被 consumeForwardMaterial 兜底扫描过（只允许一次，
+    // 否则 getEnterOptionsSync 的同一份数据会被反复交出去 → viewer 无限重定向）
+    _enterScanned: false,
     // 诊断夹具（plan-IOS B7）：最近一次成功解析结果（与页面同一引用）
     __diagParsed: null,
   },
@@ -83,11 +86,29 @@ App({
   },
 
   // 取出并消费一条转发文件（避免后续普通导航被旧数据误触发）
+  //
+  // 两条来源必须分开对待，闸只拦其中一条：
+  //   · globalData.forwardMaterial —— **事件驱动**。每次 App.onShow 从聊天打开一个
+  //     新文件都会写入一条新记录，那是新的打开意图，必须照常交付。
+  //   · wx.getEnterOptionsSync() —— **静态**。它全程返回「同一份」本次启动的进入参数，
+  //     反复重读只会把同一个文件一遍遍交出去。
+  // 后者被反复消费的后果（真实用户报告，Android 聊天素材打开）：
+  // 同一文件每次都触发 viewer.onShow 的「又来一个聊天文件」→ 无限 wx.redirectTo →
+  // 页面被持续重建 = 空白页；原生 ⋯ 弹层刚生成即被销毁 = 菜单点不开、弹窗突现又缩回；
+  // 每次重建都把页面栈弹回入口 = 回不到首页。
+  //
+  // ⇒ 进入参数兜底**只补一次**（_enterScanned）；交付 globalData 那条时顺带置位
+  // （两者本就是同一份启动参数），此后兜底永不再补。
   consumeForwardMaterial() {
     const fm = this.globalData.forwardMaterial;
     this.globalData.forwardMaterial = null;
-    if (fm && fm.path) return fm;
-    // 兜底：直接读进入参数（App.onShow 可能未覆盖到）
+    if (fm && fm.path) {
+      this.globalData._enterScanned = true; // 同一份启动参数，兜底不得再补
+      return fm;
+    }
+    // 兜底：直接读进入参数（App.onShow 可能未覆盖到）。全局只扫一次。
+    if (this.globalData._enterScanned) return null;
+    this.globalData._enterScanned = true;
     try {
       if (typeof wx.getEnterOptionsSync === 'function') {
         const e = wx.getEnterOptionsSync();

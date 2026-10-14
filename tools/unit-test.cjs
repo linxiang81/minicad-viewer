@@ -663,6 +663,95 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   delete global.wx;
 }
 
+// ── R-FWD：聊天素材（scene=1173）不得因重复消费进入参数而无限 redirectTo ──
+// 背景（真实用户报告：从微信聊天「更多打开方式」选本小程序 → 空白页，点不开 ⋯ 菜单）：
+// consumeForwardMaterial 的兜底分支每次都重读 wx.getEnterOptionsSync()，而该 API
+// 全程返回的是**同一份**「本次启动」进入参数 ⇒ 同一个文件被反复交出去 ⇒
+// viewer.onShow 每次都判定「又来一个聊天文件」→ 无限 wx.redirectTo →
+// 页面被持续重建（空白）+ 原生 ⋯ 弹层刚弹出即销毁（弹窗突现又缩回）。
+// ⚠️ 守卫必须让兜底分支**真的命中**：这里注入的是「App.onShow 没捕获到 forwardMaterial、
+// 只有 getEnterOptionsSync 里有」的替身——也就是真机冷启动的那一种。
+// 只跑 product-automator 的 FORWARD PASS 测不到（它注入 globalData，模拟器
+// getEnterOptionsSync 不返回 forwardMaterials ⇒ 兜底恒为 null ⇒ 零覆盖）。
+{
+  const APP = path.join(ROOT, 'app.js');
+  function loadApp(enterOptions) {
+    // App 替身必须在 require **之前**就位：app.js 顶层就调用 App({...})，
+    // 装晚了会在模块加载阶段抛 "App is not defined"。
+    let cfg = null;
+    global.App = (o) => { cfg = o; };
+    global.wx = {
+      getEnterOptionsSync: () => enterOptions,
+      getAccountInfoSync: () => ({ miniProgram: { envVersion: 'develop', version: '' } }),
+      getSystemInfoSync: () => ({ brand: 'dev', model: 'sim', system: 'x' }),
+      onMemoryWarning: () => {},
+    };
+    delete require.cache[require.resolve(APP)];
+    require(APP);
+    delete global.App;
+    return cfg;
+  }
+
+  const FWD = { scene: 1173, forwardMaterials: [{ type: 'application/step', name: 'a.step', path: 'wxfile://tmp/a.step', size: 123 }] };
+
+  // 1) App.onShow 完全没捕获到（真机冷启动的常见形态）→ 兜底必须补上，且只补一次
+  {
+    const cfg = loadApp(FWD);
+    cfg.onShow({});                       // 没有 forwardMaterials
+    const a1 = cfg.consumeForwardMaterial();
+    const a2 = cfg.consumeForwardMaterial();
+    const a3 = cfg.consumeForwardMaterial();
+    ok('R-FWD 进入参数兜底能补出 forwardMaterial（onShow 未捕获时）',
+      !!(a1 && a1.path === 'wxfile://tmp/a.step'), a1 && a1.path);
+    ok('R-FWD 兜底只补一次：同一份进入参数不得被反复交出（否则 viewer 无限 redirectTo）',
+      a2 === null && a3 === null, { a2: a2 && a2.path, a3: a3 && a3.path });
+  }
+
+  // 2) 正常形态：onShow 已捕获 → 消费后不得再从进入参数补出第二条
+  {
+    const cfg = loadApp(FWD);
+    cfg.onLaunch(FWD);
+    const b1 = cfg.consumeForwardMaterial();
+    const b2 = cfg.consumeForwardMaterial();
+    ok('R-FWD onLaunch 捕获的那条只消费一次',
+      !!(b1 && b1.path === 'wxfile://tmp/a.step') && b2 === null, { b1: b1 && b1.path, b2: b2 && b2.path });
+  }
+
+  // 3) 事件驱动的**后续**转发必须仍能交付：全局闸只拦兜底，不得把第二次打开聊天
+  //    文件静默吞掉（这是第一版修复引入的回归 —— 闸把「事件转发」和「静态启动参数」
+  //    一视同仁，导致 FORWARD FAIL: page destroyed）。
+  {
+    const cfg = loadApp(FWD);
+    cfg.onLaunch(FWD);
+    void cfg.consumeForwardMaterial();                       // 第一次：启动参数
+    cfg.onShow({ forwardMaterials: [{ type: 'application/step', name: 'b.step', path: 'wxfile://tmp/b.step', size: 9 }] });
+    const c1 = cfg.consumeForwardMaterial();
+    const c2 = cfg.consumeForwardMaterial();
+    ok('R-FWD 闸置位后，新的事件驱动转发仍照常交付（不得静默吞掉第二次打开）',
+      !!(c1 && c1.path === 'wxfile://tmp/b.step') && c2 === null,
+      { c1: c1 && c1.path, c2: c2 && c2.path });
+  }
+
+  // 4) 无转发场景：兜底不得凭空造出文件
+  {
+    const cfg = loadApp({ scene: 1001 });
+    ok('R-FWD 普通场景（无 forwardMaterials）兜底返回 null',
+      cfg.consumeForwardMaterial() === null, cfg.consumeForwardMaterial());
+  }
+
+  // 4) 源码级：兜底分支里必须有「只扫一次」的闸，且重读发生在闸之后
+  {
+    const src = fs.readFileSync(APP, 'utf8');
+    const body = src.slice(src.indexOf('consumeForwardMaterial()'), src.indexOf('// 确保 pkg-step'));
+    ok('R-FWD 源码含 _enterScanned 闸（重读进入参数前先判闸）',
+      /_enterScanned/.test(body), body.slice(0, 120));
+    const gate = body.indexOf('_enterScanned');
+    const read = body.indexOf('getEnterOptionsSync');
+    ok('R-FWD 闸在 getEnterOptionsSync 之前生效', gate >= 0 && read > gate, { gate, read });
+  }
+  delete global.wx;
+}
+
 // ── R-READ：STEP/BREP 读取必须走 readStepText（字节 + 宽松解码），不能走 readFileText ──
 // 真机实测（iOS / GL13035.step）：readFileText 的原生 utf8 解码遇 GBK 等非法字节返回空串，
 // 诊断实验于是拿着 0 字节去 importStep，报出 `failed to read STEP data` ——

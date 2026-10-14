@@ -320,6 +320,17 @@ node tools\ios-remote.cjs test-page    # 再跑断言：kernel-load + parse-step
 | bench 探针 `timerZeroDiffRatio = 1` 看着像异常 | 两次 `Date.now()` 之间没有工作，落在同一毫秒是正常的 | 这是「分辨率 1ms」的正常读数。判断计时器是否被冻结要看 `elapsedMs` 是否与设定时长吻合（PC / iOS / Android 实测均为 1，elapsed 正常）。更强的反证是 `iterations` 差异（iOS 86 vs Android 3309）——计时器冻结不可能产生这种分化 |
 | 想把「总边长」也改成逐边 `curveLength` 之和——**已经改了，别再改回去** | 旧的整形状 `BRepGProp::LinearProperties` 按「边出现次数」积分，闭合实体每条边有 2 个相邻面 ⇒ 同一条边被积分两次，10×20×30 的方盒给出 480（真实值 240） | 2026-10-03 起 `length = Σ edgeMeta[i].length`（edges 阶段采样时已逐条算过，白捡）。**同时修掉了数字与那 2 倍重复曲线积分。** golden 的 `length` 已相应从 480 改为 240（`core/worker-tests.js` 有推导说明），别看着「和历史值不同」就改回去 |
 | 判别实验只跑了「一次成功」的路径就以为兜底被覆盖 | 模拟器里分包/资源在本地磁盘上，第一级必然成功 | 兜底分支的回归守卫必须用**让第一级失败**的替身（见 `tools/unit-test.cjs` 的 `R-PKG` 组） |
+| 从微信聊天打开文件后**空白页**，且原生 ⋯ 菜单点不开、回不到首页、弹窗突现又缩回 | `consumeForwardMaterial` 的进入参数兜底每次都重读 `wx.getEnterOptionsSync()`，而它全程返回**同一份**数据 ⇒ 同一文件反复交付 ⇒ `viewer.onShow` 无限 `redirectTo`、页面被持续重建 | 进入参数兜底**只补一次**（`app.js` 的 `_enterScanned`）。⚠️ 闸只拦兜底、**不拦** `globalData.forwardMaterial`（后者是事件驱动的，每次打开新文件都是新意图，拦了会静默吞掉第二次打开）。守卫见 `tools/unit-test.cjs` 的 `R-FWD` 组 |
+
+**两类「入口数据」必须分开对待**（聊天素材是典型）：
+
+| 来源 | 性质 | 允许交付次数 |
+|---|---|---|
+| `App.onShow` / `globalData` 捕获 | **事件驱动**：每次从聊天打开新文件都写入一条**新**记录 | 每次一条 |
+| `wx.getEnterOptionsSync()` / `getLaunchOptionsSync()` | **静态**：全程是同一份「本次启动」参数 | 全会话一次 |
+
+把静态参数当成事件流反复消费，会让拿到它的页面（如 viewer 的 `onShow`）判定「又来一个文件」
+而不断重定向，症状是**页面被反复重建**，而不是一个安静的空数据。
 
 ---
 

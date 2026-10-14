@@ -76,11 +76,61 @@
 - 自动化 `node tools/product-automator.cjs` → **8/8 全项 ALL PASS**，其中 `FORWARD PASS`
   （注入 forwardMaterial → 落盘 → 加载成功 12 三角面，source=聊天文件）
 - 首页保留 dev 入口「模拟聊天转发（dev）」可随时复验该链路
+- ⚠️ 上面这条 `FORWARD PASS` **只验了注入 `globalData.forwardMaterial` 的那一条路径**。
+  模拟器里 `wx.getEnterOptionsSync()` 返回普通场景、不含 `forwardMaterials`，
+  所以 **`consumeForwardMaterial` 的进入参数兜底分支在模拟器上恒返回 null、零覆盖**。
+  下面 R3 的 bug 正是从这条零覆盖的分支里长出来的。
 
 ### 真机验证步骤（需体验版）
 
 1. 开发者工具「上传」代码 → 微信公众平台把该版本设为**体验版**（或发布上线）
 2. Android 手机（微信 8.0.0+）先打开一次该小程序（满足"曾使用过"）
 3. 聊天中长按 `.stp` / `.dxf` 文件 → 用其他应用打开 → 列表中应出现「数模快读」
+
+---
+
+## R3 — 2026-10-14 · 聊天打开后空白页 + ⋯ 菜单点不开（无限 redirectTo）
+
+### 用户症状（Android，真机真实启动参数）
+
+从微信聊天点 `.step` → 更多打开方式 → 选「数模快读」后：
+
+- 启动即**空白页**，不显示加载层也不显示错误页；
+- 点右上角原生 ⋯ **下拉菜单弹不出来**，也回不到小程序首页；
+- 再点一次 ⋯，屏幕下方能看到弹窗**突现又缩回**的动画。
+
+### 根因：进入参数兜底分支把同一份数据反复交付 → 页面无限重建
+
+`app.js` 的 `consumeForwardMaterial()` 有一个兜底分支，每次调用都重读
+`wx.getEnterOptionsSync()`。该 API 在整个会话里返回的是**同一份**「本次启动」进入参数：
+
+1. `viewer.onLoad` 消费一次 → 准备文件；
+2. `viewer.onShow` 紧接着又消费一次 → **兜底又返回同一个文件** → 触发 `wx.redirectTo`；
+3. 新页面 `onLoad` 又消费到 → 新页面 `onShow` 又 `redirectTo` → **永不停止**。
+
+三个症状全部对上：页面被持续重建 ⇒ 空白；原生视图不停拆建 ⇒ ⋯ 弹层刚弹出就被销毁
+（弹窗突现又缩回）、且每次重建都把页面栈弹回入口 ⇒ 回不到首页。
+
+### 修复
+
+- `app.js`：`consumeForwardMaterial` 加 `_enterScanned` 闸，**进入参数兜底只补一次**。
+  闸只拦兜底，**不拦** `globalData.forwardMaterial`——后者是**事件驱动**的
+  （每次 `App.onShow` 打开新文件都写入一条新记录），必须照常交付。
+  ⚠️ 第一版把闸放在最前面（连 `globalData` 那条一起拦），结果是第二次从聊天打开
+  文件被静默吞掉，`product-automator` 直接 `FORWARD FAIL: page destroyed` —— 已修正。
+- `pages/viewer/index.js`：`onShow` 增加同文件去重（`this.forward.tempPath === fm.path`），
+  挡住 `onLoad`→`onShow` 对同一条记录的二次重建。
+
+### 回归守卫（`tools/unit-test.cjs` 的 `R-FWD` 组，7 项）
+
+替身让兜底分支**真的命中**：注入「`App.onShow` 没捕获、只有 `getEnterOptionsSync` 里有
+`forwardMaterials`」的进入参数——也就是真机冷启动那一种。仅跑模拟器的 `FORWARD PASS`
+测不到（见上）。守卫同时覆盖「闸不得吞掉后续事件转发」这条反向约束。
+
+### 验证状态
+
+- `node tools/unit-test.cjs` → **362 passed, 0 failed**
+- `node tools/product-automator.cjs` → 9 个格式 + FORWARD 全过
+- ⚠️ **iOS/Android 真机的 scene=1173 冷启动尚未复验**（按 AGENTS §6，真机未跑一律记「未验证」）。
 
 
