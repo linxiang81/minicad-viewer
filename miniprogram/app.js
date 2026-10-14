@@ -1,5 +1,10 @@
 const log = require('./core/log');
 
+// pkg-cad 占位页激活等待上限。刻意比 ensurePkgStep 的 20s 短：这条路径只在
+// 「Worker 已经实例化失败」之后才走，用户此刻已经在等一个明确结果，
+// 卡满 20 秒比早点失败更糟。
+const PKG_CAD_WARM_TIMEOUT_MS = 8000;
+
 // 当前页面 route（仅用于定位异常来源，不含路径/文件名）
 function currentRoute() {
   try {
@@ -216,9 +221,11 @@ App({
   // 若把导航兜底挂在 fail 上，每次 STEP 加载都会被带进二级导航：占位页压到正在加载的
   // viewer 之上（日志 `navigateTo with an already exist webviewId`），
   // 实测 initMs 从 ~1.2s 涨到 ~13s，自动化直接 0/10。
-  // ⇒ 一级 loadSubpackage 失败**只是 resolve，不导航、不 reject**：这一步本来就只是
-  // 「尽力而为地提前下载」，真正的激活交给 Worker 实例化失败后的
-  // warmupPkgCadByNavigation（那时跳转本来就是既有成本）。
+  //
+  // ⚠️「已经问过一次」必须置 _pkgCadDone（哪怕结果是 load-failed）：否则每次 viewer
+  // 加载都会重新 loadSubpackage、再失败、再进二级导航 —— 占位页反复压上去又返回，
+  // 用户看到的就是「界面不停加载闪烁」（真机 iOS 症状）。真正需要激活时由
+  // warmupPkgCadByNavigation() 显式清掉这个标记再强制走一遍。
   ensurePkgCad() {
     if (this.globalData._pkgCadDone) return Promise.resolve('already');
     if (this.globalData._pkgCadReady) return this.globalData._pkgCadReady;
@@ -232,16 +239,23 @@ App({
         self.globalData._pkgCadDone = true;
         resolve(tag);
       };
+      const done = (tag) => {
+        if (settled) return;
+        settled = true;
+        // 失败也算「已尝试过」：标记置位，避免每次加载都重问一遍并再次触发导航
+        self.globalData._pkgCadDone = true;
+        resolve(tag);
+      };
       try {
         wx.loadSubpackage({
           name: 'pkg-cad',
           success: () => ok('loaded'),
           // 失败（含「已加载」这种重复 load）不算错：交由实例化失败后的导航兜底处理
-          fail: () => { if (settled) return; settled = true; resolve('load-failed'); },
+          fail: () => done('load-failed'),
         });
         setTimeout(() => ok('timeout-fallback'), 20000); // 真机兜底
       } catch (e) {
-        if (!settled) { settled = true; resolve('throw'); }
+        done('throw');
       }
     });
     this.globalData._pkgCadReady = p;
@@ -250,10 +264,19 @@ App({
 
   // 二级：强制导航到 pkg-cad 占位页以下载/激活。**仅在 Worker 实例化失败后调用** ——
   // 语义与 warmupPkgStepByNavigation 一致（这是真正让 Worker 读得到分包 wasm 的动作）。
+  //
+  // ⚠️ 两个标记职责不同，别混用：
+  //   _pkgCadDone   = 「前置 loadSubpackage 已经问过了」——用它短路会**误杀**冷启动兜底
+  //                  （冷启动时它必然是 true，正是最需要导航激活的时候）
+  //   _pkgCadWarmed = 「已经导航过一次」——**只有它**用来防重复导航
+  // 每次会话**只导航一次**：可无限重入会让 iOS 上（ensureReady 失败率更高）出现
+  // 「导航→占位页→返回→再导航…」循环，用户看到的就是界面不停加载闪烁。
+  // 第二次起直接放行，让实例化给出明确错误而不是继续闪。
   warmupPkgCadByNavigation() {
     const self = this;
     return new Promise((resolve) => {
-      if (self.globalData._pkgCadDone) { resolve('already'); return; }
+      if (self.globalData._pkgCadWarmed) { resolve('already'); return; }
+      self.globalData._pkgCadWarmed = true;
       self.globalData._pkgCadReady = null; // 强制重走一级
       self._warmupPkgCadByNavigation(resolve, () => resolve('fallback-fail'));
     });
@@ -266,19 +289,26 @@ App({
       url: '/pkg-cad/pages/warmup/index',
       fail: (e) => {
         this.globalData._pkgCadReady = null;
+        this.globalData._pkgCadResolve = null;
         if (reject) reject(new Error('navigateTo pkg-cad 失败：' + (e && e.errMsg)));
+        else resolve('nav-fail');
       },
     });
+    // 占位页若因任何原因没回调 notifyPkgCadReady，**不能一直挂着**：观感上是
+    // 「卡在准备中不动」。给一个短超时直接放行，让随后的实例化给出明确错误。
     setTimeout(() => {
-      if (!this.globalData._pkgCadDone) {
+      if (this.globalData._pkgCadResolve === resolve) {
+        this.globalData._pkgCadResolve = null;
         this.globalData._pkgCadDone = true;
         resolve('timeout-fallback');
       }
-    }, 20000);
+    }, PKG_CAD_WARM_TIMEOUT_MS);
   },
 
+  // 占位页 onLoad 调用：说明 pkg-cad **已被导航激活**（这是最强信号，强于 loadSubpackage）
   notifyPkgCadReady() {
     this.globalData._pkgCadDone = true;
+    this.globalData._pkgCadWarmed = true;
     if (this.globalData._pkgCadResolve) {
       this.globalData._pkgCadResolve('ready');
       this.globalData._pkgCadResolve = null;

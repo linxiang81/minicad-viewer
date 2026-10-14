@@ -1,3 +1,6 @@
-.wrap { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:24rpx; background:#0b1220; }
-.ok { color:#22c55e; font-size:34rpx; }
-.s { color:#6b7; font-size:26rpx; }
+/* 满屏居中，色板与 viewer 一致（跟随亮暗色） */
+.wrap { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20rpx; background: var(--bg); }
+.spin { width: 64rpx; height: 64rpx; border: 6rpx solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: sp 0.8s linear infinite; }
+.t { color: var(--fg); font-size: 28rpx; }
+.s { margin-top: 10rpx; color: var(--fg-dim); font-size: 24rpx; text-align: center; padding: 0 60rpx; }
+@keyframes sp { to { transform: rotate(360deg); } }

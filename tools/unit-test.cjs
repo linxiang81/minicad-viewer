@@ -779,6 +779,42 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
     cfg2.notifyPkgCadReady();
     const r3 = await p3;
     ok('R-CAD 导航兜底经 notifyPkgCadReady 放行（不必等 20s 超时）', r3 === 'ready', r3);
+
+    // ⚠️ 闪烁回归（iOS 真机症状）：loadSubpackage 失败后必须**置位** _pkgCadDone。
+    // 若失败时不置位，每次 viewer 加载都会重新 loadSubpackage → 再失败 → 再进二级
+    // 导航 → 占位页压上去又返回，用户看到「界面不停加载闪烁」。
+    ok('R-CAD loadSubpackage 失败也置位 _pkgCadDone（否则每次加载都重试）',
+      cfg2.globalData._pkgCadDone === true, cfg2.globalData._pkgCadDone);
+  }
+
+  // ⚠️ 闪烁回归二：warmupPkgCadByNavigation 每次会话只允许一次。
+  // iOS 上 ensureReady 失败率更高，可无限重入会形成
+  // 「导航→占位页→返回→再导航」循环，同样表现为不停闪烁。
+  // ⚠️ 替身必须**真的模拟占位页回调**（navigateTo 后调 notifyPkgCadReady）：
+  //    只调 navigateTo 而不回��，warmup 会挂到超时，await 永不返回 ⇒
+  //    本块后续断言（含本条）全部不执行，守护**静默失效**却看不出异常。
+  {
+    const APP3 = path.join(ROOT, 'app.js');
+    let cfg4 = null, nav4 = 0;
+    global.App = (o) => { cfg4 = o; };
+    global.wx = {
+      loadSubpackage: (o) => { o.fail({ errMsg: 'x' }); },
+      // 模拟占位页：被导航到后立刻回调放行
+      navigateTo: () => { nav4++; setTimeout(() => cfg4.notifyPkgCadReady(), 1); },
+      getAccountInfoSync: () => ({ miniProgram: { envVersion: 'develop', version: '' } }),
+      getSystemInfoSync: () => ({ brand: 'dev', model: 'sim', system: 'x' }),
+      onMemoryWarning: () => {},
+      getEnterOptionsSync: () => ({ scene: 1001 }),
+    };
+    delete require.cache[require.resolve(APP3)];
+    require(APP3);
+    delete global.App;
+    await cfg4.ensurePkgCad();
+    const w1 = await cfg4.warmupPkgCadByNavigation();
+    const w2 = await cfg4.warmupPkgCadByNavigation();
+    const w3 = await cfg4.warmupPkgCadByNavigation();
+    ok('R-CAD 导航激活每次会话至多一次（不得反复导航造成闪烁）',
+      nav4 === 1 && w2 === 'already' && w3 === 'already', { nav4, w1, w2, w3 });
   }
 
   delete global.getApp;

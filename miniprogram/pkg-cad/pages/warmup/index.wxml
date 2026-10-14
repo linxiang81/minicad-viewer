@@ -1,5 +1,5 @@
 <view class="wrap">
-  <view class="ok">3D 核心组件已就绪</view>
-  <view class="s">可返回查看模型</view>
-  <button class="btn" bindtap="back">返回</button>
+  <view class="spin"></view>
+  <view class="t">{{tip}}</view>
+  <view class="s">首次使用需下载 3D 内核（约 1.8MB），完成后自动返回</view>
 </view>
