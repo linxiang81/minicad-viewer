@@ -16,6 +16,8 @@ App({
     _pkgStepReady: null,
     // pkg-dwg 分包就绪 Promise（同上语义；仅打开 DWG 时使用）
     _pkgDwgReady: null,
+    // pkg-cad 分包就绪 Promise（primary wasm；从聊天等非首页入口冷启动时需要）
+    _pkgCadReady: null,
     // 聊天素材（supportedMaterials）转发文件，scene=1173
     forwardMaterial: null,
     // 「本次启动」的进入参数是否已被 consumeForwardMaterial 兜底扫描过（只允许一次，
@@ -192,6 +194,94 @@ App({
     if (this.globalData._pkgStepResolve) {
       this.globalData._pkgStepResolve('ready');
       this.globalData._pkgStepResolve = null;
+    }
+  },
+
+  // 确保 pkg-cad（primary wasm，OCCT BREP 核心）分包已下载。
+  //
+  // 为什么必须有它（真机实测 Android / 体验版，从聊天打开 .step）：
+  // pkg-cad 原本**只**挂在 welcome 的 preloadRule 上，于是「从聊天冷启动直进 viewer」
+  // 这条路径上页面栈里从未出现过 welcome 页 ⇒ preloadRule 不触发 ⇒ primary wasm
+  // 从未下载 ⇒ Worker 报 `split instantiate failed: all paths failed:
+  // pkg-cad/occt-primary.wasm.br=>load wasm failed!`（卡在 placeholder-ns 之后）。
+  // 症状与「首页进同一个文件正常」同形极像，容易误判成 wasm 坏了。
+  //
+  // 为什么不能靠 preloadRule 解决：受平台约束 #9，同一条 preloadRule 的所有分包总和
+  // ≤2MB，而 pkg-cad 自己就 1801KB —— 不能再加别的包进去；而 preloadRule 本身是
+  // 「进入页面后空闲时静默下载」，不保证在 viewer 加载内核之前完成。
+  //
+  // ⚠️ 与 ensurePkgStep 的关键区别：**前置检查绝不能触发页面跳转**。
+  // pkg-cad 与其它两个分包不同——它在 welcome 的 preloadRule 里，首页路径下**早就
+  // 下载好了**，此时再调 wx.loadSubpackage 属于「重复加载已加载的分包」，会 fail。
+  // 若把导航兜底挂在 fail 上，每次 STEP 加载都会被带进二级导航：占位页压到正在加载的
+  // viewer 之上（日志 `navigateTo with an already exist webviewId`），
+  // 实测 initMs 从 ~1.2s 涨到 ~13s，自动化直接 0/10。
+  // ⇒ 一级 loadSubpackage 失败**只是 resolve，不导航、不 reject**：这一步本来就只是
+  // 「尽力而为地提前下载」，真正的激活交给 Worker 实例化失败后的
+  // warmupPkgCadByNavigation（那时跳转本来就是既有成本）。
+  ensurePkgCad() {
+    if (this.globalData._pkgCadDone) return Promise.resolve('already');
+    if (this.globalData._pkgCadReady) return this.globalData._pkgCadReady;
+    const self = this;
+    const p = new Promise((resolve) => {
+      if (typeof wx.loadSubpackage !== 'function') { resolve('no-api'); return; }
+      let settled = false;
+      const ok = (tag) => {
+        if (settled) return;
+        settled = true;
+        self.globalData._pkgCadDone = true;
+        resolve(tag);
+      };
+      try {
+        wx.loadSubpackage({
+          name: 'pkg-cad',
+          success: () => ok('loaded'),
+          // 失败（含「已加载」这种重复 load）不算错：交由实例化失败后的导航兜底处理
+          fail: () => { if (settled) return; settled = true; resolve('load-failed'); },
+        });
+        setTimeout(() => ok('timeout-fallback'), 20000); // 真机兜底
+      } catch (e) {
+        if (!settled) { settled = true; resolve('throw'); }
+      }
+    });
+    this.globalData._pkgCadReady = p;
+    return p;
+  },
+
+  // 二级：强制导航到 pkg-cad 占位页以下载/激活。**仅在 Worker 实例化失败后调用** ——
+  // 语义与 warmupPkgStepByNavigation 一致（这是真正让 Worker 读得到分包 wasm 的动作）。
+  warmupPkgCadByNavigation() {
+    const self = this;
+    return new Promise((resolve) => {
+      if (self.globalData._pkgCadDone) { resolve('already'); return; }
+      self.globalData._pkgCadReady = null; // 强制重走一级
+      self._warmupPkgCadByNavigation(resolve, () => resolve('fallback-fail'));
+    });
+  },
+
+  _warmupPkgCadByNavigation(resolve, reject) {
+    this.globalData._pkgCadResolve = resolve;
+    this.globalData._pkgCadReject = reject;
+    wx.navigateTo({
+      url: '/pkg-cad/pages/warmup/index',
+      fail: (e) => {
+        this.globalData._pkgCadReady = null;
+        if (reject) reject(new Error('navigateTo pkg-cad 失败：' + (e && e.errMsg)));
+      },
+    });
+    setTimeout(() => {
+      if (!this.globalData._pkgCadDone) {
+        this.globalData._pkgCadDone = true;
+        resolve('timeout-fallback');
+      }
+    }, 20000);
+  },
+
+  notifyPkgCadReady() {
+    this.globalData._pkgCadDone = true;
+    if (this.globalData._pkgCadResolve) {
+      this.globalData._pkgCadResolve('ready');
+      this.globalData._pkgCadResolve = null;
     }
   },
 

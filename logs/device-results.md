@@ -131,6 +131,93 @@
 
 - `node tools/unit-test.cjs` → **362 passed, 0 failed**
 - `node tools/product-automator.cjs` → 9 个格式 + FORWARD 全过
-- ⚠️ **iOS/Android 真机的 scene=1173 冷启动尚未复验**（按 AGENTS §6，真机未跑一律记「未验证」）。
+- ✅ **Android 真机已复验**（V2458A / Android 16 / 微信 8.0.79 / 体验版）：R3 修复后
+  能进到 viewer 并触发内核加载，说明「无限重定向」已消除（下方 R4 即其后暴露的新问题）
+
+---
+
+## R4 — 2026-10-15 · 从聊天打开报 `pkg-cad/occt-primary.wasm.br load wasm failed`（冷启动专属）
+
+### 现象与取证（Android / V2458A / 体验版，同一次真实打开）
+
+```
+stage=placeholder-ns   category=init   format=step   bridgeReady=false
+fatal=split instantiate failed: all paths failed:
+      pkg-cad/occt-primary.wasm.br=>load wasm failed! | /pkg-cad/occt-primary.wasm.br=>load wasm failed!
+```
+
+文件：`…_m.STEP`，616KB。注意文件名是**大写 .STEP**，`detectFormat` 已做小写化，
+格式识别不是原因。
+
+### 根因：pkg-cad 只挂在 welcome 的 preloadRule 上
+
+- `app.json`：`pkg-cad` 仅在 `preloadRule.pages/welcome/index` 里；
+- 代码里只有 `ensurePkgStep()` / `ensurePkgDwg()`，**没有 `ensurePkgCad()`**；
+- viewer 的 STEP 分支直接实例化 primary → `pkg-cad/occt-primary.wasm.br` 从未下载。
+
+从聊天冷启动直进 viewer 时，页面栈里**从未出现 welcome** ⇒ preloadRule 不触发。
+从首页进则一切正常（preloadRule 已把 pkg-cad 拉下来）——这个「只差入口」的差异
+正是它长期没被发现的原因。
+
+### 为什么不能靠 preloadRule 解决
+
+1. 平台约束 #9：同一 preloadRule 的所有分包总和 ≤2MB，而 pkg-cad 自己就 1801KB；
+2. preloadRule 是「进入页面后**空闲时**静默下载」，不保证在 viewer 加载内核之前完成。
+
+### 修复
+
+- `app.js`：新增 `ensurePkgCad()` 与 `warmupPkgCadByNavigation()`，**分工与 pkg-step 不同**
+  （见下）；`notifyPkgCadReady()`。
+- `pkg-cad/pages/warmup/index.js`：原本只是静态页，现在 onLoad 回调放行、onReady 自动返回。
+  ⚠️ 这个 onLoad 不能删——它是冷启动路径唯一的「分包已激活」信号。
+- `pages/viewer/index.js`：STEP/BREP 分支在**第一次 `ensureReady` 之前**调 `ensurePkgCad()`；
+  实例化失败后才调 `warmupPkgCadByNavigation()`。
+- `core/worker-tests.js` 的 `createReadyBridge`：同样按此分工（约束 #13：任何自建桥的地方都要兜底）。
+
+**为什么 `ensurePkgCad` 不能照抄 `ensurePkgStep`**（本轮真踩了两次）：
+
+| | pkg-step | pkg-cad |
+|---|---|---|
+| 在 preloadRule 里 | ❌ 否 | ✅ 是（挂 welcome） |
+| 首页路径下 `loadSubpackage` | 真能成功 | **必然失败**（重复加载已加载分包） |
+| 因此 | 导航兜底可挂在 fail 上 | **前置检查里绝不能有任何跳转** |
+
+`ensurePkgCad` 一级 `loadSubpackage` **失败也只 resolve**（不导航、不 reject）；
+真正的激活动作交给 `warmupPkgCadByNavigation()`，且只在 Worker 实例化失败后调用。
+
+踩坑证据（自动化日志）：
+
+```
+navigateTo with an already exist webviewId 9
+load.ok {..., "initMs":13188}     ← 修前
+load.ok {..., "initMs": 2058}     ← 修后
+SUMMARY 0/10 → 10/10
+```
+
+第一版无条件 `navigateTo`；第二版把导航兜底挂在 `loadSubpackage` 的 fail 上——
+两者都会让**每次** STEP 加载都白跳一页，把占位页压到正在加载的 viewer 之上。
+
+### 回归守卫（`tools/unit-test.cjs` 的 `R-CAD` 组，12 项）
+
+- 替身让**首次实例化因未激活而真的失败**（模拟器上分包文件在本地磁盘上，第一级必成功）；
+- 钉住**机制**而非「函数出现过」：`ensurePkgCad` 函数体内**不得出现 `navigateTo`**，
+  且 `loadSubpackage` 失败时导航次数必须为 0。
+  （第一版的守卫只断言「ensurePkgCad 被调用过」⇒ 漏掉了这个 bug。）
+
+### 验证状态
+
+- `node tools/unit-test.cjs` → **374 passed, 0 failed**
+- `node tools/product-automator.cjs` → **10/10 PASS**，STEP `initMs` 2058ms，无多余导航
+- ⚠️ **真机复验未做**：需重新上传体验版，从聊天冷启动打开 .step/.stp，
+  确认 `stage` 能走到 `primary-ready` 之后。
+- ⚠️ 大写 `.STEP` 后缀在真机上的表现建议顺带确认（`detectFormat` 已小写化，
+  但 MimeType 映射是微信侧决定的，见下方备注）。
+
+### 备注：官方 MimeType 表
+
+微信文档的 MimeType 对照表里 `application/step` 对应的是 **.stp**，不是 `.step`。
+`app.json` 只声明了 `application/step` 与 `application/dxf`。若线上出现的是
+`.step` 后缀却仍能拉起小程序，说明走了别的匹配路径，值得确认声明是否覆盖
+实际要用的后缀（这与 R3/R4 两个缺陷无关，尚未处理）。
 
 

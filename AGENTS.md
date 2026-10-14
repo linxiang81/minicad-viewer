@@ -32,7 +32,7 @@
 | 6 | Worker 内无 `self.location` | glue 必须保留守卫 `typeof self !== 'undefined' && self.location` |
 | 7 | iOS 上 `return_call` **导致微信进程崩溃**（不可 catch） | 构建禁用 `-mtail-call`；不要引入任何 tail-call 代码 |
 | 8 | iOS **不暴露** wasm 导出的可变全局 | 不要依赖 `instance.exports.someGlobal`；走 JS 创建 shared globals |
-| 9 | 同一 `preloadRule` 的所有分包**总和 ≤ 2MB**（错误码 80058） | 只预下载一个分包，另一个按需导航触发下载 |
+| 9 | 同一 `preloadRule` 的所有分包**总和 ≤ 2MB**（错误码 80058）；且 preloadRule 是「进入页面后空闲时静默下载」，**不保证在需要 wasm 的页面加载内核之前完成**；页面栈里没出现过那个页面就**完全不触发** | **每个含 wasm 的分包都要有显式的 `ensurePkgX()`**（`app.js`），不能只靠 preloadRule；从聊天/分享等**非首页入口冷启动**时 preloadRule 不生效 |
 | 10 | iOS **不接受 `Proxy`** 作为 imports 对象 | placeholder 命名空间用预填充普通对象，不要用 Proxy |
 | 11 | **iOS 的 wasm 计算吞吐比 Android 慢约 39×**（Android 与桌面只差 1.4×）；**且惩罚随 wasm 工作量放大** | 实测（同 wasm / 同输入 / 同循环 `getVolume`，两端数据均带 `_diag` 盖章且 `device.platform` 已确认）：PC/JIT **1576** ops/s、Android **1103**、iOS **28.53** → iOS/Android = **0.026**。**op 数在 iOS 上是硬约束；砍 op 数的收益在 iOS 上是 Android 的 39 倍。** ⚠️ 首次测得的「iOS/Android = 1.00，移动端普遍慢 ~50×」是**假象** —— 那份未盖章的 Android bench 键序与生产代码不符（被重打过），且数值与 iOS 实测逐位不可区分；成因**未查明**。**不要**再引用那个比值，见 `doc/ios-phase1-verdict.md` §1.7<br>**🚨 惩罚阶梯（3 档盖章实测，§1.15）**：零 wasm 工作 0.107 vs 0.090 µs（**1.19×**）／`getShapeType` 9.59 vs 0.91 µs（**10.5×**）／`getVolume` 35365 vs 898 µs（**39.4×**）。⇒ **两个替代解释已被直接证伪**：①「39× 是每迭代 2 次 `Date.now()`」—— 空转对照证明骨架开销 ≈ 0.1 µs；②「39× 是 embind 调用开销」—— `getShapeType` 是调用路径上界，仅占 `getVolume` 的 **0.027%**。**⇒ 唯一有效杠杆是「减少真正执行的 wasm 工作量」；减少 embind 调用次数完全无效，不要往那个方向优化。** |
 | 12 | **小程序最多只能创建 1 个 Worker**（创建下一个前必须 `terminate()`）；Worker 内无 `wx` API；Worker 之间不能互相发消息 | 不能用线程池/多 Worker 分摊。所有分片、让出、降级都必须发生在**单个** Worker 内部 |
@@ -87,6 +87,11 @@ for (let i = 0; i <= 21095; i++) phNS[String(i)] = makeForwarder(i); // → prim
 //    secondary 的 elem 段会填充共享 table（否则 primary 启动期的 placeholder 调用会递归）
 // 5) 放行 glue → embind 注册 → new Module.OcctKernel()
 ```
+
+⚠️ **两个 wasm 分包都要在第一次实例化之前显式 ensure**（`app.ensurePkgCad()` →
+`app.ensurePkgStep()`），不能只靠 `preloadRule`：pkg-cad 的 preloadRule 挂在 welcome 上，
+从聊天等**非首页入口冷启动**时页面栈里没有 welcome ⇒ 完全不触发 ⇒ primary wasm
+从未下载 ⇒ `pkg-cad/occt-primary.wasm.br=>load wasm failed!`（2026-10-15 真机事故）。
 
 参考实现（只读）：`mvp/miniprogram/workers/split-run.js`
 
@@ -311,6 +316,8 @@ node tools\ios-remote.cjs test-page    # 再跑断言：kernel-load + parse-step
 | DWG「转换成功但图纸全空」 | 目标版本被降级（`--as r2000/r12` 会写出空 `ENTITIES`） | 保持源版本输出（`VERSION_KEEP_SOURCE = -1`） |
 | DWG 第二次转换挂起 / 死锁 | 复用了同一个 LibreDWG wasm 实例 | 一文件一 Worker，切换即 `terminate()`（`dwg-bridge.dispose()`） |
 | 真机打开 DWG 崩溃、模拟器正常 | glue 里 `self.location` 无守卫（worker 无 `self.location`） | 构建期 `tools/dwg-wasm/patch-glue.cjs` 强制加守卫，缺失即构建失败 |
+| **首页进同一个文件正常，但「从聊天打开」报 `stage=placeholder-ns` + `pkg-cad/occt-primary.wasm.br=>load wasm failed!`** | pkg-cad 原本只挂在 welcome 的 `preloadRule` 上；从聊天冷启动直进 viewer 时页面栈里没有 welcome ⇒ preloadRule 不触发 ⇒ primary wasm 从未下载 | 新增 `app.ensurePkgCad()`，并在 viewer STEP 分支**第一次 `ensureReady` 之前**调用。守卫见 `tools/unit-test.cjs` 的 `R-CAD` 组。⚠️ 这类「只差入口」的缺陷模拟器零覆盖：分包文件在本地磁盘上，必成功 |
+| 加了 `ensurePkgX()` 之后 `SUMMARY 0/10`，日志出现 `navigateTo with an already exist webviewId`、`initMs` 从 ~1.2s 涨到 ~13s | 前置检查里**任何**会触发跳转的路径：① 直接 `navigateTo`；② 把导航兜底挂在 `loadSubpackage` 的 fail 上 —— 而 pkg-cad 在 welcome 的 `preloadRule` 里、首页路径早已加载完成，再 load 属「重复加载已加载分包」必然 fail ⇒ 每次 STEP 加载都被带进二级导航 | `ensurePkgCad` 与 `ensurePkgStep` **分工不同**：前者只在实例化**之前**做「不跳页」的提前下载，失败也只 resolve；导航激活由 `warmupPkgCadByNavigation()` 负责，且**只在 Worker 实例化失败后**调用。⚠️ 抄同级方法时要问「那个分包的 preloadRule 状态是不是和我一样」——pkg-step 不在 preloadRule 里所以能 load 成功，pkg-cad 在，抄错分级结构就是抄了个更贵的 bug |
 | 模拟器报 `RENDER FAIL` 但截图有线框 | `probeRender` 原先只采样 64 个单像素，2D 细线会被整体漏采 | 已改为整帧读回统计非背景像素（`render/viewer-render.js`）；勿退回点采样 |
 | iOS 微信闪退 | wasm 含 `return_call` | 禁用 `-mtail-call` |
 | 主模块启动期死循环（placeholder 递归） | secondary 实例化晚于 glue ctors | 严格按 §3.2 顺序 |

@@ -364,6 +364,12 @@ Page({
         this.setProgress('初始化 3D 内核…', 5);
         if (p.format === 'step' || p.format === 'brep') {
           const tInit = Date.now();
+          // 零级：pkg-cad（primary wasm）。**必须**在实例化之前确保 ——
+          // 它原本只挂在 welcome 的 preloadRule 上，从聊天冷启动直进 viewer 时
+          // 页面栈里没有 welcome ⇒ 从未下载 ⇒ load wasm failed（真机实测）。
+          // 语义与 pkg-step 一致：导航到分包占位页激活（loadSubpackage 不够）。
+          try { if (this.app && this.app.ensurePkgCad) await this.app.ensurePkgCad(); } catch (_) {}
+          if (!alive()) { stg.end('cancelled'); return; }
           // 一级：程序化加载分包（不跳页，避免加载期闪烁）
           try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
           if (!alive()) { stg.end('cancelled'); return; }
@@ -378,6 +384,9 @@ Page({
             });
             this.setProgress('准备解析组件…', 8);
             try { this.bridge.dispose(); } catch (_) {}
+            // 两个分包都要再兜一次：primary 可能就是缺 pkg-cad 激活。
+            // 用 warmup*（导航激活）而不是 ensure*（可能只是重复 loadSubpackage）
+            try { if (this.app && this.app.warmupPkgCadByNavigation) await this.app.warmupPkgCadByNavigation(); } catch (_) {}
             try { if (this.app && this.app.warmupPkgStepByNavigation) await this.app.warmupPkgStepByNavigation(); } catch (_) {}
             if (!alive()) { stg.end('cancelled'); return; }
             this.bridge = createBridge();

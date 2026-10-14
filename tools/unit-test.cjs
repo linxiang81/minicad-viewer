@@ -663,6 +663,128 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   delete global.wx;
 }
 
+// ── R-CAD：冷启动/非首页入口必须先确保 pkg-cad（primary wasm）再实例化 ──
+// 背景（真实用户报告，Android 体验版，从聊天打开 .step）：
+//   stage=placeholder-ns，fatal = "split instantiate failed: all paths failed:
+//   pkg-cad/occt-primary.wasm.br=>load wasm failed!"（两个路径候选都试过）。
+// 根因：pkg-cad **只**挂在 welcome 的 preloadRule 上。从聊天冷启动直进 viewer 时，
+// 页面栈里从未出现 welcome ⇒ preloadRule 不触发 ⇒ primary wasm 从未下载。
+// 症状与「首页进同一文件正常」几乎同形 ⇒ 极易误判成 wasm 坏了。
+// ⚠️ 守卫生效条件：必须让「首次实例化因 pkg-cad 未激活而失败」**真的发生**——
+// 模拟器里分包文件在本地磁盘上，第一级必然成功，所以这里要用会失败的 Worker 替身。
+{
+  // 替身：前 2 次实例化失败（模拟 load wasm failed），导航激活后第 3 次成功。
+  // pkgCad 计数用来断言「ensurePkgCad 在**第一次实例化之前**就被调用过」。
+  let created = 0, pkgCad = 0, pkgStep = 0, warmed = 0;
+  const makeFailingWorker = (failUntil) => {
+    const w = {
+      listeners: [], terminated: false,
+      onMessage(fn) { w.listeners.push(fn); },
+      postMessage(msg) {
+        if (msg && msg.type === 'init') {
+          const n = created;
+          setTimeout(() => {
+            w.listeners.forEach((fn) => fn({
+              type: n <= failUntil ? 'fatal' : 'ready',
+              error: n <= failUntil ? 'split instantiate failed: all paths failed: pkg-cad/occt-primary.wasm.br=>load wasm failed!' : undefined,
+              probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) },
+              instantiateMs: 1,
+            }));
+          }, 1);
+        }
+      },
+      terminate() { w.terminated = true; },
+    };
+    return w;
+  };
+  global.wx = { createWorker: () => { created++; return makeFailingWorker(1); } };
+  global.getApp = () => ({
+    ensurePkgCad: async () => { pkgCad++; },
+    ensurePkgStep: async () => { pkgStep++; },
+    warmupPkgStepByNavigation: async () => { warmed++; },
+    ensurePkgDwg: async () => {},
+  });
+  const WTT = path.join(ROOT, 'core/worker-tests.js');
+  delete require.cache[require.resolve(WTT)];
+  const wt2 = require(WTT);
+  const res2 = await wt2.runTest('kernel-load', {});
+  ok('R-CAD 分包未激活时仍能兜底到成功（不把 load wasm failed 直接抛给用户）',
+    res2 && res2.ok === true, res2);
+  ok('R-CAD 实例化之前就调了 ensurePkgCad（否则冷启动必然失败）',
+    pkgCad >= 1 && created >= 1, { pkgCad, created });
+  ok('R-CAD 每级失败都重建 Worker，不留悬挂实例', created === 2, created);
+
+  // 源码级：viewer 的 STEP 分支必须在第一次 ensureReady 之前确保 pkg-cad
+  const vsrc = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
+  const stepStart = vsrc.indexOf("p.format === 'step' || p.format === 'brep'");
+  const seg = vsrc.slice(stepStart, stepStart + 2600);
+  const cadAt = seg.indexOf('ensurePkgCad');
+  const readyAt = seg.indexOf('ensureReady');
+  ok('R-CAD viewer 在第一次 bridge.ensureReady 之前确保 pkg-cad',
+    cadAt >= 0 && readyAt >= 0 && cadAt < readyAt, { cadAt, readyAt });
+  ok('R-CAD 二级兜底也重新确保 pkg-cad（primary 可能正是缺激活的那个）',
+    (seg.match(/ensurePkgCad/g) || []).length >= 2, (seg.match(/ensurePkgCad/g) || []).length);
+
+  // pkg-cad 占位页必须回调放行，否则 ensurePkgCad 只会等 20s 超时
+  const warm = fs.readFileSync(path.join(ROOT, 'pkg-cad/pages/warmup/index.js'), 'utf8');
+  ok('R-CAD pkg-cad 占位页会 notifyPkgCadReady 并自动返回',
+    /notifyPkgCadReady/.test(warm) && /navigateBack/.test(warm), warm.slice(0, 80));
+  ok('R-CAD app 导出 ensurePkgCad / notifyPkgCadReady',
+    /ensurePkgCad\(\)/.test(fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8'))
+    && /notifyPkgCadReady/.test(fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8')));
+
+  // ⚠️ 行为级：pkg-cad 的**前置检查绝不能触发页面跳转**。
+  // 踩过的坑（两轮）：第一版无条件 navigateTo；第二版把导航兜底挂在 loadSubpackage
+  // 的 fail 上 —— 但 pkg-cad 在 welcome 的 preloadRule 里、首页路径早已下载完成，
+  // 此时再 loadSubpackage 属于「重复加载已加载分包」必然 fail ⇒ 每次 STEP 加载都被
+  // 带进二级导航 ⇒ `navigateTo with an already exist webviewId`、
+  // initMs ~1.2s → ~13s，product-automator 直接 0/10。
+  // 正确结构：一级 loadSubpackage **失败也只 resolve**（不导航、不 reject），
+  // 真正的激活交给实例化失败后的 warmupPkgCadByNavigation。
+  {
+    const APP2 = path.join(ROOT, 'app.js');
+    const loadSrc = fs.readFileSync(APP2, 'utf8');
+
+    // 源码级：ensurePkgCad 方法体内不得出现 navigateTo（导航只在 warmup* 里）
+    const cadStart = loadSrc.indexOf('ensurePkgCad()');
+    const cadBody = loadSrc.slice(cadStart, loadSrc.indexOf('warmupPkgCadByNavigation()', cadStart));
+    ok('R-CAD ensurePkgCad 前置检查体内不含 navigateTo（跳转只允许在 warmup* 里）',
+      !/navigateTo/.test(cadBody), cadBody.slice(0, 100));
+
+    // 行为级：loadSubpackage 失败（= 分包已加载）时**不得**导航
+    let cfg2 = null, navCalls = 0, loadCalls = 0;
+    global.App = (o) => { cfg2 = o; };
+    global.wx = {
+      // 模拟「pkg-cad 已在 preloadRule 下加载完毕，再 load 必然 fail」的真实形态
+      loadSubpackage: (o) => { loadCalls++; o.fail({ errMsg: 'subpackage already loaded' }); },
+      navigateTo: () => { navCalls++; },
+      getAccountInfoSync: () => ({ miniProgram: { envVersion: 'develop', version: '' } }),
+      getSystemInfoSync: () => ({ brand: 'dev', model: 'sim', system: 'x' }),
+      onMemoryWarning: () => {},
+      getEnterOptionsSync: () => ({ scene: 1001 }),
+    };
+    delete require.cache[require.resolve(APP2)];
+    require(APP2);
+    delete global.App;
+    const r = await cfg2.ensurePkgCad();
+    ok('R-CAD loadSubpackage 失败（分包已加载）时不导航、不 reject',
+      navCalls === 0 && loadCalls === 1 && r === 'load-failed', { navCalls, loadCalls, r });
+
+    const r2 = await cfg2.ensurePkgCad();
+    ok('R-CAD 重复调用不重复 loadSubpackage 也不导航', loadCalls === 1 && navCalls === 0, { loadCalls, navCalls, r2 });
+
+    // 二级：只有显式调用 warmupPkgCadByNavigation 才导航，且占位页回调即可放行
+    const p3 = cfg2.warmupPkgCadByNavigation();
+    ok('R-CAD 二级激活才发生导航', navCalls === 1, { navCalls });
+    cfg2.notifyPkgCadReady();
+    const r3 = await p3;
+    ok('R-CAD 导航兜底经 notifyPkgCadReady 放行（不必等 20s 超时）', r3 === 'ready', r3);
+  }
+
+  delete global.getApp;
+  delete global.wx;
+}
+
 // ── R-FWD：聊天素材（scene=1173）不得因重复消费进入参数而无限 redirectTo ──
 // 背景（真实用户报告：从微信聊天「更多打开方式」选本小程序 → 空白页，点不开 ⋯ 菜单）：
 // consumeForwardMaterial 的兜底分支每次都重读 wx.getEnterOptionsSync()，而该 API
