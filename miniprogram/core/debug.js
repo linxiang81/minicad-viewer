@@ -46,13 +46,13 @@ function isDebug() {
 // 哪一版 —— 于是「以为在验体验版、实际验的是正式版」这类错误极容易发生且不易察觉。
 // 水印直接读 envVersion，一眼可辨。
 //
-// 刻意**不显示 develop**：开发者工具 / 预览 / 真机调试本来就能区分，
-// 没必要占界面；只给 trial / release 显示，正式版用户看到的是一行低调的「正式版」。
+// 只标 develop / trial：**正式版完全不留标记**（2026-10-15 用户明确要求）。
+// 判据是「客户看到的界面不应有任何内部标记」——所以不是把文案藏起来，是不渲染。
 function versionBadge() {
   const e = envVersion();
+  if (e === 'develop') return { text: '开发版', tone: 'develop' };
   if (e === 'trial') return { text: '体验版', tone: 'trial' };
-  if (e === 'release') return { text: '正式版', tone: 'release' };
-  return { text: '', tone: '' }; // develop / 取不到 → 不渲染
+  return { text: '', tone: '' }; // 其它情况（含客户环境）→ 不渲染
 }
 
 module.exports = { isDebug, envVersion, decide, versionBadge, FORCE };

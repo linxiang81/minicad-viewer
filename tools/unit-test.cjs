@@ -821,12 +821,13 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   delete global.wx;
 }
 
-// ── R-VER：运行版本水印（真机验证体验版/正式版时肉眼必须可辨）──
+// ── R-VER：运行版本水印（真机验证体验版时肉眼必须可辨；正式版不留痕）──
 // 背景（真实用户反馈）：iOS 的「更多打开方式」列表里**体验版与正式版只显示一个
 // 图标**（Android 会列出多个同名图标），肉眼完全分不出当前打开的是哪一版，
 // 于是「以为在验体验版、实际验的是正式版」极容易发生且不易察觉。
-// ⚠️ 守卫要覆盖三种 env 的**差异**：develop 必须**不**显示（开发者工具本来就能区分，
-//    没必要占界面），trial/release 必须显示。
+// ⚠️ 2026-10-15 用户进一步要求：**正式版界面不得有任何版本标记**（不只是不显示
+//    「体验版」，连「正式版」三个字也不要）。所以 release 返回空对象、不渲染。
+//    develop 则从「不显示」改为显示「开发版」，让三种形态互相可辨。
 {
   const DBG = path.join(ROOT, 'core/debug.js');
   function badgeOf(env) {
@@ -843,11 +844,39 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   const bRel = badgeOf('release');
   const bDev = badgeOf('develop');
   ok('R-VER 体验版水印可辨', bTrial.text === '体验版' && bTrial.tone === 'trial', bTrial);
-  ok('R-VER 正式版水印可辨', bRel.text === '正式版' && bRel.tone === 'release', bRel);
-  ok('R-VER develop 不显示水印（不占开发者工具界面）', bDev.text === '', bDev);
+  ok('R-VER develop 水印可辨（开发版三个字）', bDev.text === '开发版' && bDev.tone === 'develop', bDev);
+  // 反向约束：正式版**完全不留标记**。不能是「显示正式版」，也不能退化成空 tone 的占位。
+  ok('R-VER 正式版完全不渲染水印（连「正式版」三字也不显示）',
+    bRel.text === '' && bRel.tone === '', bRel);
   const bNone = badgeOf('');
   ok('R-VER envVersion 取不到时不渲染水印（不得显示成「正式版」误导）',
     bNone.text === '', bNone);
+
+  // 源码层反向断言：正式版那条分支不得再产出任何文案/色调，避免以后被「顺手加回来」。
+  // 只扫 return 语句（去掉行注释），否则「// 正式版不渲染」这类说明文字会把自己判为违规。
+  const dbgSrc = fs.readFileSync(DBG, 'utf8');
+  const badgeBody = dbgSrc.slice(dbgSrc.indexOf('function versionBadge'));
+  const returns = badgeBody.slice(0, badgeBody.indexOf('\n}'))
+    .split('\n')
+    .filter((l) => l.includes('return'))
+    .join('\n');
+  ok('R-VER versionBadge 的 return 语句里不得出现「正式版」文案',
+    !/正式版/.test(returns), returns);
+  ok('R-VER versionBadge 的 return 语句里不得出现 release 色调（正式版已不渲染）',
+    !/release/.test(returns), returns);
+  // 非空 tone 只应有 develop / trial 两种（正式版的 tone 是空串，不算）
+  ok('R-VER versionBadge 只有 develop/trial 两种有标记形态',
+    (returns.match(/tone: '(?!')/g) || []).length === 2, returns);
+
+  // 样式：tone 类名必须齐全且只覆盖 develop/trial
+  const cssV = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxss'), 'utf8');
+  const cssW = fs.readFileSync(path.join(ROOT, 'pages/welcome/index.wxss'), 'utf8');
+  ok('R-VER 两处样式齐全（tone 类名有定义，提取器取不到即守护失效）',
+    /\.verbadge\.trial/.test(cssV) && /\.verbadge\.trial/.test(cssW));
+  ok('R-VER develop 色调两处都有（新增形态必须有样式，否则白底无边框）',
+    /\.verbadge\.develop/.test(cssV) && /\.verbadge\.develop/.test(cssW));
+  ok('R-VER 样式里不得残留 release 规则（正式版不渲染，留着即误导）',
+    !/\.verbadge\.release/.test(cssV) && !/\.verbadge\.release/.test(cssW));
 
   // 水印必须挂在**两个**页面上：从聊天素材打开是直进 viewer 的，看不到首页
   const wxmlV = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxml'), 'utf8');
@@ -855,9 +884,6 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   ok('R-VER viewer 渲染版本水印（聊天入口直进本页，看不到首页）',
     /wx:if="\{\{verBadge\}\}"/.test(wxmlV), 'viewer wxml 缺 verBadge');
   ok('R-VER 首页也渲染版本水印', /wx:if="\{\{verBadge\}\}"/.test(wxmlW), 'welcome wxml 缺 verBadge');
-  ok('R-VER 两处样式齐全（tone 类名有定义，提取器取不到即守护失效）',
-    /\.verbadge\.trial/.test(fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxss'), 'utf8'))
-    && /\.verbadge\.release/.test(fs.readFileSync(path.join(ROOT, 'pages/welcome/index.wxss'), 'utf8')));
   ok('R-VER viewer 的 onLoad 会写入 verBadge（不是只声明不用）',
     /setData\(\{ verBadge: vb \}\)/.test(fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8')));
 }

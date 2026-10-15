@@ -149,7 +149,7 @@ Page({
       modelKind,
       measureKind: modelKind === 'mesh' ? 'distance' : 'edge',
     });
-    // 版本水印（体验版/正式版；develop 不显示）—— 从聊天素材打开直进本页时，
+    // 运行版本水印（develop/trial；正式版不渲染）—— 从聊天素材打开直进本页时，
     // 首页看不到，这里是唯一能确认「我现在验的是哪一版」的地方。
     const vb = debug.versionBadge();
     if (vb.text) this.setData({ verBadge: vb });

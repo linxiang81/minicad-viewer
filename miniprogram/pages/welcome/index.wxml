@@ -6,7 +6,7 @@
       <button class="btn pick" bindtap="onPickFile" loading="{{loading}}" disabled="{{loading}}">从聊天中选择文件</button>
     </view>
     <!-- 运行版本水印：iOS 聊天素材入口只显示一个图标，体验版/正式版肉眼分不出。
-         develop 不渲染（开发者工具/真机调试本来就能区分），正式版用户只多一行低调标识。 -->
+         develop 标「开发版」、trial 标「体验版」；正式版完全不渲染，界面不留痕迹。 -->
     <view wx:if="{{verBadge}}" class="verbadge {{verBadge.tone}}">{{verBadge.text}}</view>
   </view>
 
