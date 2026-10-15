@@ -27,7 +27,7 @@ page {
     --bg-elev2: #18243f;
     --fg: #e5edff;
     --fg-dim: #9aa7c7;
-    --fg-mute: #6b7;
+    --fg-mute: #6b7a9b;
     --accent: #3b82f6;
     --accent-2: #60a5fa;
     --danger: #ef4444;
