@@ -284,8 +284,40 @@ R3 的 `_enterScanned` 已经回归过一次，缺日志时不要猜改。
 
 - `node tools/unit-test.cjs` → **391 passed, 0 failed**（`R-VER` 组扩到 12 项）
 - `node tools/product-automator.cjs` → **10/10 PASS**（含 FORWARD PASS）
+- `node tools/badge-automator.cjs` → **14/14 PASS**（见下方「模拟 release」，**不用上线即可验正式版**）
 - ✅ **反向验证过守卫有效**：临时把 `release → 正式版` 加回去，
   4 条 `R-VER` 断言同时报警（行为层 1 条 + 源码层 3 条），随后已恢复。
+
+### 正式版怎么验：`mockWxMethod` 模拟 release（不必上线）
+
+正式版只有上线才能打开，等于把验收推迟到不可回滚的时刻。解法是
+**automator 的 `mockWxMethod`**：把 `wx.getAccountInfoSync` 整体替换成任意返回值，
+于是在开发者工具里就能逐个模拟 develop / trial / release / 取不到。
+
+```bash
+node tools/badge-automator.cjs     # 14/14，落盘 logs/badge-simulator.json
+```
+
+实测结论（模拟器，非上线）：
+
+| envVersion | welcome data | welcome DOM `.verbadge` | viewer |
+|---|---|---|---|
+| `develop` | 「开发版」 | 1 | 「开发版」 |
+| `trial` | 「体验版」 | 1 | 「体验版」 |
+| **`release`** | **`null`** | **0** | **无** |
+| 取不到 | `null` | 0 | 无 |
+
+⇒ **正式版界面确实没有任何版本标记**，且不只是「文案为空」——
+DOM 里 `.verbadge` 节点数为 **0**，连空标签/占位都没有（`wx:if="{{verBadge}}"` 真的不渲染）。
+
+⚠️ **两层断言缺一不可**：只查 `data.verBadge` 证明不了「界面上没有残留占位」。
+本项目专门防过「文案置空但节点仍在」这个坑，所以脚本同时查
+① `data.verBadge`（函数层）与 ② DOM 节点数（渲染层）。
+⚠️ **两页都要验**：从聊天素材打开是**直进 viewer** 的，只验首页等于没验到真正
+会出问题的那一页 —— 脚本因此对四个环境都各查了 welcome 与 viewer。
+
+⚠️ 模拟器验的是**渲染结果**，验不了**真机观感**（深/浅色对比度、是否遮挡顶栏）。
+后者仍需真机确认，但那是体验版/开发版的事；正式版「有没有标记」已经不必等上线了。
 - ⚠️ 真机观感（develop/trial 水印在深/浅色下的对比度、是否遮挡顶栏）需真机确认。
 - ⚠️ **正式版必须人肉确认一次**：界面上确实没有任何版本标记。
   单测能证明「不渲染」，但证明不了「看起来干净」。

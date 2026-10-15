@@ -240,6 +240,14 @@ wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh
 | DWG wasm 重建 / glue 变更 | `node tools\product-size.mjs`（pkg-dwg ≤2MB、wasm.br ≤1.9MB）+ `tools\dwg-node-test.cjs`（golden 相对误差 <1e-6）+ 双端真机 |
 | 渲染 / UI | DevTools 模拟器 + 至少一台真机 |
 | 测试页（`pages/test` / `core/worker-tests.js` / `core/probes.js`） | `node tools\test-page-automator.cjs` + `node tools\product-automator.cjs`（确认首页未回归） |
+| 运行版本水印（`core/debug.js` 的 `versionBadge()`） | `node tools\badge-automator.cjs`（**模拟 release，不必上线**）+ 体验版真机看观感 |
+
+**「正式版只有上线才能验」是个伪约束**：automator 的 `mockWxMethod` 能把
+`wx.getAccountInfoSync` 整个换成任意返回值，于是在开发者工具里就能模拟
+develop / trial / release / 取不到。改任何**按 envVersion 分支**的代码时，
+用 `tools/badge-automator.cjs` 这套写法，不要把验收推到上线那天。
+⚠️ 断言要**两层**：`data`（函数层）+ DOM 节点数（渲染层）。只查 data 证明不了
+「文案置空但节点仍在」——界面上仍会留空标签/占位。
 
 **iOS 真机验证是当前的硬要求**：模拟器有完整浏览器全局（TextDecoder / WebAssembly 等），真机没有——
 多次出现「模拟器通过、真机失败」。且 iOS 的 wasm 惩罚是 Android 的 39 倍（约束 #11），
