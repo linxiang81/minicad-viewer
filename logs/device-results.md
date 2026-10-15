@@ -208,10 +208,10 @@ SUMMARY 0/10 → 10/10
 
 - `node tools/unit-test.cjs` → **374 passed, 0 failed**
 - `node tools/product-automator.cjs` → **10/10 PASS**，STEP `initMs` 2058ms，无多余导航
-- ⚠️ **真机复验未做**：需重新上传体验版，从聊天冷启动打开 .step/.stp，
-  确认 `stage` 能走到 `primary-ready` 之后。
-- ⚠️ 大写 `.STEP` 后缀在真机上的表现建议顺带确认（`detectFormat` 已小写化，
-  但 MimeType 映射是微信侧决定的，见下方备注）。
+- ✅ **真机已复验**（2026-10-15 用户确认，Android + iOS 体验版均可从聊天素材打开）——见 R5。
+- ⚠️ 大写 `.STEP` 后缀在真机上的表现已随该次实测确认**可正常打开**
+  （`detectFormat` 已小写化）；但微信侧 MimeType 映射仍只有 `.stp` 的官方记载，
+  见下方备注。
 
 ### 备注：官方 MimeType 表
 
@@ -230,7 +230,16 @@ SUMMARY 0/10 → 10/10
 入口正常出现、可打开。⚠️ 微信官方文档至今仍写「支持平台：Android」——
 检索多轮**未找到** iOS 已支持的官方声明（文档未更新，或存在灰度）。
 
-⇒ **以实测为准**：R3/R4/R6 都必须考虑 iOS，不能因为文档写 Android 就跳过。
+⇒ **以实测为准**：R3/R4 都必须考虑 iOS，不能因为文档写 Android 就跳过。
+
+### 体验版双端回归通过（2026-10-15 收尾）
+
+用户确认：**体验版在 Android 与 iOS 上均可从聊天素材打开 STEP**。
+即 R3（无限重定向）、R4（pkg-cad 冷启动）、R5（iOS 闪烁）三处修复在两端均已闭环。
+
+⚠️ 本条是**用户肉眼确认的可用性**，不含错误 JSON / stage 取证。
+若后续再出现问题，仍需先取 `stage=…/fatal=…` 再动代码——
+R3 的 `_enterScanned` 已经回归过一次，缺日志时不要猜改。
 
 ### 附带问题：iOS 的入口列表只给一个图标，体验版与正式版无法区分
 
@@ -257,7 +266,10 @@ SUMMARY 0/10 → 10/10
 ### 验证
 
 - `node tools/unit-test.cjs` → **384 passed, 0 failed**（含 8 项 `R-VER`）
-- `node tools/product-automator.cjs` → 待跑
+- `node tools/product-automator.cjs` → **10/10 PASS**（水印改动后首次补跑；
+  STEP `initMs` 1931ms，日志无多余导航，FORWARD PASS 仍过）
+- ✅ **正式版水印行为已由单测钉死**：`release` → 绿色「正式版」，
+  **绝不会显示「体验版」**；`envVersion` 取不到时**完全不显示**（不误导）。
 - ⚠️ 真机观感（水印在深/浅色下的对比度、是否遮挡顶栏）需真机确认。
 
 
