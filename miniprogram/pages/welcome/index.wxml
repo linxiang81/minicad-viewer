@@ -34,4 +34,7 @@
       <button class="btn" bindtap="goTestPage">进入测试页（dev）</button>
     </view>
   </block>
+
+  <!-- ICP 备案：监管要求备案信息在小程序内可见；常驻底部，纯静态文本 -->
+  <view class="icp">请填写ICP备案号</view>
 </view>

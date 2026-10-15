@@ -25,3 +25,6 @@
 .tag { font-size: 22rpx; color: var(--accent-2); border: 2rpx solid var(--accent); padding: 2rpx 14rpx; border-radius: 999rpx; }
 .meta { font-size: 24rpx; }
 .empty { padding: 40rpx 8rpx; text-align: center; }
+
+/* ICP 备案号：页面最底部低调居中；用 --fg-dim 跟随系统亮暗色 */
+.icp { margin-top: 56rpx; text-align: center; font-size: 22rpx; color: var(--fg-dim); }

@@ -862,6 +862,16 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
     /setData\(\{ verBadge: vb \}\)/.test(fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8')));
 }
 
+// ── R-ICP：首页备案信息常驻（小程序备案要求展示备案号）──
+{
+  const wxmlW = fs.readFileSync(path.join(ROOT, 'pages/welcome/index.wxml'), 'utf8');
+  const wxssW = fs.readFileSync(path.join(ROOT, 'pages/welcome/index.wxss'), 'utf8');
+  ok('R-ICP 首页展示备案号（请填写ICP备案号）',
+    wxmlW.includes('请填写ICP备案号'), 'welcome wxml 缺备案号文本');
+  ok('R-ICP 备案样式有定义（提取器取不到即守护失效）',
+    /\.icp\s*\{/.test(wxssW), 'welcome wxss 缺 .icp 规则');
+}
+
 // ── R-FWD：聊天素材（scene=1173）不得因重复消费进入参数而无限 redirectTo ──
 // 背景（真实用户报告：从微信聊天「更多打开方式」选本小程序 → 空白页，点不开 ⋯ 菜单）：
 // consumeForwardMaterial 的兜底分支每次都重读 wx.getEnterOptionsSync()，而该 API
