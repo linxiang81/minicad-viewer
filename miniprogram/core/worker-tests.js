@@ -263,7 +263,9 @@ async function memoryProbe({ mode = 'grow', targetMB = 64, iterations = 20000, s
 // getShapeType 是最轻的一档（只读类型），若它也 ~35ms/次 → 是调用路径本身；
 // 若它很快而 getVolume 很慢 → 是 GProp 浮点积分特有的问题。
 // noop 是对照组（不调 wasm）：先把循环骨架的开销量出来，剩下的差值才是 wasm 的账。
-// 少了 noop，「iOS 慢 39×」就无法排除「慢的是每迭代 2 次 Date.now()」这一替代解释。
+// ⚠️ 读数前先看 workerMode：iOS 上「标准 Worker」会慢几十倍（实测 28.53 vs
+// experimental 1803 ops/s），那个倍率不是 iOS 的性能特征，而是 Worker 配置问题。
+// 在 experimental 下 iOS 比 PC/JIT 还快，本档的倍率会小到看不出差别 —— 这才是正常状态。
 const BENCH_CALLS = [
   { k: 'getVolume', label: '体积' },
   { k: 'getShapeType', label: '形状类型' },
