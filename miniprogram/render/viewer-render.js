@@ -3,6 +3,7 @@
 // 屏幕空间选边（raycaster 对线段不稳定，改用投影点-线距离更可靠）。
 // 不依赖 three 的 OrbitControls（其 DOM 事件模型在小程序需额外桥接）。
 const { THREE, setupPlatform } = require('./three-platform');
+const { computeDepthRange } = require('./depth-range');
 
 function createViewer(canvas, opts) {
   opts = opts || {};
@@ -18,6 +19,13 @@ function createViewer(canvas, opts) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b1220);
+
+  // 深度缓冲位数（只读一次，getInfo 诊断用；WebGL1 环境通常 16）
+  let depthBits = 0;
+  try {
+    const gl = renderer.getContext();
+    depthBits = gl.getParameter(gl.DEPTH_BITS) || 0;
+  } catch (e) {}
 
   const camera = new THREE.PerspectiveCamera(45, cssW / cssH, 0.01, 1e7);
   // 轨道状态（球坐标，围绕 target）
@@ -62,6 +70,9 @@ function createViewer(canvas, opts) {
   let edgeLines = null;
   let highlightLines = null;
   let grid = null;
+  // 动态深度范围缓存：modelR = 模型 bbox 半对角线；gridExtent = 网格水平范围（far 项用）
+  let modelR = 0;
+  let gridExtent = null;
 
   // 边几何（GPU 与屏幕空间拾取共用同一份线段坐标，避免 segP0/segP1 重复副本）
   // segPos 布局 = [x0,y0,z0, x1,y1,z1] × 段数：既可直接作为 LineSegments 的 position
@@ -94,6 +105,11 @@ function createViewer(canvas, opts) {
     );
     camera.up.set(0, 1, 0);
     camera.lookAt(target);
+    // 动态深度范围：near/far 随视距收紧，避免大 far/near 比导致的 z-fighting（远处碎片化）
+    const dr = computeDepthRange({ dist: radius, R: modelR, target, gridExtent });
+    camera.near = dr.near;
+    camera.far = dr.far;
+    camera.updateProjectionMatrix();
     camera.updateMatrixWorld(true);
     dirty = true;
   }
@@ -268,6 +284,12 @@ function createViewer(canvas, opts) {
     pendingEdgeData = (parsed.edgePoints && parsed.edgeGroups && parsed.edges && parsed.edges.length)
       ? { edgePoints: parsed.edgePoints, edgeGroups: parsed.edgeGroups, edges: parsed.edges }
       : null;
+    // 深度范围：bbox 半对角线（与 fitView 同公式），fitView→applyCamera 前就位
+    const bb = parsed.bbox;
+    modelR = (bb && bb.min && bb.max) ? Math.sqrt(
+      Math.pow(bb.max[0] - bb.min[0], 2) +
+      Math.pow(bb.max[1] - bb.min[1], 2) +
+      Math.pow(bb.max[2] - bb.min[2], 2)) / 2 : 0;
     fitView(false);
     setMode('shaded');
     dirty = true;
@@ -285,6 +307,8 @@ function createViewer(canvas, opts) {
   function setDXF(parsed) {
     lastModel = parsed;
     is2D = true;
+    modelR = 0; // 2D 正交视图不使用透视深度范围，清掉旧模型的缓存
+    gridExtent = null;
     faces = [];
     clear3D();
     if (!highlightLines) highlightLines = buildHighlight();
@@ -395,17 +419,22 @@ function createViewer(canvas, opts) {
     if (is2D) return; // 2D 视图不使用 3D 网格
     gridOn = !!on;
     if (on) {
-      if (grid) { grid.visible = true; dirty = true; return; }
+      if (grid) { grid.visible = true; dirty = true; }
+      if (grid && gridExtent) return; // 缓存仍有效才早返回
       const bbox = lastModel && lastModel.bbox;
       const max = bbox ? Math.max(
         Math.abs(bbox.max[0] - bbox.min[0]),
         Math.abs(bbox.max[1] - bbox.min[1]),
         Math.abs(bbox.max[2] - bbox.min[2])) : 100;
+      // 深度范围：网格以世界原点为中心、半边长 max(边长,5)；far 需覆盖网格边缘
+      gridExtent = { centerX: 0, centerZ: 0, half: Math.max(max, 5) };
+      if (grid) { applyCamera(); return; } // 已有 grid 仅补缓存，重算深度范围即可
       const size = Math.max(max * 2, 10);
       const c = THEMES[theme];
       grid = new THREE.GridHelper(size, 10, c.gridMain, c.gridSub);
       if (bbox) grid.position.y = bbox.min[1];
       scene.add(grid);
+      applyCamera(); // far 覆盖网格后重算深度范围
     } else if (grid) {
       grid.visible = false;
     }
@@ -902,6 +931,12 @@ function createViewer(canvas, opts) {
       triangleCount: lastModel && lastModel.measures ? lastModel.measures.triangleCount : 0,
       positionCount: lastModel && lastModel.measures ? lastModel.measures.positionCount : 0,
       edgeCount: edgeMeta.length,
+      depth: Object.assign(
+        { near: camera.near, far: camera.far, bits: depthBits, modelR, gridExtent },
+        camera.near > 0
+          ? { ratio: camera.far / camera.near, dist: orbit.radius }
+          : {}
+      ),
     };
   }
 
@@ -1037,6 +1072,8 @@ function createViewer(canvas, opts) {
     entRange = null;
     edgeMeta = [];
     lastModel = null;
+    modelR = 0;
+    gridExtent = null;
     is2D = false;
     faces = [];
   }

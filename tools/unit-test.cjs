@@ -1897,6 +1897,94 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /z-index:\s*1[0-9]/.test(edgeTipRule), 'z-index 过高');
 }
 
+// ── R-DEPTH：动态深度范围（near/far 随视距自适应，治 z-fighting）──
+{
+  const dr = require(path.join(ROOT, 'render/depth-range.js'));
+  const { computeDepthRange } = dr;
+  const approxE = (a, b, eps) => Math.abs(a - b) <= (eps || 1e-9);
+
+  // 基本形态
+  ok('R-DEPTH computeDepthRange 导出且返回 near/far/ratio', (() => {
+    const r = computeDepthRange({ dist: 100 });
+    return typeof r.near === 'number' && typeof r.far === 'number' && typeof r.ratio === 'number';
+  })(), 'shape');
+
+  // 无模型 R 回退 100：dist=100 时 front=0 → near=max(0, 0.5, 1e-4)=0.5
+  {
+    const r = computeDepthRange({ dist: 100 });
+    ok('R-DEPTH 无 bbox 回退 R=100（near=dist*0.005=0.5）', approxE(r.near, 0.5), `near=${r.near}`);
+    ok('R-DEPTH far=dist+R=200×1.02（无网格项）', approxE(r.far, 200 * 1.02), `far=${r.far}`);
+    ok('R-DEPTH ratio=far/near（诊断口）', approxE(r.ratio, r.far / r.near), `ratio=${r.ratio}`);
+  }
+
+  // front>0 主路径：dist=300, R=50 → near=(300-50)/2=125
+  {
+    const r = computeDepthRange({ dist: 300, R: 50 });
+    ok('R-DEPTH front>0 时 near=front/2', approxE(r.near, 125), `near=${r.near}`);
+    ok('R-DEPTH front>0 时 far=(dist+R)×1.02', approxE(r.far, 350 * 1.02), `far=${r.far}`);
+  }
+
+  // front≤0（相机贴近包围球）：dist=40, R=50 → front=-10 → near=max(0, 0.2, 1e-4)=0.2
+  {
+    const r = computeDepthRange({ dist: 40, R: 50 });
+    ok('R-DEPTH front≤0 退化为 dist*0.005', approxE(r.near, 0.2), `near=${r.near}`);
+  }
+
+  // 极小视距：dist=0.02（zoomBy 下限）→ near=max(负数, 1e-4, 1e-4)=1e-4（minNear 兜底）
+  {
+    const r = computeDepthRange({ dist: 0.02, R: 0.5 });
+    ok('R-DEPTH 极小 dist 时 minNear=1e-4 兜底', approxE(r.near, 1e-4), `near=${r.near}`);
+  }
+
+  // 网格项：target 原点，gridExtent={0,0,half:80}，dist=300, R=50
+  // farGrid = 300+0+80×1.5=420 > farModel=350 → far=420×1.02=428.4
+  {
+    const r = computeDepthRange({ dist: 300, R: 50, gridExtent: { centerX: 0, centerZ: 0, half: 80 } });
+    ok('R-DEPTH 网格半幅>模型半径时 farGrid 生效', approxE(r.far, 420 * 1.02), `far=${r.far}`);
+  }
+
+  // 网格项含 target 偏移：target=(30,0,40)，center 距离=50 → farGrid=300+50+120=470
+  {
+    const r = computeDepthRange({
+      dist: 300, R: 50, target: { x: 30, y: 0, z: 40 },
+      gridExtent: { centerX: 0, centerZ: 0, half: 80 },
+    });
+    ok('R-DEPTH farGrid 含 target−网格中心水平距离', approxE(r.far, 470 * 1.02), `far=${r.far}`);
+  }
+
+  // gridExtent=null 与缺省等价（跳过网格项）
+  {
+    const a = computeDepthRange({ dist: 300, R: 50, gridExtent: null });
+    const b = computeDepthRange({ dist: 300, R: 50 });
+    ok('R-DEPTH gridExtent=null 跳过网格项', approxE(a.far, b.far) && approxE(a.near, b.near), 'mismatch');
+  }
+
+  // 模型半径占优：dist=300, R=200 → farModel=500 > farGrid=300+0+80×1.5=420
+  {
+    const r = computeDepthRange({ dist: 300, R: 200, gridExtent: { centerX: 0, centerZ: 0, half: 80 } });
+    ok('R-DEPTH farModel 占优时网格项不压缩 far', approxE(r.far, 500 * 1.02), `far=${r.far}`);
+  }
+
+  // minNear 自定义
+  {
+    const r = computeDepthRange({ dist: 0.02, R: 0.5, minNear: 1e-3 });
+    ok('R-DEPTH minNear 可自定义', approxE(r.near, 1e-3), `near=${r.near}`);
+  }
+
+  // 非法输入鲁棒性：dist 非数 → 0；R 非数 → 100
+  {
+    const r = computeDepthRange({ dist: 'x' });
+    ok('R-DEPTH 非法 dist 按 0 处理（near=1e-4）', approxE(r.near, 1e-4), `near=${r.near}`);
+    ok('R-DEPTH 非法 R 回退 100（far=100×1.02）', approxE(r.far, 100 * 1.02), `far=${r.far}`);
+  }
+
+  // 比率量级自证：典型场景下比率从 1e9 收敛到 ~1e3
+  {
+    const r = computeDepthRange({ dist: 300, R: 50 });
+    ok('R-DEPTH 典型比率 ~1e3（远小于静态 1e9）', r.ratio < 1e4, `ratio=${r.ratio}`);
+  }
+}
+
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => { console.error('FATAL:', (e && e.stack) || e); process.exit(1); });
