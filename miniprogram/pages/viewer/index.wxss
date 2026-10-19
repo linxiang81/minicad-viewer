@@ -7,7 +7,10 @@
 
 /* 亮色（默认） */
 .topbar { position: absolute; top: 0; left: 0; right: 0; padding-left: 88rpx; padding-bottom: 16rpx; background: linear-gradient(to bottom, rgba(242,245,251,0.92), rgba(242,245,251,0)); z-index: 5; }
-.toolbar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; gap: 12rpx; flex-wrap: wrap; padding: 16rpx 18rpx calc(16rpx + env(safe-area-inset-bottom)); background: linear-gradient(to top, rgba(242,245,251,0.96), rgba(242,245,251,0)); }
+/* 工具栏固定两行（.trow 显式分行，不靠窄屏自动折行）：
+   第一行 查阅类（模式/视图/适配/网格，末尾附加反馈），第二行 测量类（测量/单位/信息） */
+.toolbar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; flex-direction: column; gap: 12rpx; padding: 16rpx 18rpx calc(16rpx + env(safe-area-inset-bottom)); background: linear-gradient(to top, rgba(242,245,251,0.96), rgba(242,245,251,0)); }
+.trow { display: flex; gap: 12rpx; flex-wrap: wrap; }
 .overlay { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20rpx; background: rgba(242,245,251,0.94); }
 .guide { background: rgba(242,245,251,0.97); }
 
@@ -65,8 +68,7 @@
 }
 .edge-tip-txt { color: var(--fg); font-size: 25rpx; line-height: 1.5; }
 
-/* 面板下沿要让开工具栏。默认工具栏 8 个按钮在窄屏折成 2 行，
-   原 120rpx 只够 1 行(103rpx)+17rpx 余量，正好压住第二行。
+/* 面板下沿要让开工具栏。工具栏固定两行，行由 .trow 显式分包：
    按钮高 = 14*2(padding) + 26*1.5(line-height) + 2*2(border) = 71rpx；
    2 行工具栏全高 = 16 + 71 + 12(gap) + 71 + 16 = 186rpx，再留 10rpx 呼吸。 */
 .mpanel { position: absolute; left: 18rpx; right: 18rpx; bottom: calc(196rpx + env(safe-area-inset-bottom)); z-index: 15; background: var(--bg-elev); border: 2rpx solid var(--border); border-radius: 18rpx; padding: 22rpx 24rpx; }

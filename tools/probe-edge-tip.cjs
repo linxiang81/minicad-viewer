@@ -82,13 +82,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     out.reenter = d.edgeTip;
     chk('重进选边提示重新出现', d.edgeTip === true, 'edgeTip=' + d.edgeTip);
 
-    // 关闭测量：定时器应被清掉
-    await vp.callMethod('chooseMeasureKind', { currentTarget: { dataset: { kind: 'off' } } });
+    // 测量循环：cycleMeasure 从 edge 进 face，提示应随之清掉（无「关闭」项，measureMode 恒 true）
+    await vp.callMethod('cycleMeasure');
     await sleep(300);
     d = await vp.data();
-    out.afterOff = d.edgeTip;
-    chk('关闭测量后提示隐藏', d.edgeTip === false, 'edgeTip=' + d.edgeTip);
-    chk('关闭测量后 measureMode=false', d.measureMode === false, 'measureMode=' + d.measureMode);
+    out.afterCycleFace = { edgeTip: d.edgeTip, measureKind: d.measureKind, measureMode: d.measureMode };
+    chk('cycleMeasure 切 face 后提示隐藏', d.edgeTip === false && d.measureKind === 'face',
+      'edgeTip=' + d.edgeTip + ' measureKind=' + d.measureKind);
+    chk('测量循环中 measureMode 恒 true', d.measureMode === true, 'measureMode=' + d.measureMode);
 
     out.summary = { pass, fail };
     console.log('TIP ' + pass + ' passed, ' + fail + ' failed');

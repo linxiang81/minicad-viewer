@@ -73,9 +73,9 @@ Page({
     ready: false, error: '', errorDetail: '', rawError: '', errorCategory: '',
     triangleCount: 0, edgeCount: 0, positionCount: 0, faceCount: 0,
     mode: 'shaded',
-    showModes: false, showViews: false, showMeasureMenu: false,
+    viewDir: 'iso',
     measureMode: false, measureKind: 'edge',
-    // 选边是否穿透遮挡。默认 true（穿透）= 旧行为；false 时只选未被面挡住的边。
+    // 遮挡剔除/穿透遮挡开关已下线，选边恒穿透；归因实测留档见 tools/probe-ambiguity.cjs
     ignoreOcclusion: true,
     gridOn: true,
     unit: 'mm',
@@ -448,7 +448,7 @@ Page({
       this.buildModelInfo(ms, this.parsed.bbox);
       // lite 档：边/面拾取数据不存在，入口整体隐藏（不留「点了没反应」的按钮）
       if (meta.lite) {
-        this.setData({ liteMode: true });
+        this.setData({ liteMode: true, measureKind: 'distance' });
         log.event('load.lite', { loadId: this.loadId, fmt: p.format, tri, lod: meta.lod });
       }
       // DWG 含 3D 实体（ACIS）：当前无法渲染实体，给出可关闭的一次性提示。
@@ -464,11 +464,7 @@ Page({
       // 默认进入「测量-选边」：OCCT 且非 lite 档才有边几何（lite 隐藏入口，mesh 走测距，
       // DXF 的点击拾取不依赖 measureMode），复刻 chooseMeasureKind('edge') 的副作用链。
       if (this.data.modelKind === 'occt' && !this.data.liteMode) {
-        this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
-        this.measurePts = [];
-        this.clearPanel();
-        this.setData({ measureMode: true, measureKind: 'edge' });
-        this.showEdgeTip();
+        this.applyMeasureKind('edge');
         log.event('measure.autoOn', { loadId: this.loadId, fmt: p.format });
       }
       this.setData({
@@ -636,8 +632,6 @@ Page({
 
   handleTap(x, y) {
     if (!this.viewer || !this.data.ready) return;
-    // 记录最近一次点击（遮挡模式切换后要重投同一个点，让差异立刻可见）
-    this._lastTap = [x, y];
     if (this.data.modelKind === 'dxf') return this.tapLine(x, y);
     if (!this.data.measureMode) return;
     const kind = this.data.measureKind;
@@ -728,28 +722,38 @@ Page({
   // ── 工具栏 ──
   toggleSide(e) {
     const which = e.currentTarget.dataset.which;
-    const cur = this.data[which];
-    this.setData({ showModes: false, showViews: false, showMeasureMenu: false });
-    this.setData({ [which]: !cur });
+    this.setData({ [which]: !this.data[which] });
   },
-  setMode(e) { const mode = e.currentTarget.dataset.mode; this.viewer && this.viewer.setMode(mode); this.setData({ mode, showModes: false }); },
-  setView(e) { const v = e.currentTarget.dataset.view; this.viewer && (v === 'fit' ? this.viewer.fitView() : this.viewer.setView(v)); this.setData({ showViews: false }); },
-
-  chooseMeasureKind(e) {
-    const kind = e.currentTarget.dataset.kind;
-    if (kind === 'off') {
-      this.setData({ measureMode: false, measureKind: this.data.measureKind, showMeasureMenu: false });
-      this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
-      this.measurePts = [];
-      this.hideEdgeTip();
-      this.clearPanel();
-      return;
-    }
+  cycleMode() {
+    const order = ['shaded', 'wireframe', 'mixed', 'transparent'];
+    const mode = order[(order.indexOf(this.data.mode) + 1) % order.length];
+    this.viewer && this.viewer.setMode(mode);
+    this.setData({ mode });
+  },
+  cycleView() {
+    const order = ['front', 'top', 'left', 'iso'];
+    const v = order[(order.indexOf(this.data.viewDir) + 1) % order.length];
+    this.setData({ viewDir: v });
+    this.viewer && this.viewer.setView(v);
+  },
+  fitView() { this.viewer && this.viewer.fitView(); },
+  chooseMeasureKind(e) { this.applyMeasureKind(e.currentTarget.dataset.kind); },
+  applyMeasureKind(kind) {
+    if (kind !== 'edge') this.hideEdgeTip();
     this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
     this.measurePts = [];
     this.clearPanel();
-    this.setData({ measureMode: true, measureKind: kind, showMeasureMenu: false });
+    this.setData({ measureMode: true, measureKind: kind });
     if (kind === 'edge') this.showEdgeTip();
+  },
+  cycleMeasure() {
+    if (this.data.modelKind !== 'occt' || this.data.liteMode) {
+      // measureKind 可为 'distance' 而 measureMode 仍 false（初始态）：仅查 kind 会漏首次启用
+      if (!this.data.measureMode || this.data.measureKind !== 'distance') this.applyMeasureKind('distance');
+      return;
+    }
+    const order = ['edge', 'face', 'distance'];
+    this.applyMeasureKind(order[(order.indexOf(this.data.measureKind) + 1) % order.length]);
   },
 
   // 选边引导提示：5 秒自动消失。
@@ -770,39 +774,6 @@ Page({
   },
 
   toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },
-
-  // 选边「穿透遮挡」开关：穿透=true 时背面的边也能选中（旧行为，也是选不中/选错的主因）；
-  // 关闭后只选未被面挡住的边。切换后立即重投当前选择，让用户立刻看到差异。
-  toggleOcclusion() {
-    const v = !this.data.ignoreOcclusion;
-    this.setData({ ignoreOcclusion: v });
-    if (this.viewer) {
-      this.viewer.setPickOptions({ ignoreOcclusion: v });
-      // 选中态可能因模式切换失效（被挡的边不再可选），重新拾取当前点
-      if (this.data.edgeInfo && this._lastTap) {
-        const r = this.viewer.pickEdgeDetail(this._lastTap[0], this._lastTap[1], { ignoreOcclusion: v });
-        if (r) this.setHighlightOnly(r.edgeIndex); else this.clearPanel();
-      }
-    }
-  },
-
-  // 只更新高亮（不重算面板文本）：遮挡模式切换后同一条边仍是同一条边
-  setHighlightOnly(idx) {
-    this.viewer.setHighlightEdge(idx);
-    const edge = this.parsed && this.parsed.edges[idx];
-    if (!edge) { this.clearPanel(); return; }
-    this.raw.edge = edge;
-    this.setData({
-      edgeInfo: {
-        type: EDGE_TYPE_ZH[edge.type] || edge.type || '其它',
-        lengthText: fmtLen(edge.length, this.data.unit),
-        v0Text: fmtVec3(edge.vertices && edge.vertices[0], this.data.unit),
-        v1Text: fmtVec3(edge.vertices && edge.vertices[1], this.data.unit),
-        closedText: edge.closed ? '是' : '否',
-      },
-      hasPanel: true,
-    });
-  },
 
   dismissGuide() {
     guide.markSeen();

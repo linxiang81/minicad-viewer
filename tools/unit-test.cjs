@@ -1738,17 +1738,15 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // 6) 页面必须把开关传下去 + UI 存在（否则 setPickOptions 是装饰）。
   ok('R-PICK 页面 tapEdge 传入 ignoreOcclusion',
     /pickEdge\(x, y, \{ ignoreOcclusion: this\.data\.ignoreOcclusion \}\)/.test(pg), '未传参');
-  ok('R-PICK 页面有 toggleOcclusion', /toggleOcclusion\(\)/.test(pg), '缺开关');
-  ok('R-PICK WXML 渲染遮挡开关且只在选边态出现',
-    /bindtap="toggleOcclusion"/.test(wx) && /measureKind==='edge'/.test(wx), 'WXML 未接线');
-  // 遮挡剔除在**正对视角**会过度剔除（T1.stp 实测 43.3% vs 穿透 86.7%，
-  // 且把容差放大到 2R 才恢复 ⇒ 二值判据在该视角失去区分力，不是调参问题）。
-  // 这是用户必须知道的限制 ⇒ 开关切到「遮挡剔除」时必须给出提示，
-  // 否则用户只会认为「选边坏了」。提示消失也要一并钉住。
-  ok('R-PICK 遮挡剔除开启时给出「正对视角会过度剔除」的提示',
-    /!ignoreOcclusion/.test(wx) && /遮挡剔除/.test(wx) && /正对视角/.test(wx), '缺提示');
-  ok('R-PICK 提示只在遮挡剔除态出现（默认穿透不给提示）',
-    /ignoreOcclusion\}\}/.test(wx), '提示条件错误');
+  // 遮挡剔除/穿透遮挡开关已整体下线：选边恒穿透（ignoreOcclusion 恒 true），
+  // 方法与 UI 入口必须零残留；归因实测留档见 tools/probe-ambiguity.cjs。
+  ok('R-PICK 遮挡开关已下线且方法零残留',
+    !/toggleOcclusion\(\)/.test(pg), 'toggleOcclusion 残留');
+  ok('R-PICK WXML 无遮挡开关接线（恒穿透，不再有切换入口）',
+    !/bindtap="toggleOcclusion"/.test(wx), 'WXML 仍渲染开关');
+  // 条件提示 UI 已随开关一并移除（开关都没了，条件提示分支无意义）。
+  ok('R-PICK WXML 无 ignoreOcclusion 条件提示标记',
+    !/ignoreOcclusion\}\}/.test(wx), '条件提示标记残留');
   ok('R-PICK 默认命中半径仍是实测过的 14px（18px 实测更差）',
     /tolerance:\s*14/.test(vr), '阈值被改成了没有实测依据的值');
   // 遮挡容差默认值必须是被实测扫描定出来的那个
@@ -1802,8 +1800,9 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // 提示可以说明用户可观察到的行为，但不得断言一个未经验证的成因。
   ok('R-PICK 遮挡剔除提示不得断言「正对视角剔除过多」（该成因已被归因实测推翻）',
     !/正对视角时会剔除过多/.test(wx), '提示仍在传播已证伪的结论');
-  ok('R-PICK 遮挡剔除提示说明「背面边选不中属于预期」',
-    /背面/.test(wx) && /预期/.test(wx), '缺行为说明');
+  // 遮挡开关已下线：选边恒穿透的归因实测必须留档（探针脚本 + 页面内归因注释）。
+  ok('R-PICK 遮挡开关下线后归因留档仍在（probe-ambiguity 探针 + 归因注释）',
+    /遮挡剔除/.test(pg) && /probe-ambiguity|归因/.test(pg), '缺归因留档');
 
   // 10) 歧义审计：必须能把「几何上无唯一解」的样本与真缺陷分开。
   //     实测 iso/top/left 的 withEndpoints 失败 100% 是共享顶点歧义
@@ -1876,8 +1875,8 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-PICK 选边提示 5 秒后自动消失', /5000/.test(pg), '消失延时不是 5 秒');
   ok('R-PICK 重进选边会重置提示计时（先清旧定时器再设新的）',
     /showEdgeTip\(\)\s*\{\s*\n\s*this\.hideEdgeTip\(\)/.test(pg), '重进未重置计时');
-  ok('R-PICK 关闭测量时清掉提示定时器',
-    /kind === 'off'[\s\S]{0,320}?hideEdgeTip\(\)/.test(pg), '关闭测量未清理');
+  ok('R-PICK 非 edge 测量态清掉提示定时器',
+    /kind !== 'edge'\) this\.hideEdgeTip\(\)/.test(pg), '非 edge 未清理');
   ok('R-PICK onUnload 清理选边提示定时器（否则 setData 打到已销毁页面）',
     /onUnload\(\)\s*\{[\s\S]{0,400}?clearTimeout\(this\._edgeTipTimer\)/.test(pg), '卸载未清理定时器');
   const vw = wx; // 已有的页面 WXML 源（前文读取，避免重复 readFileSync 与路径拼接）

@@ -90,57 +90,34 @@
 
   <!-- 工具栏 -->
   <view wx:if="{{ready && !error}}" class="toolbar">
-    <block wx:if="{{showModes}}">
-      <view class="tbtn {{mode==='shaded'?'on':''}}" data-mode="shaded" bindtap="setMode">着色</view>
-      <view class="tbtn {{mode==='wireframe'?'on':''}}" data-mode="wireframe" bindtap="setMode">线框</view>
-      <view class="tbtn {{mode==='mixed'?'on':''}}" data-mode="mixed" bindtap="setMode">混合</view>
-      <view class="tbtn {{mode==='transparent'?'on':''}}" data-mode="transparent" bindtap="setMode">透明</view>
-    </block>
-    <block wx:elif="{{showViews}}">
-      <view class="tbtn" data-view="front" bindtap="setView">正视</view>
-      <view class="tbtn" data-view="top" bindtap="setView">俯视</view>
-      <view class="tbtn" data-view="left" bindtap="setView">侧视</view>
-      <view class="tbtn" data-view="iso" bindtap="setView">等轴</view>
-      <view class="tbtn" data-view="fit" bindtap="setView">适配</view>
-    </block>
-    <block wx:elif="{{showMeasureMenu}}">
-      <view wx:if="{{modelKind==='occt' && !liteMode}}" class="tbtn {{measureMode && measureKind==='edge'?'on':''}}" data-kind="edge" bindtap="chooseMeasureKind">选边</view>
-      <view wx:if="{{modelKind==='occt' && !liteMode}}" class="tbtn {{measureMode && measureKind==='face'?'on':''}}" data-kind="face" bindtap="chooseMeasureKind">选面</view>
-      <view class="tbtn {{measureMode && measureKind==='distance'?'on':''}}" data-kind="distance" bindtap="chooseMeasureKind">测距</view>
-      <!-- 遮挡剔除：只选没被实体面挡住的边。⚠️ 判据是「候选边是否在射线首个命中面之后」，
-           不能改成「是否属于那个面」——T1.stp 实测那样会让更多候选判为被挡、正对视角更差。 -->
-      <view wx:if="{{modelKind==='occt' && !liteMode && measureMode && measureKind==='edge'}}"
-            class="tbtn {{ignoreOcclusion?'on':''}}" bindtap="toggleOcclusion">
-        {{ignoreOcclusion ? '穿透遮挡' : '遮挡剔除'}}
+    <!-- 二级面板改为单击循环切换（样板同 cycleUnit）：模式 着色→线框→混合→透明、
+         视图 正视→俯视→侧视→等轴（适配不进循环，独立按钮）、测量 选边→选面→测距。
+         遮挡剔除/穿透遮挡开关已移除，选边恒穿透；归因实测留档见 tools/probe-ambiguity.cjs -->
+    <view class="trow">
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn" bindtap="cycleMode">
+        {{mode==='wireframe'?'线框':mode==='mixed'?'混合':mode==='transparent'?'透明':'着色'}}
       </view>
-      <!-- 只解释**已实测**的行为，不写未经证实的归因：
-           T1.stp 五视角 × 300 点、五类互斥归因实测（tools/probe-ambiguity.cjs）：
-             iso / top / left   穿透 100%   遮挡剔除 100%
-             front / back       穿透 100%   遮挡剔除  50%（可判定口径仍 100%）
-           遮挡模式下正对视角那一半的空缺，**全部**是「目标边本就在实体面背后」
-           被正确剔除（wrongBehind）与「两条边屏幕不可分辨」（wrongAmbiguous），
-           真实缺陷 wrongReal 恒为 0。
-           ⇒ 只陈述用户可观察到的行为，不暗示「选坏了」。 -->
-      <view wx:if="{{modelKind==='occt' && !liteMode && measureMode && measureKind==='edge' && !ignoreOcclusion}}"
-            class="tip">遮挡剔除：背面的边会被前面实体面挡掉，选不中属于预期</view>
-      <view class="tbtn {{!measureMode?'on':''}}" data-kind="off" bindtap="chooseMeasureKind">关闭</view>
-    </block>
-    <block wx:else>
-      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{showModes?'on':''}}" data-which="showModes" bindtap="toggleSide">模式</view>
-      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{showViews?'on':''}}" data-which="showViews" bindtap="toggleSide">视图</view>
-      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{measureMode?'on':''}}" data-which="showMeasureMenu" bindtap="toggleSide">测量</view>
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn" bindtap="cycleView">
+        {{viewDir==='front'?'正视':viewDir==='top'?'俯视':viewDir==='left'?'侧视':'等轴'}}
+      </view>
+      <view class="tbtn" bindtap="fitView">适配</view>
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
+      <view class="tbtn" bindtap="feedback">反馈</view>
+    </view>
+    <view class="trow">
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn" bindtap="cycleMeasure">
+        {{modelKind==='occt' && !liteMode ? (measureKind==='face'?'测量：选面':measureKind==='distance'?'测量：测距':'测量：选边') : '测距'}}
+      </view>
       <view class="tbtn" bindtap="cycleUnit">{{unit}}</view>
       <view class="tbtn {{showInfo?'on':''}}" data-which="showInfo" bindtap="toggleSide">信息</view>
-      <view class="tbtn" bindtap="feedback">反馈</view>
-    </block>
+    </view>
   </view>
 
   <!-- 选边引导（5 秒自动消失）：默认着色模式下模型是实心的，边被表面遮住，
-       看不见线在哪就很难点中 ⇒ 引导切「模式 → 线框」。
+       看不见线在哪就很难点中 ⇒ 引导用模式循环切到「线框」。
        刻意做成**非模态**轻提示：不打断操作，用户若已会点则直接忽略。 -->
   <view wx:if="{{edgeTip}}" class="edge-tip">
-    <text class="edge-tip-txt">选不中？切「模式 → 线框」能看清所有边</text>
+    <text class="edge-tip-txt">选不中？点模式按钮切到「线框」能看清所有边</text>
   </view>
 
   <!-- 首次使用引导 -->
@@ -148,10 +125,10 @@
     <view class="gcard">
       <view class="gtitle">快速上手</view>
       <view class="grow">· 单指拖动旋转，双指捏合缩放 / 平移</view>
-      <view class="grow">· 底部「模式 / 视图」切换显示样式与视角</view>
-      <view class="grow">· 「测量」→ 选边看长度、选面看面积、测距量两点</view>
+      <view class="grow">· 底部「模式 / 视图」按钮单击循环切换</view>
+      <view class="grow">· 「适配」缩放到全窗口，「测量」按钮循环选边 / 选面 / 测距</view>
       <view class="grow">· 「信息」查看体积 / 表面积 / 外形尺寸</view>
-      <view class="grow">· 「网格 / 单位」按需切换</view>
+      <view class="grow">· 「网格 / 单位 / 适配」按需切换</view>
       <view class="tbtn gok" bindtap="dismissGuide">知道了</view>
     </view>
   </view>

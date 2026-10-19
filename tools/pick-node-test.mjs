@@ -489,10 +489,10 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
   const pg = fs.readFileSync(path.join(ROOT, 'miniprogram/pages/viewer/index.js'), 'utf8');
   ok('R-MIRROR 页面 tapEdge 把 ignoreOcclusion 传给拾取',
     /pickEdge\(x, y, \{ ignoreOcclusion: this\.data\.ignoreOcclusion \}\)/.test(pg), 'not passed through');
-  ok('R-MIRROR 页面存在 toggleOcclusion', /toggleOcclusion\(\)/.test(pg), 'missing toggle');
+  ok('R-MIRROR 遮挡开关已下线（方法零残留，恒穿透）', !/toggleOcclusion\(\)/.test(pg), 'toggleOcclusion 残留');
   const wxml = fs.readFileSync(path.join(ROOT, 'miniprogram/pages/viewer/index.wxml'), 'utf8');
-  ok('R-MIRROR WXML 渲染遮挡开关（只在选边态出现）',
-    /bindtap="toggleOcclusion"/.test(wxml) && /measureKind==='edge'/.test(wxml), 'missing wxml toggle');
+  ok('R-MIRROR WXML 无遮挡开关接线（恒穿透，无切换入口）',
+    !/bindtap="toggleOcclusion"/.test(wxml), 'WXML 仍渲染开关');
 }
 
 // ── 退化回归：已精确命中的边不得被「差一点点但更近」的邻居边抢走 ──
