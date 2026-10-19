@@ -461,6 +461,16 @@ Page({
         this._solidNoticePending = false;
         this.setData({ showSolidNotice: true });
       }
+      // 默认进入「测量-选边」：OCCT 且非 lite 档才有边几何（lite 隐藏入口，mesh 走测距，
+      // DXF 的点击拾取不依赖 measureMode），复刻 chooseMeasureKind('edge') 的副作用链。
+      if (this.data.modelKind === 'occt' && !this.data.liteMode) {
+        this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
+        this.measurePts = [];
+        this.clearPanel();
+        this.setData({ measureMode: true, measureKind: 'edge' });
+        this.showEdgeTip();
+        log.event('measure.autoOn', { loadId: this.loadId, fmt: p.format });
+      }
       this.setData({
         loading: false, ready: true, percent: 100,
         triangleCount: tri,
