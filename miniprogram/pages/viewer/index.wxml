@@ -129,7 +129,6 @@
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{showModes?'on':''}}" data-which="showModes" bindtap="toggleSide">模式</view>
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{showViews?'on':''}}" data-which="showViews" bindtap="toggleSide">视图</view>
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{measureMode?'on':''}}" data-which="showMeasureMenu" bindtap="toggleSide">测量</view>
-      <view class="tbtn" data-view="fit" bindtap="setView">适配</view>
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
       <view class="tbtn" bindtap="cycleUnit">{{unit}}</view>
       <view class="tbtn {{showInfo?'on':''}}" data-which="showInfo" bindtap="toggleSide">信息</view>
