@@ -117,7 +117,7 @@
        看不见线在哪就很难点中 ⇒ 引导用模式循环切到「线框」。
        刻意做成**非模态**轻提示：不打断操作，用户若已会点则直接忽略。 -->
   <view wx:if="{{edgeTip}}" class="edge-tip">
-    <text class="edge-tip-txt">选不中？点模式按钮切到「线框」能看清所有边</text>
+    <text class="edge-tip-txt">选不中？单击「着色」按钮切换到「线框」，所有边都看得见</text>
   </view>
 
   <!-- 首次使用引导 -->
@@ -125,7 +125,7 @@
     <view class="gcard">
       <view class="gtitle">快速上手</view>
       <view class="grow">· 单指拖动旋转，双指捏合缩放 / 平移</view>
-      <view class="grow">· 底部「模式 / 视图」按钮单击循环切换</view>
+      <view class="grow">· 底部「着色」「正视」等按钮单击循环切换</view>
       <view class="grow">· 「适配」缩放到全窗口，「测量」按钮循环选边 / 选面 / 测距</view>
       <view class="grow">· 「信息」查看体积 / 表面积 / 外形尺寸</view>
       <view class="grow">· 「网格 / 单位 / 适配」按需切换</view>
