@@ -669,6 +669,7 @@ Page({
     this.raw.edge = edge;
     this.setData({
       edgeInfo: {
+        name: '边 #' + ((edge.index != null ? edge.index : idx) + 1),
         type: EDGE_TYPE_ZH[edge.type] || edge.type || '其它',
         lengthText: fmtLen(edge.length, this.data.unit),
         v0Text: fmtVec3(edge.vertices && edge.vertices[0], this.data.unit),
@@ -688,6 +689,7 @@ Page({
     this.raw.face = { area: r.face.area, surfaceType: r.face.surfaceType };
     this.setData({
       faceInfo: {
+        name: '面 #' + ((r.face.index != null ? r.face.index : 0) + 1),
         typeText: SURFACE_TYPE_ZH[r.face.surfaceType] || r.face.surfaceType || '其它',
         areaText: fmtArea(r.face.area, this.data.unit),
         hitText: fmtVec3(r.point, this.data.unit),

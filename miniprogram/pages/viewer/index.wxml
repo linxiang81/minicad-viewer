@@ -59,7 +59,7 @@
   <!-- 测量面板 -->
   <view wx:if="{{hasPanel}}" class="mpanel">
     <view class="row-between mph">
-      <text class="mtitle">{{edgeInfo ? '边测量' : (faceInfo ? '面测量' : (lineInfo ? '图元信息' : '两点距离'))}}</text>
+      <text class="mtitle">{{edgeInfo ? '边测量 · ' + edgeInfo.name : (faceInfo ? '面测量 · ' + faceInfo.name : (lineInfo ? '图元信息 · ' + lineInfo.layer : '两点距离'))}}</text>
       <view class="mclose" bindtap="clearSelection">×</view>
     </view>
     <block wx:if="{{lineInfo}}">
