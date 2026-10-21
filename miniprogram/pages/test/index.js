@@ -499,6 +499,18 @@ __openInjected() {
 
 onLocalPathInput(e) { this.setData({ localPath: e.detail.value }); },
 
+  __loadLocalFilePath(src) {
+    if (!src) throw new Error('缺少文件路径');
+    const name = src.split(/[\\\\/]/).pop() || 'local.step';
+    const format = detectFormat(name);
+    if (!format) throw new Error('不支持的格式：' + name);
+    return copyLocalToUserData(src, name, format).then((saved) => {
+      history.add({ name, format, size: saved.size || 0, ts: Date.now(), savedPath: saved.savedPath });
+      wx.navigateTo({ url: this.viewerUrl(saved.savedPath, name, format, saved.size || 0, 'local') });
+      return { ok: true, name, savedPath: saved.savedPath, size: saved.size || 0 };
+    });
+  },
+
   // 从开发者工具可见的**本地绝对路径**加载一个真实大文件（dev only）。
   //
   // 为什么需要它：选边质量只能在**真实装配体**上量（2.7MB / 137 面 / 379 边的
@@ -512,14 +524,9 @@ onLocalPathInput(e) { this.setData({ localPath: e.detail.value }); },
     if (!src) return this.toast('缺少文件路径');
     this.setData({ running: true });
     try {
-      const name = src.split(/[\\/]/).pop() || 'local.step';
-      const format = detectFormat(name);
-      if (!format) return this.toast('不支持的格式：' + name);
-      // copyFile 跨盘符在部分环境失败 → 退回 readFile + write
-      const saved = await copyLocalToUserData(src, name, format);
-      history.add({ name, format, size: saved.size || 0, ts: Date.now(), savedPath: saved.savedPath });
-      this.toast('已载入 ' + name + '，正在打开…', 1600);
-      wx.navigateTo({ url: this.viewerUrl(saved.savedPath, name, format, saved.size || 0, 'local') });
+      // 测试自动化与手动入口共用同一段生产式文件接收路径。
+      await this.__loadLocalFilePath(src);
+      this.toast('已载入 ' + (src.split(/[\\/]/).pop() || 'local.step') + '，正在打开…', 1600);
     } catch (err) {
       this.toast('加载失败：' + ((err && err.message) || err));
     } finally {

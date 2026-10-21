@@ -128,11 +128,51 @@ function writeBufferToUserData(buffer, name, format) {
   });
 }
 
-// ArrayBuffer → JS 字符串（纯 JS 宽松 UTF-8 解码，非法字节 → U+FFFD）。
-// 为什么不用 readFile(encoding:'utf8')：iOS 真机原生解码遇非 UTF-8 字节（如 CAD 导出的
-// GBK 头部）可能返回空串/截断，导致 OCCT 报「文件损坏」；手动解码全平台行为一致。
+// ArrayBuffer → JS 字符串：优先 UTF-8，遇非法序列回退 GBK（常见于中文 CAD 导出）。
+// 不用 readFile(encoding:'utf8')，避免 iOS 原生解码遇 GBK 字节返回空串或截断。
 function bytesToText(buf) {
   const bytes = new Uint8Array(buf);
+  // STEP 结构符号为 ASCII；严格 UTF-8 能保留合法文件原文，并区分真正的 GBK 字节流。
+  let validUtf8 = true;
+  for (let i = 0; i < bytes.length;) {
+    const b = bytes[i];
+    if (b < 0x80) { i++; continue; }
+    let extra, min2 = 0x80, max2 = 0xbf;
+    if (b >= 0xc2 && b <= 0xdf) extra = 1;
+    else if (b >= 0xe0 && b <= 0xef) {
+      extra = 2;
+      if (b === 0xe0) min2 = 0xa0;
+      else if (b === 0xed) max2 = 0x9f;
+    } else if (b >= 0xf0 && b <= 0xf4) {
+      extra = 3;
+      if (b === 0xf0) min2 = 0x90;
+      else if (b === 0xf4) max2 = 0x8f;
+    } else { validUtf8 = false; break; }
+    if (i + extra >= bytes.length || bytes[i + 1] < min2 || bytes[i + 1] > max2) { validUtf8 = false; break; }
+    for (let k = 2; k <= extra; k++) {
+      if (bytes[i + k] < 0x80 || bytes[i + k] > 0xbf) { validUtf8 = false; break; }
+    }
+    if (!validUtf8) break;
+    i += extra + 1;
+  }
+  if (!validUtf8) {
+    const map = require('./gbk-map');
+    let decoded = '';
+    for (let p = 0; p < bytes.length;) {
+      const b = bytes[p];
+      if (b < 0x80) { decoded += String.fromCharCode(b); p++; continue; }
+      if (b >= 0x81 && b <= 0xfe && p + 1 < bytes.length) {
+        const t = bytes[p + 1];
+        const ti = t >= 0x40 && t <= 0x7e ? t - 0x40 : t >= 0x80 && t <= 0xfe ? t - 0x41 : -1;
+        if (ti >= 0) {
+          const cp = map.charCodeAt((b - 0x81) * 190 + ti);
+          if (cp) { decoded += String.fromCharCode(cp); p += 2; continue; }
+        }
+      }
+      decoded += '\\uFFFD'; p++;
+    }
+    return decoded;
+  }
   const n = bytes.length;
   let s = '';
   let i = 0;

@@ -669,7 +669,8 @@ Page({
     this.raw.edge = edge;
     this.setData({
       edgeInfo: {
-        name: '边 #' + ((edge.index != null ? edge.index : idx) + 1),
+        name: edge.name || '',
+        indexText: '边 #' + ((edge.index != null ? edge.index : idx) + 1),
         type: EDGE_TYPE_ZH[edge.type] || edge.type || '其它',
         lengthText: fmtLen(edge.length, this.data.unit),
         v0Text: fmtVec3(edge.vertices && edge.vertices[0], this.data.unit),
@@ -689,7 +690,8 @@ Page({
     this.raw.face = { area: r.face.area, surfaceType: r.face.surfaceType };
     this.setData({
       faceInfo: {
-        name: '面 #' + ((r.face.index != null ? r.face.index : 0) + 1),
+        name: r.face.name || '',
+        indexText: '面 #' + ((r.face.index != null ? r.face.index : 0) + 1),
         typeText: SURFACE_TYPE_ZH[r.face.surfaceType] || r.face.surfaceType || '其它',
         areaText: fmtArea(r.face.area, this.data.unit),
         hitText: fmtVec3(r.point, this.data.unit),
@@ -825,6 +827,8 @@ Page({
     const d = {};
     if (this.raw.edge) {
       d.edgeInfo = {
+        name: this.data.edgeInfo.name,
+        indexText: this.data.edgeInfo.indexText,
         type: this.data.edgeInfo.type,
         lengthText: fmtLen(this.raw.edge.length, u),
         v0Text: fmtVec3(this.raw.edge.vertices[0], u),
@@ -834,6 +838,8 @@ Page({
     }
     if (this.raw.face) {
       d.faceInfo = {
+        name: this.data.faceInfo.name,
+        indexText: this.data.faceInfo.indexText,
         typeText: this.data.faceInfo.typeText,
         areaText: fmtArea(this.raw.face.area, u),
         hitText: this.data.faceInfo.hitText,
@@ -1814,7 +1820,9 @@ __pickCompareOldNew(limit) {
     if (!this.viewer || !this.data.ready) return { err: 'not ready' };
     const p = this.viewer.edgePointScreen(edgeIndex == null ? 0 : edgeIndex, t == null ? 0.5 : t);
     if (!p) return { err: 'edge not projectable', edgeIndex };
-    return this.__pickModeTap(p[0], p[1]);
+    const result = this.__pickModeTap(p[0], p[1]);
+    result.x = p[0]; result.y = p[1];
+    return result;
   },
   __pickModeTap(x, y) {
     if (!this.viewer || !this.data.ready) return { err: 'not ready' };

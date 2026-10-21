@@ -15,7 +15,8 @@ const LOGS = path.resolve(ROOT, 'logs');
 const AUTO_PORT = Number(process.env.AUTO_PORT || 9421);
 const WS = `ws://127.0.0.1:${AUTO_PORT}`;
 const ONLY = (() => { const i = process.argv.indexOf('--sample'); return i >= 0 ? process.argv[i + 1] : null; })();
-const SAMPLES = (ONLY ? [ONLY] : ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf', 'plan.dwg', 'solid.dwg', 'box.gltf', 'box.glb']);
+const LOCAL_FILE = (() => { const i = process.argv.indexOf('--local-file'); return i >= 0 ? process.argv[i + 1] : null; })();
+const SAMPLES = (LOCAL_FILE ? [LOCAL_FILE] : ONLY ? [ONLY] : ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf', 'plan.dwg', 'solid.dwg', 'box.gltf', 'box.glb']);
 // 含 3D 实体（ACIS）的图纸应出现可关闭提示，其余格式不应出现
 const SOLID_NOTICE = { 'solid.dwg': true };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -79,9 +80,20 @@ const GOLDEN = {
       await sleep(1500);
       p = await mini.currentPage();
       if (!/pages\/test/.test(p.path || '')) { rec.error = '未进入测试页: ' + p.path; out.samples.push(rec); console.log('  FAIL: no test page'); continue; }
-      // 触发加载示例
+      // 加载指定桌面真实文件，或触发内置样例。
       for (let attempt = 0; attempt < 8; attempt++) {
-        try { await p.callMethod('onLoadSample', { currentTarget: { dataset: { key: sample } } }); break; }
+        try {
+          if (LOCAL_FILE) {
+            const fileInput = await p.$('.inp');
+            await fileInput.input(LOCAL_FILE);
+            rec.localPathAfterInput = (await p.data()).localPath;
+            // 调用 WXML 已绑定的页面处理器，并传入等价事件；导航会销毁当前页面上下文，故不等待其 Promise。
+            rec.localLoadCall = p.callMethod('onLoadLocalFile', { currentTarget: { dataset: { path: LOCAL_FILE } } });
+            rec.localLoadCall.catch((e) => { rec.localLoadError = e.message; });
+            rec.localLoadTriggered = true;
+          } else await p.callMethod('onLoadSample', { currentTarget: { dataset: { key: sample } } });
+          break;
+        }
         catch (e) {
           if (String(e && e.message || e).indexOf('not exists') < 0) { rec.error = 'call onLoadSample: ' + (e && e.message); break; }
           await sleep(4000); p = await mini.currentPage();
@@ -96,14 +108,58 @@ const GOLDEN = {
         data = await p.data();
         if (data.ready || data.error) break;
       }
-      if (!data) { rec.error = 'viewer 未出现或未完成'; out.samples.push(rec); console.log('  FAIL: no data'); continue; }
+      if (!data) {
+        rec.error = 'viewer 未出现或未完成';
+        try {
+          const pages = await mini.getPages();
+          rec.pageStack = pages.map((x) => ({ path: x.path, data: x.data && x.data() }));
+        } catch (e) { rec.pageStackError = e.message; }
+        try { rec.currentPage = { path: p && p.path, data: p && await p.data() }; } catch (e) { rec.currentPageError = e.message; }
+        out.samples.push(rec);
+        console.log('  FAIL: no data', JSON.stringify({ localPathAfterInput: rec.localPathAfterInput, localLoadTriggered: rec.localLoadTriggered, localLoadError: rec.localLoadError, pageStack: rec.pageStack, currentPage: rec.currentPage, pageStackError: rec.pageStackError, currentPageError: rec.currentPageError }));
+        continue;
+      }
       if (!data.ready) {
         try { const diag = await p.callMethod('__diag'); rec.diag = diag; console.log('  DIAG:', JSON.stringify(diag)); } catch (e) { rec.diagErr = e.message; }
       }
       rec.progressText = data.progressText;
       rec.data = { ready: data.ready, error: data.error, triangleCount: data.triangleCount, edgeCount: data.edgeCount, positionCount: data.positionCount };
       if (data.error) { rec.error = data.error; console.log('  ERROR:', data.error); }
-      else {
+      else if (LOCAL_FILE) {
+        const intake = require(path.join(PROJECT, 'core/file-intake.js'));
+        const fs = require('fs');
+        const sourceBytes = fs.readFileSync(LOCAL_FILE);
+        const decoded = intake.bytesToText(sourceBytes.buffer.slice(sourceBytes.byteOffset, sourceBytes.byteOffset + sourceBytes.byteLength));
+        rec.decodedProduct = (decoded.match(/PRODUCT\s*\(\s*'([^']*)'/) || [])[1] || '';
+        rec.fileName = data.fileName;
+        rec.decodePass = rec.decodedProduct === '零件1';
+        rec.parsePass = !!(data.ready && data.triangleCount > 0 && data.edgeCount > 0);
+        // 走真实 Viewer 选边处理链，检查被选中的边是否携带产品名，并最终进入 WXML 标题。
+        try {
+          const picked = await p.callMethod('__pickModePickAtEdge', 0, 0.5);
+          rec.pickedEdge = picked;
+          if (picked && picked.picked != null && picked.picked >= 0 && picked.x != null) {
+            await p.callMethod('tapEdge', picked.x, picked.y);
+            const selected = await p.data();
+            rec.selectedEdgeName = selected.edgeInfo && selected.edgeInfo.name || '';
+            rec.measureTitle = rec.selectedEdgeName ? `边测量 · ${rec.selectedEdgeName} · ${selected.edgeInfo.indexText}` : `边测量 · ${selected.edgeInfo ? selected.edgeInfo.indexText : ''}`;
+            rec.titlePass = rec.selectedEdgeName === '零件1' && rec.measureTitle.indexOf('边测量 · 零件1 · ') === 0;
+          } else {
+            rec.titlePass = false;
+          }
+        } catch (e) { rec.pickError = e.message; rec.titlePass = false; }
+        let titleText = '';
+        try {
+          const title = await p.$('.mtitle');
+          titleText = title ? await title.text() : '';
+        } catch (e) { rec.titleReadError = e.message; }
+        rec.renderedMeasureTitle = titleText;
+        rec.titlePass = rec.selectedEdgeName === '零件1' && titleText.indexOf('边测量 · 零件1 · ') === 0;
+        rec.ok = rec.decodePass && rec.parsePass && rec.titlePass;
+        rec.failedChecks = ['decodePass', 'parsePass', 'titlePass'].filter((k) => !rec[k]);
+        console.log(`  PRODUCT=${rec.decodedProduct} edgeName=${rec.selectedEdgeName || '(none)'} title=${titleText || '(missing)'} file=${rec.fileName} tri=${data.triangleCount} edges=${data.edgeCount} => ${rec.ok ? 'PASS' : 'FAIL'}`);
+        await mini.screenshot({ path: path.join(LOGS, 'product-chinese-step.png') });
+      } else {
         const g = GOLDEN[sample];
         const geometryOk = data.triangleCount === g.triangleCount && data.edgeCount === g.edgeCount;
         rec.ok = geometryOk;
@@ -267,7 +323,7 @@ const GOLDEN = {
   }
 
   // ── 聊天转发链路（scene=1173 / forwardMaterials 机制）──
-  if (!ONLY) {
+  if (!ONLY && !LOCAL_FILE) {
     console.log('=== forwardMaterial ===');
     const frec = { test: 'forwardMaterial', ok: false };
     try {

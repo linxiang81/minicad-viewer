@@ -6,12 +6,13 @@
 //      → secondary 的 elem 段把真实函数写入共享 table
 //   4) 放行 glue 启动（embind 注册）→ kernel 就绪
 // 约束：worker 内无 wx API；文件字节由主线程读取后 postMessage 传入（已转移）。
-const createOcctWasm = require('./lib/glue.js');
+const createOcctWasm = require('./lib/occt-wasm.js');
 const { createDiag } = require('./lib/diag');
 
 // 主模块原始 global 定义（p05-extract 实测）
-const SHARED_INIT = { '%yn': 10935808, '%zn': 0 };
-const PH_MAX = 21100;
+const SHARED_INIT = { '%yn': 10937408, '%zn': 0 };
+// 名称版 primary 的 deferred import 最大索引为 21123；留出拆分产物扩展余量。
+const PH_MAX = 22000;
 
 let kernel = null;
 let Module = null;
@@ -276,8 +277,23 @@ async function runParse(task) {
     await guardStage(id, 'import');
     const stImport = diag.beginStage('import');
     let shapeId;
+    let stepNames = null;
     try {
-      shapeId = method === 'fromBREP' ? kernel.fromBREP(fileText) : kernel.importStep(fileText);
+      if (method === 'fromBREP') {
+        shapeId = kernel.fromBREP(fileText);
+      } else if (typeof kernel.importStepNamed === 'function') {
+        const named = kernel.importStepNamed(fileText);
+        shapeId = named.shapeId;
+        const names = named.rootNames;
+        stepNames = [];
+        if (names && typeof names.size === 'function' && typeof names.get === 'function') {
+          trackObj(diag);
+          try { for (let i = 0; i < names.size(); i++) stepNames.push(names.get(i)); }
+          finally { deleteObj(names, diag); }
+        }
+      } else {
+        shapeId = kernel.importStep(fileText);
+      }
       stImport.end('ok');
     } catch (e) { stImport.end('error', { message: decodeError(e) }); throw e; }
     const parseMs = Date.now() - t0;
@@ -453,6 +469,7 @@ async function runParse(task) {
     let faceCount = 0;
     const faces = [];
     const hashToFace = new Map();
+    const rootNames = stepNames;
     if (profile === 'lite') {
       prog('faces', 55);
       const stSkipFaces = diag.beginStage('faces');
@@ -464,8 +481,10 @@ async function runParse(task) {
       const stFaces = diag.beginStage('faces');
       const faceVec = ownObj(owned, diag, kernel.getSubShapes(shapeId, 'face'));
       faceCount = faceVec.size();
+      const faceIdsForNames = [];
       for (let i = 0; i < faceCount; i++) {
         const fid = faceVec.get(i);
+        faceIdsForNames.push(fid);
         const f = {
           index: i,
           id: fid,
@@ -477,6 +496,34 @@ async function runParse(task) {
         };
         faces.push(f);
         if (f.hash >= 0) hashToFace.set(f.hash, f);
+      }
+      if (rootNames && typeof kernel.getShapeRootData === 'function' && edgeMeta) {
+        let roots = null;
+        const faceIds = new Module.VectorUint32();
+        const edgeIds = new Module.VectorUint32();
+        trackObj(diag); trackObj(diag);
+        try {
+          for (let i = 0; i < faceIdsForNames.length; i++) faceIds.push_back(faceIdsForNames[i]);
+          for (let i = 0; i < edgeMeta.length; i++) edgeIds.push_back(edgeMeta[i].id);
+          roots = kernel.getShapeRootData(shapeId, faceIds, edgeIds);
+          const validName = (index) => Number.isInteger(index) && index >= 0 && index < rootNames.length && rootNames[index];
+          const faceRoots = roots.faceRoots, edgeRoots = roots.edgeRoots;
+          if (faceRoots && faceRoots.size() === faceCount) {
+            for (let i = 0; i < faceCount; i++) if (validName(faceRoots.get(i))) faces[i].name = rootNames[faceRoots.get(i)];
+          }
+          if (edgeRoots && edgeRoots.size() === edgeMeta.length) {
+            for (let i = 0; i < edgeMeta.length; i++) if (validName(edgeRoots.get(i))) edgeMeta[i].name = rootNames[edgeRoots.get(i)];
+          }
+        } catch (_) {
+          // 未唯一匹配的 root 不设置名称，Viewer 会显示原序号。
+        } finally {
+          if (roots) {
+            deleteObj(roots.faceRoots, diag);
+            deleteObj(roots.edgeRoots, diag);
+          }
+          deleteObj(faceIds, diag);
+          deleteObj(edgeIds, diag);
+        }
       }
       stFaces.end('ok');
     }

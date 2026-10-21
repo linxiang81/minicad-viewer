@@ -1007,12 +1007,28 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   const tAscii = await freshFileIntake(enc(STEP).buffer).readStepText('/x.json');
   ok('R-READ 纯 ASCII STEP 读回原文', tAscii === STEP, tAscii.slice(0, 40));
 
-  // GBK「模型」的 6 个字节：0xC4/0xE3/0xBA/0xC5/0xB8/0xC6 —— 非法 UTF-8 序列
-  const gbk = new Uint8Array(STEP.length + 6);
-  gbk.set(enc(STEP), 0);
-  gbk.set([0xC4, 0xE3, 0xBA, 0xC5, 0xB8, 0xC6], STEP.length);
-  const tGbk = await freshFileIntake(gbk.buffer).readStepText('/x.json');
-  ok('R-READ 含 GBK 非法 UTF-8 字节时仍读出非空文本（原生解码会返回空串）', tGbk.length > STEP.length, tGbk.length);
+  // PRODUCT 名称中写入 GBK「零件1」字节，模拟中文 CAD 导出的真实数据。
+  const marker = Buffer.from('DATA;\n', 'ascii');
+  const stepBytes = Buffer.from(STEP, 'ascii');
+  const dataAt = stepBytes.indexOf(marker) + marker.length;
+  const productPrefix = Buffer.from("#1 = PRODUCT ( '", 'ascii');
+  const productSuffix = Buffer.from("', 'part', '', ( #2 ) );\n", 'ascii');
+  const gbkStep = Buffer.concat([
+    stepBytes.subarray(0, dataAt), productPrefix,
+    Buffer.from([0xC1, 0xE3, 0xBC, 0xFE, 0x31]), productSuffix,
+    stepBytes.subarray(dataAt),
+  ]);
+  const tGbk = await freshFileIntake(gbkStep.buffer.slice(gbkStep.byteOffset, gbkStep.byteOffset + gbkStep.byteLength)).readStepText('/x.json');
+  ok('R-READ GBK 中文 PRODUCT 名称解码正确', tGbk.includes("PRODUCT ( '零件1', 'part'"), tGbk.slice(tGbk.indexOf('PRODUCT'), tGbk.indexOf('PRODUCT') + 48));
+  const decoderless = freshFileIntake(gbkStep.buffer.slice(gbkStep.byteOffset, gbkStep.byteOffset + gbkStep.byteLength));
+  const savedDecoder = global.TextDecoder;
+  try { global.TextDecoder = undefined; ok('R-READ 无 TextDecoder 时仍可解码 GBK', decoderless.bytesToText(gbkStep.buffer.slice(gbkStep.byteOffset, gbkStep.byteOffset + gbkStep.byteLength)).includes("PRODUCT ( '零件1'")); }
+  finally { global.TextDecoder = savedDecoder; }
+
+  const utf8Name = "#1 = PRODUCT ( '零件1', '零件1', '', ( #2 ) );";
+  const utf8Bytes = Buffer.from(utf8Name, 'utf8');
+  const tUtf8 = await freshFileIntake(utf8Bytes.buffer.slice(utf8Bytes.byteOffset, utf8Bytes.byteOffset + utf8Bytes.byteLength)).readStepText('/x.json');
+  ok('R-READ 合法 UTF-8 中文名保持原文', tUtf8 === utf8Name, tUtf8);
 
   let threw = null;
   try { await freshFileIntake(new ArrayBuffer(0)).readStepText('/x.json'); } catch (e) { threw = e; }
