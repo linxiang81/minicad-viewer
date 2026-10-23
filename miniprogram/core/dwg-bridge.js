@@ -6,6 +6,7 @@
 // 故 worker→main 按探测出的 typed/buffer/plain 还原，main→worker 先用 8 字节探针
 // 确认 ArrayBuffer 是否可用，不可用则退回 base64 字符串（字符串通道最稳）。
 const registry = require('./worker-registry');
+const { TYPE, WIRE, detectWire } = require('./protocol');
 
 const WORKER_PATH = 'workers/dwg-worker.js';
 const INIT_TIMEOUT = 60000;    // 含分包首次下载触发
@@ -31,23 +32,13 @@ function createDwgBridge() {
   let ready = false;
   let readyPromise = null;
   let nextId = 1;
-  let wireOut = 'typed';  // worker → main
-  let wireIn = 'buffer';  // main → worker（探针确认后可能改为 b64）
+  let wireOut = WIRE.TYPED;  // worker → main
+  let wireIn = WIRE.BUFFER;  // main → worker（探针确认后可能改为 b64）
   let lastFatal = null;
   let lastError = null;
   let lastStage = null;
   const pending = new Map();
   const progressCbs = new Set();
-
-  function detectWire(probe) {
-    if (!probe) return 'plain';
-    const f32 = probe.f32;
-    if (f32 && f32.length === 2 && Math.abs(f32[0] - 1.5) < 1e-9 && Math.abs(f32[1] - 2.5) < 1e-9) return 'typed';
-    const ab = probe.ab;
-    if (ab && typeof ab.byteLength === 'number' && ab.byteLength === 2
-      && typeof ab.slice === 'function' && typeof ab.length !== 'number') return 'buffer';
-    return 'plain';
-  }
 
   function ensureWorker() {
     if (worker) return;
@@ -64,32 +55,32 @@ function createDwgBridge() {
       const timer = setTimeout(() => {
         pending.delete(id);
         // 探针无回音时用最稳的 b64 字符串通道（Worker 可能已卡死，buffer 传输大概率也会失败）
-        resolve('b64');
+        resolve(WIRE.B64);
       }, PROBE_TIMEOUT);
       pending.set(id, {
         resolve: (obj) => {
           clearTimeout(timer);
-          resolve(obj && obj.abOk ? 'buffer' : 'b64');
+          resolve(obj && obj.abOk ? WIRE.BUFFER : WIRE.B64);
         },
-        reject: () => { clearTimeout(timer); resolve('b64'); },
+        reject: () => { clearTimeout(timer); resolve(WIRE.B64); },
       });
       const buf = new ArrayBuffer(8);
       new Uint8Array(buf).set([1, 2, 3, 4, 5, 6, 7, 8]);
-      try { worker.postMessage({ type: 'wireprobe', id, buf }, [buf]); }
-      catch (e) { clearTimeout(timer); pending.delete(id); resolve('b64'); }
+      try { worker.postMessage({ type: TYPE.WIREPROBE, id, buf }, [buf]); }
+      catch (e) { clearTimeout(timer); pending.delete(id); resolve(WIRE.B64); }
     });
   }
 
   function onMessage(obj) {
     if (!obj || typeof obj !== 'object') return;
     switch (obj.type) {
-      case 'ack': break;
-      case 'progress': {
+      case TYPE.ACK: break;
+      case TYPE.PROGRESS: {
         if (obj.stage) lastStage = obj.stage;
         progressCbs.forEach((cb) => { try { cb(obj); } catch (_) {} });
         break;
       }
-      case 'ready': {
+      case TYPE.READY: {
         wireOut = detectWire(obj.probe);
         // 先确认输入通道，再放行 ensureReady（避免首张图就用错通道）
         probeInput().then((mode) => {
@@ -104,24 +95,24 @@ function createDwgBridge() {
         });
         break;
       }
-      case 'wireprobe': {
+      case TYPE.WIREPROBE: {
         const p = pending.get(obj.id);
         if (p) { pending.delete(obj.id); p.resolve(obj); }
         break;
       }
-      case 'result': {
+      case TYPE.RESULT: {
         const p = pending.get(obj.id);
         if (p) { pending.delete(obj.id); p.resolve(obj); }
         break;
       }
-      case 'error': {
+      case TYPE.ERROR: {
         const p = obj.id != null && pending.get(obj.id);
         const msg = obj.message || obj.error || 'dwg convert error';
         lastError = msg;
         if (p) { pending.delete(obj.id); p.reject(new Error(msg)); }
         break;
       }
-      case 'fatal': {
+      case TYPE.FATAL: {
         const msg = obj.message || obj.error || 'DWG 内核致命错误';
         lastFatal = msg;
         if (worker && worker._rejectReady) {
@@ -153,7 +144,7 @@ function createDwgBridge() {
       worker._resolveReady = (v) => { clearTimeout(timer); readyPromise = null; resolve(v); };
       worker._rejectReady = (e) => { clearTimeout(timer); readyPromise = null; reject(e); };
       lastStage = null; lastError = null; lastFatal = null;
-      worker.postMessage({ type: 'init' });
+      worker.postMessage({ type: TYPE.INIT });
     });
     return readyPromise;
   }
@@ -185,9 +176,9 @@ function createDwgBridge() {
         },
         reject: (e) => { clearTimeout(timer); reject(e); },
       });
-      const msg = { type: 'convert', id, wire: wireOut };
+      const msg = { type: TYPE.CONVERT, id, wire: wireOut };
       try {
-        if (wireIn === 'b64') {
+        if (wireIn === WIRE.B64) {
           msg.b64 = toBase64(bytes);
           worker.postMessage(msg);
         } else {
@@ -217,7 +208,7 @@ function createDwgBridge() {
     pending.clear();
     registry.unregister(api);
     if (!worker) { ready = false; readyPromise = null; return; }
-    try { worker.postMessage({ type: 'dispose' }); } catch (_) {}
+    try { worker.postMessage({ type: TYPE.DISPOSE }); } catch (_) {}
     // 一文件一实例：Worker 内 wasm 实例用完即 terminate 重建（LibreDWG 实例复用会挂起）
     try { worker.terminate(); } catch (_) {}
     worker = null;

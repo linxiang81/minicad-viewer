@@ -6,6 +6,7 @@
 // 约束：关闭幂等；已关闭实例不可复用；超时/故障统一走关闭流程；迟到消息一律忽略。
 const { classify } = require('./errors');
 const { persistTrail, safeDevice } = require('./diag');
+const { TYPE, STAGE, PREFIX, WIRE, detectWire } = require('./protocol');
 
 const WORKER_PATH = 'workers/parse-worker.js';
 const INIT_TIMEOUT_MS = 60000;   // 与既有行为一致，首轮不以延长等待掩盖故障
@@ -131,7 +132,7 @@ function createBridge() {
   let state = 'idle';
   let readyPromise = null;
   let nextId = 1;
-  let wireMode = 'typed'; // 主↔worker 二进制线格式（ready 时探测）
+  let wireMode = WIRE.TYPED; // 主↔worker 二进制线格式（ready 时探测）
   let lastFatal = null;   // 最近一次 worker 致命错误原文（便于真机诊断）
   let lastError = null;   // 最近一次 worker 任务级错误原文
   let lastStage = null;   // 最近一个 worker 阶段名（供 load.fail 定位）
@@ -143,18 +144,6 @@ function createBridge() {
   const progressCbs = new Set();
   const diagCbs = new Set();
   const closeWaiters = new Map(); // closeId → resolve
-
-  // 探测 worker→main 通道对二进制的支持：typed array > ArrayBuffer > 普通数组。
-  // 模拟器通道可能把 typed array JSON 化成 {}，真机通常支持 typed 直传。
-  function detectWire(probe) {
-    if (!probe) return 'plain';
-    const f32 = probe.f32;
-    if (f32 && f32.length === 2 && Math.abs(f32[0] - 1.5) < 1e-9 && Math.abs(f32[1] - 2.5) < 1e-9) return 'typed';
-    const ab = probe.ab;
-    if (ab && typeof ab.byteLength === 'number' && ab.byteLength === 2
-      && typeof ab.slice === 'function' && typeof ab.length !== 'number') return 'buffer';
-    return 'plain';
-  }
 
   // iOS 实验 Worker 被系统回收：线程没了，worker **对象还在**。
   // 不显式处理的两个后果，都很糟：
@@ -245,21 +234,21 @@ function createBridge() {
     if (!obj || typeof obj !== 'object') return;
     // 已关闭：只认关闭回执（幂等），其余迟到消息全部忽略
     if (state === 'closed') {
-      if (obj.type === 'closed') resolveClose(obj.closeId);
+      if (obj.type === TYPE.CLOSED) resolveClose(obj.closeId);
       return;
     }
     switch (obj.type) {
-      case 'ack': break;
-      case 'closed': {
+      case TYPE.ACK: break;
+      case TYPE.CLOSED: {
         resolveClose(obj.closeId);
         break;
       }
-      case 'progress': {
+      case TYPE.PROGRESS: {
         if (obj.stage) lastStage = obj.stage;
         // 带任务 ID 的进度：只接受当前任务，避免旧 Worker 消息污染新任务
         if (obj.id != null && activeTaskId != null && obj.id !== activeTaskId) break;
         // grow:<N>MB / churn:<N> / spin:<N>s / bench:<N>s 进度即时持久化：进程死亡时轨迹停在最后达到的容量/次数/时长
-        if (obj.stage && (String(obj.stage).indexOf('grow:') === 0 || String(obj.stage).indexOf('churn:') === 0 || String(obj.stage).indexOf('spin:') === 0 || String(obj.stage).indexOf('bench:') === 0)) {
+        if (obj.stage && (String(obj.stage).indexOf(PREFIX.GROW) === 0 || String(obj.stage).indexOf(PREFIX.CHURN) === 0 || String(obj.stage).indexOf(PREFIX.SPIN) === 0 || String(obj.stage).indexOf(PREFIX.BENCH) === 0)) {
           const rec = { kind: 'stage', taskId: obj.id == null ? null : obj.id, stage: obj.stage, phase: 'grow' };
           if (typeof obj.wasmBytes === 'number') rec.wasmBytes = obj.wasmBytes;
           if (typeof obj.shapeCount === 'number') rec.shapeCount = obj.shapeCount;
@@ -271,14 +260,14 @@ function createBridge() {
         progressCbs.forEach((cb) => { try { cb(obj); } catch (_) {} });
         break;
       }
-      case 'stage-guard': {
+      case TYPE.STAGE_GUARD: {
         // 高风险同步调用前的护栏：先持久化「即将进入某阶段」，再回执放行（plan-IOS A3）。
         // 进程若在同步调用中被杀，storage 最后一条即确切失败阶段。
         persistTrail({ kind: 'stage', taskId: obj.id, stage: obj.stage, phase: 'enter', wasmBytes: obj.wasmBytes == null ? null : obj.wasmBytes });
-        try { if (worker) worker.postMessage({ type: 'stage-guard-ack', id: obj.id, stage: obj.stage }); } catch (_) {}
+        try { if (worker) worker.postMessage({ type: TYPE.STAGE_GUARD_ACK, id: obj.id, stage: obj.stage }); } catch (_) {}
         break;
       }
-      case 'ready': {
+      case TYPE.READY: {
         if (state !== 'initializing') break;
         state = 'ready';
         wireMode = detectWire(obj.probe);
@@ -290,7 +279,7 @@ function createBridge() {
         }
         break;
       }
-      case 'result': {
+      case TYPE.RESULT: {
         if (obj.id !== activeTaskId) break; // 迟到/串任务结果
         activeTaskId = null;
         if (state === 'parsing') state = 'ready';
@@ -300,7 +289,7 @@ function createBridge() {
         settlePending(obj.id, true, obj);
         break;
       }
-      case 'stage-result': {
+      case TYPE.STAGE_RESULT: {
         // 诊断实验提前收尾（stopAfter）与探针回执：按结果处理，附带阶段统计
         if (obj.id !== activeTaskId) break;
         activeTaskId = null;
@@ -321,11 +310,11 @@ function createBridge() {
         settlePending(obj.id, true, obj);
         break;
       }
-      case 'edgeInfo': {
+      case TYPE.EDGE_INFO: {
         settlePending(obj.id, true, obj.info);
         break;
       }
-      case 'error': {
+      case TYPE.ERROR: {
         const msg = obj.message || obj.error || 'parse error';
         lastError = msg;
         console.warn('[bridge] worker error:', msg);
@@ -338,7 +327,7 @@ function createBridge() {
         close({ force: true });
         break;
       }
-      case 'fatal': {
+      case TYPE.FATAL: {
         const msg = obj.message || obj.error || '内核致命错误';
         console.warn('[bridge] worker fatal:', msg);
         lastFatal = msg;
@@ -408,7 +397,7 @@ function createBridge() {
       worker._resolveReady = (v) => { clearTimeout(timer); readyPromise = null; resolve(v); };
       worker._rejectReady = (e) => { clearTimeout(timer); readyPromise = null; reject(e); };
       lastStage = null; lastError = null; lastFatal = null;
-      worker.postMessage({ type: 'init' });
+      worker.postMessage({ type: TYPE.INIT });
     });
     return readyPromise;
   }
@@ -435,7 +424,7 @@ function createBridge() {
       }, budget);
       pending.set(id, { resolve, reject, timer });
       const msg = {
-        type: 'parse',
+        type: TYPE.PARSE,
         id,
         fileName: opts.fileName,
         method: opts.method,
@@ -489,7 +478,7 @@ function createBridge() {
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject, timer: null });
       try {
-        worker.postMessage({ type: 'grow-probe', id, targetMB });
+        worker.postMessage({ type: TYPE.GROW_PROBE, id, targetMB });
       } catch (e) {
         settlePending(id, false, new Error('发送 grow 探针失败：' + (e && e.message)));
       }
@@ -506,7 +495,7 @@ function createBridge() {
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject, timer: null });
       try {
-        const msg = { type: 'churn-probe', id, text, iterations, mode: mode === 'retain' ? 'retain' : 'release' };
+        const msg = { type: TYPE.CHURN_PROBE, id, text, iterations, mode: mode === 'retain' ? 'retain' : 'release' };
         if (timeBudgetMs) msg.timeBudgetMs = timeBudgetMs;
         worker.postMessage(msg);
       } catch (e) {
@@ -529,7 +518,7 @@ function createBridge() {
       // 这正是我们要测的量；起晚了会丢掉「起点→首个 tick」这段空档。
       pending.set(id, { resolve, reject, timer: null, heartbeat: startHeartbeat() });
       try {
-        worker.postMessage({ type: 'bench-probe', id, text, ms, call });
+        worker.postMessage({ type: TYPE.BENCH_PROBE, id, text, ms, call });
       } catch (e) {
         settlePending(id, false, new Error('发送吞吐探针失败：' + (e && e.message)));
       }
@@ -545,7 +534,7 @@ function createBridge() {
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject, timer: null });
       try {
-        worker.postMessage({ type: 'spin-probe', id, text, seconds });
+        worker.postMessage({ type: TYPE.SPIN_PROBE, id, text, seconds });
       } catch (e) {
         settlePending(id, false, new Error('发送 spin 探针失败：' + (e && e.message)));
       }
@@ -560,7 +549,7 @@ function createBridge() {
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject, timer: null });
       try {
-        worker.postMessage({ type: 'getEdgeInfo', id, edgeIndex });
+        worker.postMessage({ type: TYPE.GET_EDGE_INFO, id, edgeIndex });
       } catch (e) {
         settlePending(id, false, new Error('查询边信息失败：' + (e && e.message)));
       }
@@ -587,7 +576,7 @@ function createBridge() {
     // 强制关闭：同步终止（清理/超时路径），不让 Worker 再执行任何计算
     if (!w || opts.force) {
       if (w) {
-        try { w.postMessage({ type: 'dispose', closeId: nextId++ }); } catch (_) {}
+        try { w.postMessage({ type: TYPE.DISPOSE, closeId: nextId++ }); } catch (_) {}
         try { w.terminate(); } catch (_) {}
       }
       if (worker === w) worker = null;
@@ -605,7 +594,7 @@ function createBridge() {
         const timer = setTimeout(() => { closeWaiters.delete(closeId); resolve(); }, CLOSE_ACK_MS);
         closeWaiters.set(closeId, () => { clearTimeout(timer); resolve(); });
       });
-      try { w.postMessage({ type: 'dispose', closeId }); } catch (_) {}
+      try { w.postMessage({ type: TYPE.DISPOSE, closeId }); } catch (_) {}
       await ack;
       try { w.terminate(); } catch (_) {}
       if (worker === w) worker = null;
