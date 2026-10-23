@@ -651,16 +651,9 @@ Page({
     if (idx < 0) { this.clearPanel(); return; }
     const ent = this.parsed.entities[idx];
     if (!ent) { this.clearPanel(); return; }
+    this.clearPanel();
     this.raw.line = ent;
-    this.setData({
-      lineInfo: {
-        type: ent.type,
-        layer: ent.layer || '0',
-        lengthText: fmtLen(ent.length, this.data.unit),
-        closedText: ent.closed ? '是' : '否',
-      },
-      hasPanel: true,
-    });
+    this.refreshMeasurement();
   },
 
   tapEdge(x, y) {
@@ -671,19 +664,9 @@ Page({
     if (idx < 0) { this.clearPanel(); return; }
     const edge = this.parsed.edges[idx];
     if (!edge) { this.clearPanel(); return; }
-    this.raw.edge = edge;
-    this.setData({
-      edgeInfo: {
-        name: edge.name || '',
-        indexText: '边 #' + ((edge.index != null ? edge.index : idx) + 1),
-        type: EDGE_TYPE_ZH[edge.type] || edge.type || '其它',
-        lengthText: fmtLen(edge.length, this.data.unit),
-        v0Text: fmtVec3(edge.vertices && edge.vertices[0], this.data.unit),
-        v1Text: fmtVec3(edge.vertices && edge.vertices[1], this.data.unit),
-        closedText: edge.closed ? '是' : '否',
-      },
-      hasPanel: true,
-    });
+    this.clearPanel();
+    this.raw.edge = { edge, idx };
+    this.refreshMeasurement();
   },
 
   tapFace(x, y) {
@@ -692,18 +675,9 @@ Page({
     if (this.data.liteMode) { this.clearPanel(); return; }
     const r = this.viewer.pickFace(x, y);
     if (!r) { this.clearPanel(); return; }
-    this.raw.face = { area: r.face.area, surfaceType: r.face.surfaceType };
-    this.setData({
-      faceInfo: {
-        name: r.face.name || '',
-        indexText: '面 #' + ((r.face.index != null ? r.face.index : 0) + 1),
-        typeText: SURFACE_TYPE_ZH[r.face.surfaceType] || r.face.surfaceType || '其它',
-        areaText: fmtArea(r.face.area, this.data.unit),
-        hitText: fmtVec3(r.point, this.data.unit),
-        triCount: r.face.triCount / 3,
-      },
-      hasPanel: true,
-    });
+    this.clearPanel();
+    this.raw.face = r;
+    this.refreshMeasurement();
   },
 
   tapDistance(x, y) {
@@ -712,20 +686,64 @@ Page({
     if (this.measurePts.length >= 2) this.measurePts = [];
     this.measurePts.push(r.point);
     this.viewer.setMeasurePoints(this.measurePts);
-    const u = this.data.unit;
+    this.clearPanel();
     if (this.measurePts.length === 2) {
       const a = this.measurePts[0], b = this.measurePts[1];
       const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
       this.raw.distance = { d, a, b };
-      this.setData({ distanceInfo: { distText: fmtLen(d, u), aText: fmtVec3(a, u), bText: fmtVec3(b, u) }, hasPanel: true });
     } else {
-      this.raw.distance = null;
-      this.setData({ distanceInfo: { distText: '请选择第二个点', aText: fmtVec3(this.measurePts[0], u), bText: '—' }, hasPanel: true });
+      this.raw.distance = { a: this.measurePts[0] };
     }
+    this.refreshMeasurement();
   },
 
   clearPanel() {
-    this.setData({ edgeInfo: null, faceInfo: null, distanceInfo: null, lineInfo: null, hasPanel: false });
+    this.raw.edge = this.raw.face = this.raw.distance = this.raw.line = null;
+    this.refreshMeasurement();
+  },
+
+  refreshMeasurement() {
+    const u = this.data.unit;
+    const d = { edgeInfo: null, faceInfo: null, distanceInfo: null, lineInfo: null, hasPanel: false };
+    if (this.raw.edge) {
+      const { edge, idx } = this.raw.edge;
+      d.edgeInfo = {
+        name: edge.name || '',
+        indexText: '边 #' + ((edge.index != null ? edge.index : idx) + 1),
+        type: EDGE_TYPE_ZH[edge.type] || edge.type || '其它',
+        lengthText: fmtLen(edge.length, u),
+        v0Text: fmtVec3(edge.vertices && edge.vertices[0], u),
+        v1Text: fmtVec3(edge.vertices && edge.vertices[1], u),
+        closedText: edge.closed ? '是' : '否',
+      };
+    }
+    if (this.raw.face) {
+      const { face, point } = this.raw.face;
+      d.faceInfo = {
+        name: face.name || '',
+        indexText: '面 #' + ((face.index != null ? face.index : 0) + 1),
+        typeText: SURFACE_TYPE_ZH[face.surfaceType] || face.surfaceType || '其它',
+        areaText: fmtArea(face.area, u),
+        hitText: fmtVec3(point, u),
+        triCount: face.triCount / 3,
+      };
+    }
+    if (this.raw.distance) {
+      const { d: dist, a, b } = this.raw.distance;
+      d.distanceInfo = {
+        distText: b ? fmtLen(dist, u) : '请选择第二个点',
+        aText: fmtVec3(a, u), bText: b ? fmtVec3(b, u) : '—',
+      };
+    }
+    if (this.raw.line) {
+      const ent = this.raw.line;
+      d.lineInfo = {
+        type: ent.type, layer: ent.layer || '0',
+        lengthText: fmtLen(ent.length, u), closedText: ent.closed ? '是' : '否',
+      };
+    }
+    d.hasPanel = !!(d.edgeInfo || d.faceInfo || d.distanceInfo || d.lineInfo);
+    this.setData(d);
   },
 
   // ── 工具栏 ──
@@ -829,48 +847,10 @@ Page({
     this.refreshUnits(u);
   },
   refreshUnits(u) {
-    const d = {};
-    if (this.raw.edge) {
-      d.edgeInfo = {
-        name: this.data.edgeInfo.name,
-        indexText: this.data.edgeInfo.indexText,
-        type: this.data.edgeInfo.type,
-        lengthText: fmtLen(this.raw.edge.length, u),
-        v0Text: fmtVec3(this.raw.edge.vertices[0], u),
-        v1Text: fmtVec3(this.raw.edge.vertices[1], u),
-        closedText: this.data.edgeInfo.closedText,
-      };
-    }
-    if (this.raw.face) {
-      d.faceInfo = {
-        name: this.data.faceInfo.name,
-        indexText: this.data.faceInfo.indexText,
-        typeText: this.data.faceInfo.typeText,
-        areaText: fmtArea(this.raw.face.area, u),
-        hitText: this.data.faceInfo.hitText,
-        triCount: this.data.faceInfo.triCount,
-      };
-    }
-    if (this.raw.distance) {
-      d.distanceInfo = {
-        distText: fmtLen(this.raw.distance.d, u),
-        aText: fmtVec3(this.raw.distance.a, u),
-        bText: fmtVec3(this.raw.distance.b, u),
-      };
-    }
-    if (this.raw.line) {
-      d.lineInfo = {
-        type: this.data.lineInfo.type,
-        layer: this.data.lineInfo.layer,
-        lengthText: fmtLen(this.raw.line.length, u),
-        closedText: this.data.lineInfo.closedText,
-      };
-    }
+    this.refreshMeasurement();
     if (this.raw.model && this.data.modelInfo) {
-      const mi = this.buildModelInfoTexts(this.raw.model.ms, this.raw.model.bbox, u);
-      d.modelInfo = mi;
+      this.setData({ modelInfo: this.buildModelInfoTexts(this.raw.model.ms, this.raw.model.bbox, u) });
     }
-    this.setData(d);
   },
   buildModelInfoTexts(ms, bbox, u) {
     const size = bbox ? [bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]] : null;
