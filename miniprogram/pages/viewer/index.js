@@ -413,104 +413,115 @@ Page({
       // 真正等待 Worker 关闭完成（releaseAll → 回执 → terminate），再创建渲染资源（plan-IOS C2）
       await this._closeBridge();
       if (!alive()) { stg.end('cancelled'); return; }
-      this.setProgress('构建 3D 模型…', 99);
-      const viewer = this.ensureViewer();
-      if (!viewer) throw new Error('渲染初始化失败：' + (this._renderErr || 'canvas 不可用'));
-      if (this.data.modelKind === 'dxf') {
-        viewer.setDXF(this.parsed);
-      } else {
-        viewer.setModel(this.parsed);
-        // 默认显示网格地面（2D 图纸不适用）
-        viewer.setGrid(true);
-      }
-      const ms = this.parsed.measures || {};
-      const meta = this.parsed.metadata || {};
-      const timings = this.parsed.timings || {};
-      const tri = ms.triangleCount || 0;
-      const edges = ms.edgeCount || 0;
-      const faces = this.parsed.faces ? this.parsed.faces.length : 0;
-      log.event('load.ok', {
-        loadId: this.loadId, fmt: p.format, ms: Date.now() - tLoad,
-        readMs: timings.readMs, initMs, parseMs: timings.parseMs, convertMs: timings.convertMs,
-        tri, edges, faces, lod: meta.lod, remesh: meta.remesh,
-        wire: wireKind,
-      });
-      // 解析「成功但空」：高价值单条（各格式的“空”判定不同，见 isEmptyResult）
-      if (this.isEmptyResult(p.format)) {
-        log.event('measure.zero', { loadId: this.loadId, fmt: p.format });
-      }
-      this.buildModelInfo(ms, this.parsed.bbox);
-      // lite 档：边/面拾取数据不存在，入口整体隐藏（不留「点了没反应」的按钮）
-      if (meta.lite) {
-        this.setData({ liteMode: true, measureKind: 'distance' });
-        log.event('load.lite', { loadId: this.loadId, fmt: p.format, tri, lod: meta.lod });
-      }
-      // DWG 含 3D 实体（ACIS）：当前无法渲染实体，给出可关闭的一次性提示。
-      // 首次引导（showGuide）优先，避免两个弹层叠在一起。
-      if (meta.solids > 0) {
-        this._solidNoticePending = true;
-        log.event('dwg.solid', { loadId: this.loadId, fmt: p.format, solids: meta.solids });
-      }
-      if (this._solidNoticePending && !this.data.showGuide) {
-        this._solidNoticePending = false;
-        this.setData({ showSolidNotice: true });
-      }
-      // 默认进入「测量-选边」：OCCT 且非 lite 档才有边几何（lite 隐藏入口，mesh 走测距，
-      // DXF 的点击拾取不依赖 measureMode），复刻 chooseMeasureKind('edge') 的副作用链。
-      if (this.data.modelKind === 'occt' && !this.data.liteMode) {
-        this.applyMeasureKind('edge');
-        log.event('measure.autoOn', { loadId: this.loadId, fmt: p.format });
-      }
-      this.setData({
-        loading: false, ready: true, percent: 100,
-        triangleCount: tri,
-        edgeCount: edges,
-        positionCount: ms.positionCount || 0,
-        faceCount: faces,
-      });
-      stg.end('ok');
-      markRunEnd();
+      this._onLoadSuccess({ p, tLoad, initMs, wireKind, stg });
     } catch (e) {
-      // 卸载/重载导致的失败或用户取消：不弹错误
-      const raw = (e && e.raw) || (e && e.message);
-      const category = (e && e.category) || classify(raw).category;
-      if (!alive() || category === 'cancelled') {
-        stg.end('cancelled');
-        markRunEnd();
-        return;
-      }
-      const b = this.activeBridge();
-      const wire = b ? b.getWire() : 'n/a';
-      const bridgeReady = b ? b.isReady() : false;
-      const fatal = (b && (b.getFatal() || b.getLastError())) || '';
-      const zh = e && e.translated ? e.message : ((e && e.zh) || classify(raw).zh);
-      const detail = [
-        'stage=' + (this.lastStage || '?'),
-        'category=' + category,
-        'format=' + p.format,
-        'wire=' + wire,
-        'bridgeReady=' + bridgeReady,
-        'fatal=' + (fatal || 'n/a'),
-        'raw=' + raw,
-      ].join('\n');
-      if (this.diag) { this.diag.fail(category, raw, this.lastStage || '?'); this.diag.event('error-detail', { detail }); }
-      this.setData({ rawError: raw, errorDetail: detail, errorCategory: category });
-      log.event('load.fail', {
-        loadId: this.loadId, fmt: p.format, stage: this.lastStage || 'unknown',
-        category: zh, raw,
-        bridgeReady, wire, fatal,
-      });
-      // 内核致命错误：只在此刻回放已过的阶段里程碑（正常路径不单独发，省额度）
-      if (fatal) {
-        log.event('kernel.milestone', {
-          loadId: this.loadId, passed: this.passedStages.slice(), failAt: this.lastStage || 'unknown',
-        });
-      }
-      this.fail(zh || raw || '加载失败');
-      stg.end('error', { category });
-      this._closeBridge();
-      markRunEnd();
+      this._onLoadError(e, alive, stg);
     }
+  },
+
+  _onLoadSuccess(data) {
+    const { p, tLoad, initMs, wireKind, stg } = data;
+    this.setProgress('构建 3D 模型…', 99);
+    const viewer = this.ensureViewer();
+    if (!viewer) throw new Error('渲染初始化失败：' + (this._renderErr || 'canvas 不可用'));
+    if (this.data.modelKind === 'dxf') {
+      viewer.setDXF(this.parsed);
+    } else {
+      viewer.setModel(this.parsed);
+      // 默认显示网格地面（2D 图纸不适用）
+      viewer.setGrid(true);
+    }
+    const ms = this.parsed.measures || {};
+    const meta = this.parsed.metadata || {};
+    const timings = this.parsed.timings || {};
+    const tri = ms.triangleCount || 0;
+    const edges = ms.edgeCount || 0;
+    const faces = this.parsed.faces ? this.parsed.faces.length : 0;
+    log.event('load.ok', {
+      loadId: this.loadId, fmt: p.format, ms: Date.now() - tLoad,
+      readMs: timings.readMs, initMs, parseMs: timings.parseMs, convertMs: timings.convertMs,
+      tri, edges, faces, lod: meta.lod, remesh: meta.remesh,
+      wire: wireKind,
+    });
+    // 解析「成功但空」：高价值单条（各格式的“空”判定不同，见 isEmptyResult）
+    if (this.isEmptyResult(p.format)) {
+      log.event('measure.zero', { loadId: this.loadId, fmt: p.format });
+    }
+    this.buildModelInfo(ms, this.parsed.bbox);
+    // lite 档：边/面拾取数据不存在，入口整体隐藏（不留「点了没反应」的按钮）
+    if (meta.lite) {
+      this.setData({ liteMode: true, measureKind: 'distance' });
+      log.event('load.lite', { loadId: this.loadId, fmt: p.format, tri, lod: meta.lod });
+    }
+    // DWG 含 3D 实体（ACIS）：当前无法渲染实体，给出可关闭的一次性提示。
+    // 首次引导（showGuide）优先，避免两个弹层叠在一起。
+    if (meta.solids > 0) {
+      this._solidNoticePending = true;
+      log.event('dwg.solid', { loadId: this.loadId, fmt: p.format, solids: meta.solids });
+    }
+    if (this._solidNoticePending && !this.data.showGuide) {
+      this._solidNoticePending = false;
+      this.setData({ showSolidNotice: true });
+    }
+    // 默认进入「测量-选边」：OCCT 且非 lite 档才有边几何（lite 隐藏入口，mesh 走测距，
+    // DXF 的点击拾取不依赖 measureMode），复刻 chooseMeasureKind('edge') 的副作用链。
+    if (this.data.modelKind === 'occt' && !this.data.liteMode) {
+      this.applyMeasureKind('edge');
+      log.event('measure.autoOn', { loadId: this.loadId, fmt: p.format });
+    }
+    this.setData({
+      loading: false, ready: true, percent: 100,
+      triangleCount: tri,
+      edgeCount: edges,
+      positionCount: ms.positionCount || 0,
+      faceCount: faces,
+    });
+    stg.end('ok');
+    markRunEnd();
+  },
+
+  _onLoadError(err, alive, stg) {
+    const e = err;
+    const p = this.params;
+    // 卸载/重载导致的失败或用户取消：不弹错误
+    const raw = (e && e.raw) || (e && e.message);
+    const category = (e && e.category) || classify(raw).category;
+    if (!alive() || category === 'cancelled') {
+      stg.end('cancelled');
+      markRunEnd();
+      return;
+    }
+    const b = this.activeBridge();
+    const wire = b ? b.getWire() : 'n/a';
+    const bridgeReady = b ? b.isReady() : false;
+    const fatal = (b && (b.getFatal() || b.getLastError())) || '';
+    const zh = e && e.translated ? e.message : ((e && e.zh) || classify(raw).zh);
+    const detail = [
+      'stage=' + (this.lastStage || '?'),
+      'category=' + category,
+      'format=' + p.format,
+      'wire=' + wire,
+      'bridgeReady=' + bridgeReady,
+      'fatal=' + (fatal || 'n/a'),
+      'raw=' + raw,
+    ].join('\n');
+    if (this.diag) { this.diag.fail(category, raw, this.lastStage || '?'); this.diag.event('error-detail', { detail }); }
+    this.setData({ rawError: raw, errorDetail: detail, errorCategory: category });
+    log.event('load.fail', {
+      loadId: this.loadId, fmt: p.format, stage: this.lastStage || 'unknown',
+      category: zh, raw,
+      bridgeReady, wire, fatal,
+    });
+    // 内核致命错误：只在此刻回放已过的阶段里程碑（正常路径不单独发，省额度）
+    if (fatal) {
+      log.event('kernel.milestone', {
+        loadId: this.loadId, passed: this.passedStages.slice(), failAt: this.lastStage || 'unknown',
+      });
+    }
+    this.fail(zh || raw || '加载失败');
+    stg.end('error', { category });
+    this._closeBridge();
+    markRunEnd();
   },
 
   // 解析成功但无几何：DXF/DWG 看图元数，其余看三角面（STEP/BREP 另看边数）——避免 STL 无边的误报
