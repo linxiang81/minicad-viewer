@@ -615,9 +615,12 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
 {
   const WT = path.join(ROOT, 'core/worker-tests.js');
   const src = fs.readFileSync(WT, 'utf8');
+  // ensurePkgStep / warmupPkgStepByNavigation 已收编到 core/bridge-factory.js
+  const BF = path.join(ROOT, 'core/bridge-factory.js');
+  const bfSrc = fs.readFileSync(BF, 'utf8');
   ok('R-PKG 测试页走分包兜底而非裸 createBridge',
-    /createReadyBridge/.test(src) && /ensurePkgStep/.test(src)
-    && /warmupPkgStepByNavigation/.test(src) && /ensurePkgDwg/.test(src)
+    /createReadyBridge/.test(src) && /ensurePkgStep/.test(bfSrc)
+    && /warmupPkgStepByNavigation/.test(bfSrc) && /ensurePkgDwg/.test(src)
     && !/const bridge = createBridge\(\);/.test(src));
   ok('R-PKG 兜底函数已导出（便于测试与复用）',
     /createReadyBridge/.test(src) && /createReadyDwgBridge/.test(src));
@@ -673,7 +676,7 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
 // ⚠️ 守卫生效条件：必须让「首次实例化因 pkg-cad 未激活而失败」**真的发生**——
 // 模拟器里分包文件在本地磁盘上，第一级必然成功，所以这里要用会失败的 Worker 替身。
 {
-  // 替身：前 2 次实例化失败（模拟 load wasm failed），导航激活后第 3 次成功。
+  // 替身：第 1 次实例化失败（模拟 load wasm failed），ensurePkgStep 后第 2 次成功。
   // pkgCad 计数用来断言「ensurePkgCad 在**第一次实例化之前**就被调用过」。
   let created = 0, pkgCad = 0, pkgStep = 0, warmed = 0;
   const makeFailingWorker = (failUntil) => {
@@ -714,16 +717,14 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
     pkgCad >= 1 && created >= 1, { pkgCad, created });
   ok('R-CAD 每级失败都重建 Worker，不留悬挂实例', created === 2, created);
 
-  // 源码级：viewer 的 STEP 分支必须在第一次 ensureReady 之前确保 pkg-cad
-  const vsrc = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
-  const stepStart = vsrc.indexOf("p.format === 'step' || p.format === 'brep'");
-  const seg = vsrc.slice(stepStart, stepStart + 2600);
-  const cadAt = seg.indexOf('ensurePkgCad');
-  const readyAt = seg.indexOf('ensureReady');
-  ok('R-CAD viewer 在第一次 bridge.ensureReady 之前确保 pkg-cad',
+  // 源码级：bridge-factory 在第一次 ensureReady 之前确保 pkg-cad（工厂单源实现）
+  const bfSrc = fs.readFileSync(path.join(ROOT, 'core/bridge-factory.js'), 'utf8');
+  const cadAt = bfSrc.indexOf('ensurePkgCad');
+  const readyAt = bfSrc.indexOf('ensureReady');
+  ok('R-CAD 工厂在第一次 ensureReady 之前确保 pkg-cad',
     cadAt >= 0 && readyAt >= 0 && cadAt < readyAt, { cadAt, readyAt });
-  ok('R-CAD 二级兜底也重新确保 pkg-cad（primary 可能正是缺激活的那个）',
-    (seg.match(/ensurePkgCad/g) || []).length >= 2, (seg.match(/ensurePkgCad/g) || []).length);
+  ok('R-CAD 二级兜底用 warmupPkgCadByNavigation 重新激活 pkg-cad',
+    /ensurePkgCad/.test(bfSrc) && /warmupPkgCadByNavigation/.test(bfSrc));
 
   // pkg-cad 占位页必须回调放行，否则 ensurePkgCad 只会等 20s 超时
   const warm = fs.readFileSync(path.join(ROOT, 'pkg-cad/pages/warmup/index.js'), 'utf8');
@@ -1358,7 +1359,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // 「死了多久」必须在**发起之前**打点：事后补的时间点会被「跑完了才发现断了」污染，
   // 读数自洽却答不了「它是在第几秒死的」——而那正是区分「稳定死」与「随机死」的唯一依据。
   const inFlightMark = irLive.indexOf('LINK.inFlightTestStartedAt = new Date().toISOString();');
-  const dispatch = irLive.indexOf("page.callMethod('onRunTest'");
+  const dispatch = irLive.indexOf('startTestFromButton(page, id)', inFlightMark);
   ok('R-KNIFE 断线时「正在跑哪一项/跑了多久」在发起之前打点（事后补会被污染）',
     inFlightMark > 0 && dispatch > 0 && inFlightMark < dispatch, 'mark@' + inFlightMark + ' dispatch@' + dispatch);
   // uptimeMs 必须落盘前统一算：上一版只挂在 close 回调里，于是「没 close」= 连存活时长都没有。

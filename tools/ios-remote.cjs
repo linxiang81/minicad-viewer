@@ -122,6 +122,7 @@ function envReady() {
 const BUILD_FILES = [
   'miniprogram/pages/test/index.js',        // 结果怎么报（fmtResult）
   'miniprogram/core/worker-tests.js',        // 测试项做什么（注册表与实现）
+  'miniprogram/core/bridge-factory.js',      // 桥就绪与分包兜底路径
   'miniprogram/core/worker-bridge.js',       // 测试项经它驱动内核
   'miniprogram/core/diag.js',                // 取证数据源
   'miniprogram/workers/parse-worker.js',     // 被测的解析实现
@@ -365,6 +366,12 @@ async function waitTest(page, id, timeoutMs) {
   }
 }
 
+async function startTestFromButton(page, id) {
+  const button = await withTimeout(page.$(`button[data-id="${id}"]`), 20000, `findTest(${id})`);
+  if (!button) throw new Error(`测试按钮不存在: ${id}`);
+  await withTimeout(button.tap(), 30000, `tapTest(${id})`);
+}
+
 async function modeTestPage(mini) {
   const ledger = has('fresh') ? { at: new Date().toISOString(), port: PORT, device: null, done: {}, build: codeFingerprint() } : loadLedger();
   // 指纹在每次运行开始时取一次：同一轮里代码不会变，取多次只会引入「读到一半被改」的歧义。
@@ -374,14 +381,12 @@ async function modeTestPage(mini) {
 
   const out = { at: new Date().toISOString(), suite, steps: [], skipped: [], done: [] };
 
-  // 进测试页。真机上这一步最易触发 IDE 响应超时（reLaunch 会连带 preload pkg-cad），
-  // 所以每个调用都带重试 —— 单次超时不代表失败，偶发一次就重试才是对的处置。
-  await withRetry(() => mini.reLaunch('/pages/welcome/index'), 60000, 'reLaunch');
-  await sleep(2000); // 真机上多留一点沉降时间，别紧接着就抢读
-  const home = await withRetry(() => mini.currentPage(), 20000, 'currentPage');
-  await withRetry(() => home.callMethod('goTestPage'), 20000, 'goTestPage');
+  // 真机可能携带聊天入口参数，reLaunch welcome 后被 App.onShow 转去 viewer；
+  // 直接进入测试页，仍由页面 onLoad 的 isDebug() 守卫开发态访问。
+  await withRetry(() => mini.reLaunch('/pages/test/index'), 60000, 'reLaunch(test)');
   await sleep(2500);
   const page = await withRetry(() => mini.currentPage(), 20000, 'currentPage');
+  console.log('当前页面:', page.path);
   if (!/pages\/test/.test(page.path || '')) throw new Error('未进入测试页: ' + page.path);
 
   const d0 = await withRetry(() => page.data(), 20000, 'page.data');
@@ -427,7 +432,7 @@ async function modeTestPage(mini) {
     // 事后补的时间点会被「跑完了才发现断了」污染，读数看着自洽却答不了问题。
     if (LINK) { LINK.inFlightTest = id; LINK.inFlightTestStartedAt = new Date().toISOString(); }
     try {
-      await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id } } }), 30000, `runTest(${id})`);
+      await withTimeout(startTestFromButton(page, id), 30000, `runTest(${id})`);
     } catch (e) {
       // 同理：分包激活导航期间对测试页 callMethod 也会抛「不在栈顶」。
       // 此时测试项**很可能已经在页面里跑着了**（副作用已发生），所以绝不能重跑——
@@ -451,7 +456,7 @@ async function modeTestPage(mini) {
     console.log('▶ evidence（取证）…');
     if (LINK) { LINK.inFlightTest = 'evidence'; LINK.inFlightTestStartedAt = new Date().toISOString(); }
     try {
-      await withTimeout(page.callMethod('onRunTest', { currentTarget: { dataset: { id: 'evidence' } } }), 30000, 'runTest(evidence)');
+      await withTimeout(startTestFromButton(page, 'evidence'), 30000, 'runTest(evidence)');
     } catch (e) {
       if (!PAGE_NOT_TOP.test((e && e.message) || String(e))) throw e;
       console.warn('  ↻ runTest(evidence) 撞上分包激活导航，继续等结果');
@@ -524,7 +529,11 @@ function wireLink(mini, out) {
     try { p = send(method, params); } catch (e) { markDrop('send-throw: ' + method); throw e; }
     return Promise.resolve(p).then(
       (r) => { link.lastActivityAt = now(); return r; },
-      (e) => { markDrop('rpc-error: ' + ((e && e.message) || String(e))); throw e; }
+      (e) => {
+        const message = (e && e.message) || String(e);
+        if (LINK_LOST.test(message) || IDE_TIMEOUT.test(message)) markDrop('rpc-error: ' + message);
+        throw e;
+      }
     );
   };
 

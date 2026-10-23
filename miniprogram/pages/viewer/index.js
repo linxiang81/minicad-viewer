@@ -1,6 +1,7 @@
 // viewer — 3D 查看器：canvas + 工具栏 + 测量面板 + 信息面板 + Worker 桥 + 生命周期释放
 const { createViewer } = require('../../render/viewer-render');
 const { createBridge } = require('../../core/worker-bridge');
+const { createReadyBridge } = require('../../core/bridge-factory');
 const { createDwgBridge } = require('../../core/dwg-bridge');
 const { loadModel, normalizeResult } = require('../../core/model');
 const { classify, unsupportedFormat } = require('../../core/errors');
@@ -367,43 +368,36 @@ Page({
         }
         initMs = Date.now() - tInit;
       } else {
-        this.bridge = createBridge();
-        this.bridge.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
-        this.bridge.onDiag((d) => { this.lastWorkerDiag = d; });
         this.setProgress('初始化 3D 内核…', 5);
         if (p.format === 'step' || p.format === 'brep') {
           const tInit = Date.now();
-          // 零级：pkg-cad（primary wasm）。**必须**在实例化之前确保 ——
-          // 它原本只挂在 welcome 的 preloadRule 上，从聊天冷启动直进 viewer 时
-          // 页面栈里没有 welcome ⇒ 从未下载 ⇒ load wasm failed（真机实测）。
-          // 语义与 pkg-step 一致：导航到分包占位页激活（loadSubpackage 不够）。
-          try { if (this.app && this.app.ensurePkgCad) await this.app.ensurePkgCad(); } catch (_) {}
-          if (!alive()) { stg.end('cancelled'); return; }
-          // 一级：程序化加载分包（不跳页，避免加载期闪烁）
-          try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
-          if (!alive()) { stg.end('cancelled'); return; }
           try {
-            await this.bridge.ensureReady();
-          } catch (e1) {
-            if (!alive()) { stg.end('cancelled'); return; }
-            // 二级兜底：导航预热（会短暂显示 pkg-step 页；分包已缓存时一次成功不走到这里）
+            this.bridge = await createReadyBridge({
+              app: this.app,
+              make: () => {
+                const b = createBridge();
+                this.bridge = b;
+                b.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
+                b.onDiag((d) => { this.lastWorkerDiag = d; });
+                return b;
+              },
+              kill: (b) => { try { b.dispose(); } catch (_) {} },
+              isAlive: () => alive(),
+            });
+          } catch (e) {
+            if (e.cancelled) { stg.end('cancelled'); return; }
             this.lastStage = 'init-retry';
             log.event('pkg.fail', {
-              loadId: this.loadId, mode: 'nav', err: (e1 && e1.message) || String(e1),
+              loadId: this.loadId, mode: 'nav', err: (e && e.message) || String(e),
             });
             this.setProgress('准备解析组件…', 8);
-            try { this.bridge.dispose(); } catch (_) {}
-            // 两个分包都要再兜一次：primary 可能就是缺 pkg-cad 激活。
-            // 用 warmup*（导航激活）而不是 ensure*（可能只是重复 loadSubpackage）
-            try { if (this.app && this.app.warmupPkgCadByNavigation) await this.app.warmupPkgCadByNavigation(); } catch (_) {}
-            try { if (this.app && this.app.warmupPkgStepByNavigation) await this.app.warmupPkgStepByNavigation(); } catch (_) {}
-            if (!alive()) { stg.end('cancelled'); return; }
-            this.bridge = createBridge();
-            this.bridge.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
-            this.bridge.onDiag((d) => { this.lastWorkerDiag = d; });
-            await this.bridge.ensureReady();
+            throw e;
           }
           initMs = Date.now() - tInit;
+        } else {
+          this.bridge = createBridge();
+          this.bridge.onProgress((m) => { if (alive()) this.onWorkerProgress(m); });
+          this.bridge.onDiag((d) => { this.lastWorkerDiag = d; });
         }
         if (!alive()) { stg.end('cancelled'); return; }
       }
@@ -953,31 +947,14 @@ Page({
     return loop();
   },
 
-  // 创建桥并完成初始化：分包未激活时先程序化加载分包（不跳页），再退化到导航预热
-  // （与 startLoad 一致；诊断模式必须复用）
+  // 创建桥并完成初始化：三级兜底已收编到 core/bridge-factory.js（与 startLoad 同源）
   async _createReadyBridge() {
-    const make = () => {
-      const b = createBridge();
-      (this._diagBridges = this._diagBridges || []).push(b);
-      return b;
-    };
-    let b = make();
-    try { await b.ensureReady(); return b; }
-    catch (e1) {
-      try { b.close({ force: true }); } catch (_) {}
-      // 一级：wx.loadSubpackage（无页面跳转，避免加载期闪烁）
-      try { if (this.app && this.app.ensurePkgStep) await this.app.ensurePkgStep(); } catch (_) {}
-      b = make();
-      try { await b.ensureReady(); return b; }
-      catch (e2) {
-        try { b.close({ force: true }); } catch (_) {}
-        // 二级：导航预热（会短暂显示 pkg-step 页，仅作兜底）
-        try { if (this.app && this.app.warmupPkgStepByNavigation) await this.app.warmupPkgStepByNavigation(); } catch (_) {}
-        b = make();
-        await b.ensureReady();
-        return b;
-      }
-    }
+    return createReadyBridge({
+      app: this.app,
+      make: () => createBridge(),
+      kill: (b) => { try { b.close({ force: true }); } catch (_) {} },
+      onCreate: (b) => { (this._diagBridges = this._diagBridges || []).push(b); },
+    });
   },
 
   async _runOneExperiment(name, seq) {

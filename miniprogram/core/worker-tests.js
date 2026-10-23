@@ -6,6 +6,7 @@
 // 注意：各测试都走**产品真实桥接层**（core/worker-bridge）与真实解析路径
 // （core/model），因此结果对产品行为有直接参考价值。
 const { createBridge } = require('./worker-bridge');
+const { createReadyBridge: createReadyBridgeFactory } = require('./bridge-factory');
 const { createDwgBridge } = require('./dwg-bridge');
 const { loadModel } = require('./model');
 const { writeBufferToUserData, readStepText } = require('./file-intake');
@@ -64,34 +65,15 @@ function appInstance() {
   try { return getApp(); } catch (e) { return null; }
 }
 
-// ── 内核就绪桥：与 viewer 的 _createReadyBridge 同一套三级兜底 ──
-// 为什么要：secondary wasm 在 **pkg-step 分包里**，Worker 实例化前必须确保分包已
-// **激活**。真机实测（bugfix/oom 轮次）：wx.loadSubpackage 报 success 之后，
-// Worker 里 WXWebAssembly.instantiate 仍可能报 load wasm failed；只有导航到
-// 分包占位页激活后才读得到。
-// 测试页原先直接 createBridge()，于是真机上每个需要内核的测试项都在
-// primary-ready 之后失败 —— 而模拟器因为分包文件就在本地磁盘上，所以测不出来。
-// 每一级失败都先 close 再重建，不留悬挂 Worker；全失败时抛最后一个错误。
-//
-// ⚠️ pkg-cad 也必须在第一级之前就确保（真机实测：冷启动/非首页入口下 primary wasm
-// 从未下载 ⇒ load wasm failed）。它和 pkg-step 的区别只是「它还在 welcome 的
-// preloadRule 里」，所以首页路径恰好没事——正因如此这条分支在模拟器上零覆盖。
+// ── 内核就绪桥：三级兜底已收编到 core/bridge-factory.js（与 viewer 同源） ──
+// 保留薄壳以免改动 8 处调用点；实现细节与注释见 bridge-factory.js。
 async function createReadyBridge() {
   const app = appInstance();
-  const make = () => createBridge();
-  const kill = (b) => { try { b.close({ force: true }); } catch (e) { /* ignore */ } };
-  // 一级：只做「不跳页」的提前下载（ensurePkgCad 内部不含 navigateTo）
-  try { if (app && app.ensurePkgCad) await app.ensurePkgCad(); } catch (e) {}
-  let b = make();
-  try { await b.ensureReady(); return b; } catch (e) { kill(b); }
-  try { if (app && app.ensurePkgStep) await app.ensurePkgStep(); } catch (e) {}
-  b = make();
-  try { await b.ensureReady(); return b; } catch (e) { kill(b); }
-  // 二级：导航激活 —— 到这里已经确认实例化失败，跳转本来就是既有成本
-  try { if (app && app.warmupPkgCadByNavigation) await app.warmupPkgCadByNavigation(); } catch (e) {}
-  try { if (app && app.warmupPkgStepByNavigation) await app.warmupPkgStepByNavigation(); } catch (e) {}
-  b = make();
-  try { await b.ensureReady(); return b; } catch (e) { kill(b); throw e; }
+  return createReadyBridgeFactory({
+    app,
+    make: () => createBridge(),
+    kill: (b) => { try { b.close({ force: true }); } catch (e) { /* ignore */ } },
+  });
 }
 
 // DWG 桥同理：LibreDWG wasm 在 pkg-dwg 分包里，语义与 ensurePkgStep 一致

@@ -74,7 +74,9 @@ async function waitTest(page, id, timeoutMs) {
     if (!step1.ok) throw new Error('测试页未正确渲染或首页仍在提示（blocked=' + d.blocked + ' tests=' + step1.testIds.length + ' diag=' + !!d.diagText + ' homeBannerGone=' + homeBannerGone + '）');
 
     // 2) 内核两阶段加载
-    await page.callMethod('onRunTest', { currentTarget: { dataset: { id: 'kernel-load' } } });
+    const kernelButton = await page.$('button[data-id="kernel-load"]');
+    if (!kernelButton) throw new Error('内核测试按钮不存在');
+    await kernelButton.tap();
     const kt = await waitTest(page, 'kernel-load', 60000);
     out.steps.push({ step: 'kernel-load', status: kt.status, summary: kt.summary });
     console.log('kernel-load:', kt.status, '|', kt.summary);
