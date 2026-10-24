@@ -136,14 +136,24 @@ global.WXWebAssembly = {
 (async () => {
   console.log('== parse-worker lifecycle ==');
   // 注入 glue 替身（跳过真实 wasm 实例化，但让 initKernel 设置 wasmMemory）
-  const gluePath = require.resolve(path.join(MP, 'workers/lib/glue.js'));
-  require.cache[gluePath] = {
-    id: gluePath, filename: gluePath, loaded: true, children: [], paths: [],
-    exports: async function fakeFactory(arg) {
-      await new Promise((resolve) => { arg.instantiateWasm({}, (inst) => resolve(inst)); });
-      return { OcctKernel: FakeKernelCtor };
-    },
-  };
+  //
+  // ⚠️ 替身必须盖住 parse-worker **实际** require 的那个模块。
+  // 7acf336（命名版 primary）起 worker 改用 './lib/occt-wasm.js'，而替身仍钉在
+  // glue.js 上 —— 替身静默失效，真 wasm 路径被触发，ready 永远不来，
+  // 表现为最前面那句「worker 注册 onMessage」之后的 waitFor timeout。
+  // 症状离病因很远，所以这里把两条路径都盖住：换哪个文件名都不会再悄悄失效。
+  const GLUE_MODULES = ['workers/lib/occt-wasm.js', 'workers/lib/glue.js'];
+  function installGlueStub(exports) {
+    for (const rel of GLUE_MODULES) {
+      let p;
+      try { p = require.resolve(path.join(MP, rel)); } catch (_) { continue; } // 文件不存在就跳过
+      require.cache[p] = { id: p, filename: p, loaded: true, children: [], paths: [], exports };
+    }
+  }
+  installGlueStub(async function fakeFactory(arg) {
+    await new Promise((resolve) => { arg.instantiateWasm({}, (inst) => resolve(inst)); });
+    return { OcctKernel: FakeKernelCtor };
+  });
   delete require.cache[require.resolve(path.join(MP, 'workers/parse-worker.js'))];
   require(path.join(MP, 'workers/parse-worker.js'));
   ok('worker 注册 onMessage', typeof workerOnMessage === 'function');
@@ -207,20 +217,16 @@ global.WXWebAssembly = {
 
   // 异常/重网格化/拷贝失败用例：重建 worker，用记录全部实例的 glue 替身
   const kernels = [];
-  const gluePath2 = require.resolve(path.join(MP, 'workers/lib/glue.js'));
-  require.cache[gluePath2] = {
-    id: gluePath2, filename: gluePath2, loaded: true, children: [], paths: [],
-    exports: async function fakeFactory(arg) {
-      await new Promise((resolve) => { arg.instantiateWasm({}, (inst) => resolve(inst)); });
-      return {
-        OcctKernel: function () {
-          const k = makeKernel();
-          kernels.push(k);
-          return k.kernel;
-        },
-      };
-    },
-  };
+  installGlueStub(async function fakeFactory(arg) {
+    await new Promise((resolve) => { arg.instantiateWasm({}, (inst) => resolve(inst)); });
+    return {
+      OcctKernel: function () {
+        const k = makeKernel();
+        kernels.push(k);
+        return k.kernel;
+      },
+    };
+  });
   delete require.cache[require.resolve(path.join(MP, 'workers/parse-worker.js'))];
   messages.length = 0;
   require(path.join(MP, 'workers/parse-worker.js'));

@@ -11,6 +11,17 @@ function ok(name, cond, extra) {
 }
 function approx(a, b, eps) { return Math.abs(a - b) <= (eps || 1e-6); }
 
+// 源码级断言必须对着**代码**说话，不能对着注释说话。
+// 实证（M7 突变实验）：core/bridge-factory.js 的 JSDoc 里写着
+// 「① ensurePkgCad（不跳页…）」，而真调用在文件更靠后的位置。
+// 于是「ensurePkgCad 出现在 ensureReady 之前」这条断言，在**真调用被删掉之后**
+// 依然是绿的 —— 注释把守护喂饱了。故源码级比对一律先剥注释。
+function stripComments(src) {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')          // 块注释
+    .replace(/(^|[^:'"\\])\/\/[^\n]*/g, '$1'); // 行注释（避开 URL 里的 //）
+}
+
 // ── STL ──
 const { parseSTL } = require(path.join(ROOT, 'core/stl-parser.js'));
 
@@ -617,7 +628,7 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   const src = fs.readFileSync(WT, 'utf8');
   // ensurePkgStep / warmupPkgStepByNavigation 已收编到 core/bridge-factory.js
   const BF = path.join(ROOT, 'core/bridge-factory.js');
-  const bfSrc = fs.readFileSync(BF, 'utf8');
+  const bfSrc = stripComments(fs.readFileSync(BF, 'utf8'));
   ok('R-PKG 测试页走分包兜底而非裸 createBridge',
     /createReadyBridge/.test(src) && /ensurePkgStep/.test(bfSrc)
     && /warmupPkgStepByNavigation/.test(bfSrc) && /ensurePkgDwg/.test(src)
@@ -718,7 +729,9 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   ok('R-CAD 每级失败都重建 Worker，不留悬挂实例', created === 2, created);
 
   // 源码级：bridge-factory 在第一次 ensureReady 之前确保 pkg-cad（工厂单源实现）
-  const bfSrc = fs.readFileSync(path.join(ROOT, 'core/bridge-factory.js'), 'utf8');
+  // ⚠️ 比对前必须剥注释：工厂的 JSDoc 里就写着「ensurePkgCad」，
+  //    不剥的话真调用被删了这条断言仍然绿着（M7 突变实验实证）。
+  const bfSrc = stripComments(fs.readFileSync(path.join(ROOT, 'core/bridge-factory.js'), 'utf8'));
   const cadAt = bfSrc.indexOf('ensurePkgCad');
   const readyAt = bfSrc.indexOf('ensureReady');
   ok('R-CAD 工厂在第一次 ensureReady 之前确保 pkg-cad',
@@ -727,12 +740,13 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
     /ensurePkgCad/.test(bfSrc) && /warmupPkgCadByNavigation/.test(bfSrc));
 
   // pkg-cad 占位页必须回调放行，否则 ensurePkgCad 只会等 20s 超时
-  const warm = fs.readFileSync(path.join(ROOT, 'pkg-cad/pages/warmup/index.js'), 'utf8');
+  const warm = stripComments(fs.readFileSync(path.join(ROOT, 'pkg-cad/pages/warmup/index.js'), 'utf8'));
   ok('R-CAD pkg-cad 占位页会 notifyPkgCadReady 并自动返回',
     /notifyPkgCadReady/.test(warm) && /navigateBack/.test(warm), warm.slice(0, 80));
+  const appSrc = stripComments(fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8'));
   ok('R-CAD app 导出 ensurePkgCad / notifyPkgCadReady',
-    /ensurePkgCad\(\)/.test(fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8'))
-    && /notifyPkgCadReady/.test(fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8')));
+    /ensurePkgCad\(\)/.test(appSrc)
+    && /notifyPkgCadReady/.test(appSrc));
 
   // ⚠️ 行为级：pkg-cad 的**前置检查绝不能触发页面跳转**。
   // 踩过的坑（两轮）：第一版无条件 navigateTo；第二版把导航兜底挂在 loadSubpackage
@@ -1779,7 +1793,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-PICK __pickQuality 覆盖两种遮挡模式',
     /key: 'thru'/.test(pd) && /key: 'cull'/.test(pd), '只跑了一种模式');
   ok('R-PICK 旧实现基线单独提供（与新实现同源则差异恒为 0）',
-    /__pickQualityBaselineStart/.test(pd) && /const thr2 = 14 \* 14/.test(pd), '缺旧基线');
+    /function __pickQualityBaselineStart\(/.test(pd) && /const thr2 = 14 \* 14/.test(pd), '缺旧基线');
 
   // 8) 测试页本地文件入口：只能挂在 dev 下，且必须有 copyFile 兜底。
   const fi = fs.readFileSync(path.join(ROOT, 'core/file-intake.js'), 'utf8');
@@ -1795,7 +1809,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
 
   // 多视角量测：默认视角复现不出用户的故障，必须保留多视角这一路。
   ok('R-PICK 提供多视角选边量测（默认等轴视角 miss 恒为 0，复现不出故障）',
-    /__pickQualityViews/.test(pd), '缺多视角量测');
+    /function __pickQualityViews\(/.test(pd), '缺多视角量测');
   ok('R-PICK 多视角覆盖正对视角（front/back 是遮挡判据失效的那个视角）',
     /'iso', 'front', 'top', 'left', 'back'/.test(pd), '视角集合缺正/后视');
   ok('R-PICK 多视角含拉远档（用户缩小看全貌时边投影变细）',
@@ -1808,13 +1822,13 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   //    在实体面背后 —— 剔除它是遮挡剔除的定义行为，属指标误判而非拾取缺陷。
   //    没有这个归因探针，后人只看到 43.3% 就会去「修」一个并不存在的缺陷。
   ok('R-PICK 提供遮挡归因探针（区分真缺陷与正确剔除）',
-    /__pickOcclusionBlame/.test(pd), '缺归因探针');
+    /function __pickOcclusionBlame\(/.test(pd), '缺归因探针');
   ok('R-PICK 归因按「目标边自身是否在遮挡面之后」判定，不用最终选中谁',
-    /__segNearestFor/.test(pd) && /behind\s*=/.test(pd), '归因依赖了最终选中结果');
+    /__segNearestFor\(/.test(pd) && /behind\s*=/.test(pd), '归因依赖了最终选中结果');
   ok('R-PICK 归因输出 realDefectRate 与 correctCullRate（两个率必须分开看）',
     /realDefectRate/.test(pd) && /correctCullRate/.test(pd), '缺少分离的归因指标');
   ok('R-PICK 渲染层暴露只读逐段最近点探针（归因不得走生产候选）',
-    /__segNearestFor/.test(vr), '渲染层缺只读探针');
+    /__segNearestFor\(/.test(vr), '渲染层缺只读探针');
   // UI 提示不得复述已被证伪的归因（「正对视角会剔除过多」）。
   // 提示可以说明用户可观察到的行为，但不得断言一个未经验证的成因。
   ok('R-PICK 遮挡剔除提示不得断言「正对视角剔除过多」（该成因已被归因实测推翻）',
@@ -1828,7 +1842,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   //     （ambiguousShare=1，内点口径精确率 100%）；用端点口径的精确率直接汇报，
   //     会把不可判定的样本算成拾取失败。
   ok('R-PICK 提供歧义审计（区分共享顶点无解样本与真缺陷）',
-    /__pickAmbiguityAudit/.test(pd), '缺歧义审计');
+    /function __pickAmbiguityAudit\(/.test(pd), '缺歧义审计');
   ok('R-PICK 歧义审计支持内点口径（端点样本在几何上无唯一解）',
     /interiorOnly/.test(pd) && /0\.15/.test(pd) && /0\.85/.test(pd), '缺内点口径');
   ok('R-PICK 歧义审计分别输出 ambiguousShare 与 exactRateDeterminable',
@@ -2001,6 +2015,51 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     const r = computeDepthRange({ dist: 300, R: 50 });
     ok('R-DEPTH 典型比率 ~1e3（远小于静态 1e9）', r.ratio < 1e4, `ratio=${r.ratio}`);
   }
+}
+
+// ── R-DIAG：诊断面「搬走之后还在、还接线」必须是运行时事实，不能只靠源码正则 ──
+// 背景（A 项）：31 个诊断方法整体搬进 core/experiments.js 与 core/pick-diagnostics.js，
+// 页面只留 __diag 分发器。源码级 regex 有三种失明，都会让守护在代码已坏时仍然绿着：
+//   ① 注释里出现同样的词 → 正则匹配到了注释（M7 实证：工厂的 JSDoc 喂饱了 ensurePkgCad 断言）
+//   ② 名字是超集（__pickAmbiguityAuditX 也匹配 /__pickAmbiguityAudit/）
+//   ③ 函数被整段注释掉，但 `function __x(` 的字样还在
+// 所以这里直接 require 两个 module，要求「基线里的每个诊断名都还在、且都是真函数」，
+// 并要求页面上不再有这些方法的重复实现。
+{
+  // 基线 = 架构深化实施前（7acf336）页面上的全部诊断方法名。
+  // DWG 的 createReadyDwgBridge 走独立 seam，不在此列。
+  const DIAG_NAMES = [
+    '__diag', '__diagExport', '__measures', '__probeRender', '__themeTest', '__modeViewTest',
+    '__pickTest', '__pickAll', '__pickFaceTest', '__distanceTapTest',
+    '__pickQuality', '__pickQualityStart', '__pickQualityPoll', '__pqStep',
+    '__pickQualityBaseline', '__pickQualityBaselineStart', '__pickQualityBaselinePoll', '__pqbStep',
+    '__pickGeometryProbe', '__pickCompareOldNew', '__pickOcclusionSweep', '__pickAmbiguityAudit',
+    '__pickModeState', '__pickModeBuildCost', '__pickModePickAtEdge', '__pickModeTap', '__pickSetMode',
+    '__pickOcclusionBlame', '__pickQualityViews', '__pickOcclusionDiagnose',
+    '__runExperiment',
+  ];
+  const pdMod = require(path.join(ROOT, 'core/pick-diagnostics.js'));
+  const exMod = require(path.join(ROOT, 'core/experiments.js'));
+  const notCallable = DIAG_NAMES.filter((n) => {
+    const f = pdMod[n] !== undefined ? pdMod[n] : exMod[n];
+    return typeof f !== 'function';
+  });
+  ok('R-DIAGW 基线里的每个诊断方法都搬进了 module 且可调用',
+    notCallable.length === 0, { notCallable });
+  // 页面不得再重复实现这些方法（否则会出现「两处实现、只有一处被调用」的漂移）
+  // __diag 例外：它就是留在页面上的那个分发器。
+  const pgSrc2 = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
+  const dupOnPage = DIAG_NAMES
+    .filter((n) => n !== '__diag')
+    .filter((n) => new RegExp('^  (async )?' + n + '\\(', 'm').test(pgSrc2));
+  ok('R-DIAGW 页面只剩分发器（诊断方法不在页面上重复实现）',
+    dupOnPage.length === 0, { dupOnPage });
+  // 分发器必须真的把名字路由到两个 module（否则 automator 的 callDiag 全是空转）
+  ok('R-DIAGW 页面 __diag 分发器路由到两个 module',
+    /experiments\[name\] \|\| pickDiagnostics\[name\]/.test(pgSrc2)
+    && /require\('\.\.\/\.\.\/core\/experiments'\)/.test(pgSrc2)
+    && /require\('\.\.\/\.\.\/core\/pick-diagnostics'\)/.test(pgSrc2),
+    '分发器没接上 module');
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

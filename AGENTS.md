@@ -52,7 +52,7 @@
 |---|---|---|
 | `pkg-cad` | `occt-primary.wasm.br` — BREP 核心 + Emscripten 运行时 | 1,801 KB |
 | `pkg-step` | `occt-secondary.wasm.br` — STEP 读链闭包 | 896 KB |
-| 主包 `workers/lib/` | `glue.js` — Emscripten glue（已打 worker 守卫） | ~285 KB（未压缩） |
+| 主包 `workers/lib/` | `occt-wasm.js` — Emscripten glue（命名版 primary，已打 worker 守卫） | ~285 KB（未压缩） |
 | `pkg-dwg` | `libredwg.wasm.br` — LibreDWG DWG→ASCII DXF（**独立 wasm，非 wasm-split**） | 738 KB |
 | 主包 `workers/lib/` | `libredwg.js` — LibreDWG glue（构建期由 `patch-glue.cjs` 强制 worker 守卫） | ~64 KB（未压缩） |
 
@@ -111,7 +111,7 @@ miniprogram/                 # 产品工程（唯一可写处）
 ├── components/              # 自写组件（不引第三方 UI 库）
 ├── core/                    # 业务逻辑（文件接收/状态/选边/Worker 桥）
 ├── render/                  # 渲染层（three-platformize）
-├── workers/                 # Worker（parse-worker.js + lib/glue.js）
+├── workers/                 # Worker（parse-worker.js + lib/occt-wasm.js）
 ├── pkg-cad/                 # 分包（primary wasm + canvas 页）
 └── pkg-step/                # 分包（secondary wasm + 加载占位页）
 ```
@@ -188,6 +188,16 @@ node tools\product-automator.cjs
 # 测试页自动化（pages/test：内核两阶段加载 + 解析冒烟 golden + 特性探针）
 node tools\test-page-automator.cjs
 
+# pick 系 automator 全量回归（9 个脚本顺序跑，脚本之间会清掉残留 DevTools 实例）
+# ⚠️ 会强制杀掉本机所有微信开发者工具进程，跑之前先关掉自己开的窗口
+bash tools/run-automator-regression.sh
+
+# 源码级守护的「有牙」自证：故意改坏生产代码，断言守护会叫（见 §6.0）
+node tools\mutation-test.cjs
+
+# 诊断面「逐字搬运」核对：基线钉在 7acf336（架构深化实施前），29 个方法逐个比对
+node tools\verify-verbatim-move.cjs
+
 # iOS 真机自动化（Windows DevTools + 扫码真机调试；脚本会拉起 IDE 并等扫码）
 #   probe     —— 连通性实验：真机连接 → 读设备信息 → 截图落盘
 #   test-page —— 测试页断言，逐项续跑（崩了重扫码即可从断点继续）
@@ -241,6 +251,7 @@ wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh
 | 渲染 / UI | DevTools 模拟器 + 至少一台真机 |
 | 测试页（`pages/test` / `core/worker-tests.js` / `core/probes.js`） | `node tools\test-page-automator.cjs` + `node tools\product-automator.cjs`（确认首页未回归） |
 | 运行版本水印（`core/debug.js` 的 `versionBadge()`） | `node tools\badge-automator.cjs`（**模拟 release，不必上线**）+ 体验版真机看观感 |
+| 改动源码级守护（`tools/unit-test.cjs` 里的 regex 断言） | `node tools\mutation-test.cjs`（故意改坏生产代码，断言守护会叫）—— 见下方说明 |
 
 **「正式版只有上线才能验」是个伪约束**：automator 的 `mockWxMethod` 能把
 `wx.getAccountInfoSync` 整个换成任意返回值，于是在开发者工具里就能模拟
@@ -255,6 +266,33 @@ develop / trial / release / 取不到。改任何**按 envVersion 分支**的代
 若未在 iOS 真机跑过，一律按「未验证」记。
 
 真机结果需回传 JSON 存档。
+
+### 6.0 源码级守护的「有牙」自证（`tools/mutation-test.cjs`）
+
+`tools/unit-test.cjs` 里有大量**源码级 regex 断言**（钉「这段代码不许被改坏」）。
+它们有三种失明方式，都会让守护在代码已经坏掉时**依然绿着**：
+
+1. **注释喂饱** —— 注释里出现同样的词就算匹配。实证：`core/bridge-factory.js`
+   的 JSDoc 写着「① ensurePkgCad（…）」，真调用在更靠后处，于是
+   「ensurePkgCad 出现在 ensureReady 之前」这条断言在**真调用被删后仍然绿**。
+2. **名字是超集** —— `/__pickAmbiguityAudit/` 也匹配 `__pickAmbiguityAuditX`。
+3. **函数被注释掉** —— `function __x(` 的字样还在，但函数已经没了。
+
+因此源码级断言必须：**① 比对前先剥注释**（`stripComments`）；
+**② 钉函数声明/调用形态而不是裸名字**（`/function __x\(/`、`/__x\(/`）；
+**③ 能用运行时断言就别用正则** —— `R-DIAGW` 直接 `require` 两个诊断 module，
+要求基线里的每个诊断名都还在且**是函数**。
+
+改任何源码级断言后，跑：
+
+```bash
+node tools\mutation-test.cjs
+```
+
+它把 `miniprogram/` 复制到 `.tmp/` 沙箱，逐个施加 15 种**真实世界会发生的退化**
+（容差改值、1/w 插值退化成朴素 lerp、裁决变非单调、投影行列约定写错、
+工厂删掉 ensurePkgCad、诊断方法改名/注释掉/从导出表摘掉、页面把诊断方法抄回一份…），
+断言对应守护确实变红。守护失声 ⇒ 断言本身有盲区，必须先修断言。
 
 ### 6.1 iOS 真机验证通路（`tools/ios-remote.cjs`）
 

@@ -1,0 +1,243 @@
+// mutation-test.cjs — 证明「改指到 module 源码」的那些守护**还有牙**。
+//
+// 背景：A/B/F 三项把逻辑搬进 module 后，tools/unit-test.cjs 里一批源码级
+// regex 断言也跟着改指了新位置。改指有三种坏法：
+//   ① 指错文件（断言对着一份没人改的副本白过）
+//   ② 指对了但正则写虚（任何内容都能匹配）
+//   ③ 指对了、也匹配，但**已经不覆盖真正的生产路径**（比如搬到 module 后
+//      页面其实还在用旧的实现）
+// 静态看源码分不出来，只能**故意把生产代码改坏**，看守护会不会叫。
+//
+// 做法：把 miniprogram/ 与 tools/unit-test.cjs 复制到 .tmp/ 下的一次性沙箱，
+// 逐个施加「真实世界会发生的退化」，跑单测，断言对应守护确实变红。
+//
+// 用法: node tools/mutation-test.cjs
+const { execFileSync } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.resolve(__dirname, '..');
+const SANDBOX = path.join(ROOT, '.tmp', 'mutation');
+
+// ── 退化清单 ──
+const MUTATIONS = [
+  {
+    id: 'M1-slop-default',
+    file: 'miniprogram/core/pick-core.js',
+    from: 'Math.max(1e-4, R * 0.2)',
+    to: 'Math.max(1e-4, R * 0.3)',
+    expect: ['遮挡容差默认 R*0.2'],
+  },
+  {
+    id: 'M2-tolerance-14',
+    file: 'miniprogram/core/pick-core.js',
+    from: 'tolerance: 14',
+    to: 'tolerance: 18',
+    expect: ['默认命中半径仍是实测过的 14px'],
+  },
+  {
+    id: 'M3-naive-lerp',
+    file: 'miniprogram/core/pick-core.js',
+    from: 'const wa2 = (1 - t) / aw, wb2 = t / bw;',
+    to: 'const wa2 = (1 - t), wb2 = t;',
+    expect: ['最近点深度用 1/w 空间插值'],
+  },
+  {
+    id: 'M4-nonmonotonic-tiebreak',
+    file: 'miniprogram/core/pick-core.js',
+    from: 'if (r.d2 < bestD2 || (r.d2 === bestD2 && r.depth < bestDepth)) {',
+    to: 'if (r.d2 < bestD2 - 4 || (r.d2 < bestD2 + 4 && r.depth < bestDepth)) {',
+    expect: ['裁决严格单调于屏幕距离'],
+  },
+  {
+    id: 'M5-w-row-convention',
+    file: 'miniprogram/core/pick-core.js',
+    from: 'const w = m[3] * x + m[7] * y + m[11] * z + m[15];',
+    to: 'const w = m[0] * x + m[4] * y + m[8] * z + m[12];',
+    expect: ['生产投影的 w 取第 3 行'],
+  },
+  {
+    id: 'M6-default-pierce',
+    file: 'miniprogram/core/pick-core.js',
+    from: 'ignoreOcclusion: true',
+    to: 'ignoreOcclusion: false',
+    expect: ['生产默认穿透'],
+  },
+  {
+    id: 'M7-factory-drops-ensurePkgCad',
+    file: 'miniprogram/core/bridge-factory.js',
+    from: 'try { if (app && app.ensurePkgCad) await app.ensurePkgCad(); } catch (_) {}',
+    to: '/* 故意删掉 ensurePkgCad */',
+    expect: ['工厂在第一次 ensureReady 之前确保 pkg-cad'],
+  },
+  {
+    id: 'M8-diag-single-mode',
+    file: 'miniprogram/core/pick-diagnostics.js',
+    from: "key: 'thru'",
+    to: "key: 'onlyMode'",
+    expect: ['__pickQuality 覆盖两种遮挡模式'],
+  },
+  {
+    id: 'M9-diag-loses-ambiguity-audit',
+    file: 'miniprogram/core/pick-diagnostics.js',
+    from: 'function __pickAmbiguityAudit(ctx,',
+    to: 'function __pickAmbiguityAuditX(ctx,',
+    expect: ['歧义审计'],
+  },
+  {
+    id: 'M10-page-regains-occlusion-toggle',
+    file: 'miniprogram/pages/viewer/index.js',
+    // 这是「方法整体下线」的守护，正向注入才测得到（页面里本来就没有这个方法了）
+    from: '  clearPanel() {',
+    to: '  toggleOcclusion() { this.setData({ ignoreOcclusion: false }); },\n  clearPanel() {',
+    expect: ['遮挡开关已下线且方法零残留'],
+  },
+  {
+    id: 'M11-diag-loses-multiview',
+    file: 'miniprogram/core/pick-diagnostics.js',
+    from: 'function __pickQualityViews(ctx,',
+    to: 'function __pickQualityViewsX(ctx,',
+    expect: ['提供多视角选边量测'],
+  },
+  {
+    id: 'M12-comment-only-ensurePkgCad',
+    file: 'miniprogram/core/bridge-factory.js',
+    // 注释里保留名字、真调用删掉：注释不得喂饱守护
+    from: 'try { if (app && app.ensurePkgCad) await app.ensurePkgCad(); } catch (_) {}',
+    to: '// try { if (app && app.ensurePkgCad) await app.ensurePkgCad(); } catch (_) {}',
+    expect: ['工厂在第一次 ensureReady 之前确保 pkg-cad'],
+  },
+  {
+    id: 'M13-diag-export-dropped',
+    file: 'miniprogram/core/pick-diagnostics.js',
+    // 导出表里删掉一项：运行时守卫必须发现「诊断名不在 module 里了」
+    from: '__pickOcclusionBlame,',
+    to: '',
+    expect: ['基线里的每个诊断方法都搬进了 module 且可调用'],
+  },
+  {
+    id: 'M14-diag-function-commented-out',
+    file: 'miniprogram/core/pick-diagnostics.js',
+    // 整块注释掉 + 从导出表里摘掉：源码正则会失明（`function __x(` 的字样还在），
+    // 运行时守卫必须抓住「这个诊断名不再可调用」
+    commentOut: { name: '__pickQualityViews', alsoRemoveExport: true },
+    expect: ['基线里的每个诊断方法都搬进了 module 且可调用'],
+  },
+  {
+    id: 'M15-page-duplicates-diag-method',
+    file: 'miniprogram/pages/viewer/index.js',
+    // 页面把诊断方法又抄了一份：两处实现 ⇒ 只有一处被调用 ⇒ 漂移
+    from: '  clearPanel() {',
+    to: '  __pickQualityViews() { return null; },\n  clearPanel() {',
+    expect: ['页面只剩分发器'],
+  },
+];
+
+function sh(cmd, args, cwd) {
+  return execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+}
+
+function sandbox() {
+  fs.rmSync(SANDBOX, { recursive: true, force: true });
+  fs.mkdirSync(SANDBOX, { recursive: true });
+  fs.cpSync(path.join(ROOT, 'miniprogram'), path.join(SANDBOX, 'miniprogram'), { recursive: true });
+  // 单测还会读 tools/ 下的夹具（DWG golden 等），整个 tools/ 一起搬过来
+  fs.cpSync(path.join(ROOT, 'tools'), path.join(SANDBOX, 'tools'), {
+    recursive: true,
+    filter: (src) => src.indexOf('node_modules') < 0,
+  });
+}
+
+function runTests() {
+  try {
+    const out = sh(process.execPath, [path.join(SANDBOX, 'tools', 'unit-test.cjs')], SANDBOX);
+    return { out, rc: 0 };
+  } catch (e) {
+    return { out: (e.stdout || '') + (e.stderr || ''), rc: e.status === undefined ? -1 : e.status };
+  }
+}
+
+function failingLines(out) {
+  return out.split('\n').filter((l) => l.includes('FAIL '));
+}
+
+// 整块注释掉某个函数：注释掉从 `function <name>(` 到其**配对收尾**的所有行。
+// （只注释首行会把函数体留在模块顶层 ⇒ 语法错误，那是「另一种坏」，不是这里要测的；
+//   也不能用「第一个 `}`」来找收尾 —— 嵌套块的 `}` 缩进更浅，会提前收尾。）
+function commentOutFunction(lines, name) {
+  const start = lines.findIndex((l) => new RegExp('^\\s*(async\\s+)?function\\s+' + name + '\\s*\\(').test(l));
+  if (start < 0) return null;
+  let depth = 0;
+  let opened = false;
+  let end = -1;
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i].replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
+    for (const ch of line) {
+      if (ch === '{') { depth++; opened = true; }
+      else if (ch === '}') { depth--; }
+    }
+    if (opened && depth === 0) { end = i; break; }
+  }
+  if (end < 0) return null;
+  const out = lines.slice();
+  for (let i = start; i <= end; i++) out[i] = '// ' + out[i];
+  return { text: out.join('\n'), span: [start, end] };
+}
+
+// 基线：未施加任何退化时必须全绿
+sandbox();
+const base = runTests();
+const baseFail = failingLines(base.out);
+console.log(`基线（未改坏）：${base.rc === 0 && baseFail.length === 0 ? '全绿' : '异常 FAIL ' + baseFail.length + ' 条'}`);
+if (baseFail.length) {
+  baseFail.forEach((l) => console.log('  ' + l.trim()));
+  console.log('基线就不绿 ⇒ 沙箱环境有问题，突变测试无效');
+  process.exit(2);
+}
+
+let bad = 0;
+for (const m of MUTATIONS) {
+  const target = path.join(SANDBOX, m.file);
+  const original = fs.readFileSync(target, 'utf8');
+  let mutated = null;
+  if (m.commentOut) {
+    const r = commentOutFunction(original.split('\n'), m.commentOut.name);
+    if (!r) {
+      console.log(`  [${m.id}] SKIP — 找不到可注释的函数 ${m.commentOut.name}`);
+      bad++;
+      continue;
+    }
+    mutated = r.text;
+    if (m.commentOut.alsoRemoveExport) {
+      // 导出表里也摘掉，否则 module 加载即 ReferenceError（那是另一种坏，
+      // 会让运行时守卫根本没机会跑）
+      mutated = mutated.replace(new RegExp('\\b' + m.commentOut.name + ',', 'g'), '');
+    }
+  } else {
+    if (original.indexOf(m.from) < 0) {
+      console.log(`  [${m.id}] SKIP — 退化锚点未命中（源已变，锚点过时）: ${m.from}`);
+      bad++;
+      continue;
+    }
+    mutated = original.replace(m.from, m.to);
+  }
+  fs.writeFileSync(target, mutated, 'utf8');
+  const r = runTests();
+  const fails = failingLines(r.out);
+  fs.writeFileSync(target, original, 'utf8');
+
+  const hit = m.expect.filter((e) => fails.some((l) => l.includes(e)));
+  // 守护有两种叫法：断言变红（FAIL），或整个套件直接崩掉（FATAL）。
+  // 后者更响，同样算「被抓住」。
+  const crashed = /FATAL/.test(r.out);
+  const guardBite = hit.length > 0 || crashed;
+  if (!guardBite) bad++;
+  console.log(`  [${m.id}] ${guardBite ? '守护有牙 ✓' : '守护失声 ✗'}  期望命中 ${m.expect.length} 条，实际命中 ${hit.length} 条（共 ${fails.length} 条 FAIL${crashed ? '，且套件崩溃' : ''}）`);
+  if (!guardBite) {
+    console.log('    未命中的期望：' + m.expect.filter((e) => !hit.includes(e)).map((e) => JSON.stringify(e)).join(', '));
+    fails.slice(0, 6).forEach((l) => console.log('    FAIL: ' + l.trim()));
+  }
+}
+
+fs.rmSync(SANDBOX, { recursive: true, force: true });
+console.log(bad ? `MUTATION_TEST_FAIL（${bad} 项）` : 'MUTATION_TEST_PASS（全部退化都被守护抓住）');
+process.exit(bad ? 1 : 0);
