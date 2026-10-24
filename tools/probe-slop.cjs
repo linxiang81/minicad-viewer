@@ -3,6 +3,7 @@
 // 实测 T1.stp 用 1% 时遮挡模式精确率 38.97%；这里量出真实曲线再定默认值。
 const { spawn } = require('child_process');
 const path = require('path');
+const { callDiag } = require('./diag-helper');
 const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..');
 const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
@@ -39,7 +40,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     if (!data || !data.ready) { console.error('viewer not ready'); process.exit(1); }
     console.log('viewer ready edges=' + data.edgeCount);
-    const sweep = await vp.callMethod('__pickOcclusionSweep', 5, 100);
+    const sweep = await callDiag(vp, '__pickOcclusionSweep', 5, 100);
     out.sweep = sweep;
     console.log(JSON.stringify(sweep, null, 2));
   } catch (e) { out.fatal = e.message; console.error('FATAL:', e.message); }

@@ -2,6 +2,7 @@
 // 换几个典型视角（含拉远 3 倍）再量一遍，找 miss 的真正来源。
 const { spawn } = require('child_process');
 const path = require('path');
+const { callDiag } = require('./diag-helper');
 const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..');
 const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
@@ -38,7 +39,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     if (!data || !data.ready) { console.error('viewer not ready'); process.exit(1); }
     console.log('viewer ready edges=' + data.edgeCount);
-    const views = await vp.callMethod('__pickQualityViews', 5, 60);
+    const views = await callDiag(vp, '__pickQualityViews', 5, 60);
     out.views = views;
     console.log('view    zoom  n      thru(exact/wrong/miss)   cull(exact/wrong/miss)');
     for (const r of views.rows) {
@@ -48,7 +49,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         ('  ' + r.cull.exact + '/' + r.cull.wrong + '/' + r.cull.miss + ' = ' + (r.cull.exactRate * 100).toFixed(1) + '%'));
     }
     console.log('worst:', JSON.stringify(views.worst));
-    const diag = await vp.callMethod('__pickOcclusionDiagnose', 'front');
+    const diag = await callDiag(vp, '__pickOcclusionDiagnose', 'front');
     out.frontDiag = diag;
     console.log('front 遮挡诊断: R=' + diag.R + ' samples=' + diag.samples + ' probe=' + JSON.stringify(diag.probe));
     for (const r of diag.rows) console.log('  slop=' + r.slop.toFixed(0) + ' exactRate=' + (r.exactRate*100).toFixed(1) + '% (e=' + r.exact + ' w=' + r.wrong + ' m=' + r.miss + ')');

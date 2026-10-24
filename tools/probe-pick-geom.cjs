@@ -3,6 +3,7 @@
 // 关键量：每条边的屏幕中点落在哪、有多少条边挤在同一像素、阈值内候选数分布。
 const { spawn } = require('child_process');
 const path = require('path');
+const { callDiag } = require('./diag-helper');
 const ROOT = path.resolve(__dirname, '..');
 const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
 const CLI = 'C:\\Program Files (x86)\\Tencent\\微信web开发者工具\\cli.bat';
@@ -38,7 +39,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     if (!data || !data.ready) { console.error('viewer not ready: ' + JSON.stringify(data)); process.exit(1); }
     console.log('viewer ready: edges=' + data.edgeCount + ' faces=' + data.faceCount + ' tri=' + data.triangleCount);
 
-    const g = await vp.callMethod('__pickGeometryProbe');
+    const g = await callDiag(vp, '__pickGeometryProbe');
     console.log(JSON.stringify(g, null, 2));
   } catch (e) { console.error('FATAL:', e.message); }
   await mini.disconnect();

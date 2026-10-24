@@ -14,6 +14,7 @@
 // 用法: node tools/pick-quality-automator.cjs [step路径]
 const { spawn } = require('child_process');
 const path = require('path');
+const { callDiag } = require('./diag-helper');
 const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..');
 const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
@@ -105,15 +106,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       ready: data.ready, error: data.error,
       tri: data.triangleCount, edges: data.edgeCount, faces: data.faceCount,
     });
-    if (!data.ready) { try { out.diag = await vp.callMethod('__diag'); } catch (e) {} throw new Error('viewer not ready: ' + data.error); }
+    if (!data.ready) { try { out.diag = await callDiag(vp, '__diag'); } catch (e) {} throw new Error('viewer not ready: ' + data.error); }
 
     // 选边质量（分批 + 轮询：664 边 × 9 点 × 2 模式 远超 automator ~19s 响应上限）
-    const started = await vp.callMethod('__pickQualityStart', SAMPLES, 20);
+    const started = await callDiag(vp, '__pickQualityStart', SAMPLES, 20);
     console.log('  __pickQualityStart =>', JSON.stringify(started));
     let q = null;
     for (let i = 0; i < 300; i++) {
       await sleep(1500);
-      try { q = await vp.callMethod('__pickQualityPoll'); } catch (e) { continue; }
+      try { q = await callDiag(vp, '__pickQualityPoll'); } catch (e) { continue; }
       if (!q) continue;
       if (q.error) { record('选边质量（新实现）', false, { error: q.error }); break; }
       if (q.done) break;
@@ -148,12 +149,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     //    实测差 0.3%（18/5976），全部落在这类点上。
     //    真正的判据是：新实现**不得显著更差**（容差 1 个百分点，覆盖并列项的抖动）。
     try {
-      const bs = await vp.callMethod('__pickQualityBaselineStart', SAMPLES, 20);
+      const bs = await callDiag(vp, '__pickQualityBaselineStart', SAMPLES, 20);
       console.log('  __pickQualityBaselineStart =>', JSON.stringify(bs));
       let b = null;
       for (let i = 0; i < 600; i++) {
         await sleep(2000);
-        try { b = await vp.callMethod('__pickQualityBaselinePoll'); } catch (e) { continue; }
+        try { b = await callDiag(vp, '__pickQualityBaselinePoll'); } catch (e) { continue; }
         if (!b) continue;
         if (b.error || b.done) break;
       }
@@ -172,7 +173,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     // 逐点归因：把「判不可分」和「真的选错」分开 ——
     // 否则新旧差异里的并列项会掩盖真缺陷。
     try {
-      const cmp = await vp.callMethod('__pickCompareOldNew', 0);
+      const cmp = await callDiag(vp, '__pickCompareOldNew', 0);
       out.compare = cmp;
       console.log('  新旧逐点对照: checked=' + cmp.checked + ' agree=' + cmp.agree + ' differ=' + cmp.differ);
       // 判据：差异点里，被选中的那条与目标边**屏幕距离都 ≤0.5px** 时算「不可分」，
@@ -186,7 +187,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     // 渲染
     try {
-      const pr = await vp.callMethod('__probeRender');
+      const pr = await callDiag(vp, '__probeRender');
       out.renderProbe = pr;
       record('渲染可见', !!(pr && !pr.err && !pr.renderErr && pr.nonBg > 0), { nonBg: pr && pr.nonBg });
     } catch (e) { out.renderProbeErr = e.message; }

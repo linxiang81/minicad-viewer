@@ -1,6 +1,7 @@
 // probe-compare.cjs — 跑 __pickCompareOldNew，把新旧裁决的分歧点连同中间量吐出来
 const { spawn } = require('child_process');
 const path = require('path');
+const { callDiag } = require('./diag-helper');
 const ROOT = path.resolve(__dirname, '..');
 const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
 const CLI = 'C:\\Program Files (x86)\\Tencent\\微信web开发者工具\\cli.bat';
@@ -34,7 +35,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     if (!data || !data.ready) { console.error('viewer not ready: ' + JSON.stringify(data && { ready: data.ready, error: data.error })); process.exit(1); }
     console.log('viewer ready edges=' + data.edgeCount);
-    const cmp = await vp.callMethod('__pickCompareOldNew', 8);
+    const cmp = await callDiag(vp, '__pickCompareOldNew', 8);
     console.log(JSON.stringify(cmp, null, 2));
   } catch (e) { console.error('FATAL:', e.message); }
   await mini.disconnect();

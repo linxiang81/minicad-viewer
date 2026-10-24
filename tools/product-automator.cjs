@@ -4,6 +4,7 @@
 // 用法: node tools/product-automator.cjs [--sample box.step] [--sample box.brep]
 const { spawn } = require('child_process');
 const path = require('path');
+const { callDiag } = require('./diag-helper');
 const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..');
 // 复用 POC 工具已安装的 miniprogram-automator，避免在根目录另装依赖
@@ -120,7 +121,7 @@ const GOLDEN = {
         continue;
       }
       if (!data.ready) {
-        try { const diag = await p.callMethod('__diag'); rec.diag = diag; console.log('  DIAG:', JSON.stringify(diag)); } catch (e) { rec.diagErr = e.message; }
+        try { const diag = await callDiag(p, '__diag'); rec.diag = diag; console.log('  DIAG:', JSON.stringify(diag)); } catch (e) { rec.diagErr = e.message; }
       }
       rec.progressText = data.progressText;
       rec.data = { ready: data.ready, error: data.error, triangleCount: data.triangleCount, edgeCount: data.edgeCount, positionCount: data.positionCount };
@@ -136,7 +137,7 @@ const GOLDEN = {
         rec.parsePass = !!(data.ready && data.triangleCount > 0 && data.edgeCount > 0);
         // 走真实 Viewer 选边处理链，检查被选中的边是否携带产品名，并最终进入 WXML 标题。
         try {
-          const picked = await p.callMethod('__pickModePickAtEdge', 0, 0.5);
+          const picked = await callDiag(p, '__pickModePickAtEdge', 0, 0.5);
           rec.pickedEdge = picked;
           if (picked && picked.picked != null && picked.picked >= 0 && picked.x != null) {
             await p.callMethod('tapEdge', picked.x, picked.y);
@@ -168,7 +169,7 @@ const GOLDEN = {
         console.log(`  triangleCount=${data.triangleCount} (期望 ${g.triangleCount}) edgeCount=${data.edgeCount} (期望 ${g.edgeCount}) => ${geometryOk ? 'PASS' : 'FAIL'}`);
         // 精确值断言：volume/area/length/bbox（解析精确值 <1e-9，相对误差 <1e-6）
         try {
-          const ms = await p.callMethod('__measures');
+          const ms = await callDiag(p, '__measures');
           if (ms && ms.measures) {
             rec.measures = { volume: ms.measures.volume, area: ms.measures.area, length: ms.measures.length, triangleCount: ms.measures.triangleCount, positionCount: ms.measures.positionCount };
             rec.bbox = ms.bbox;
@@ -196,14 +197,14 @@ const GOLDEN = {
         } catch (e) { rec.measuresErr = e.message; }
         // 渲染探针：读回 WebGL 像素断言模型可见
         try {
-          const probe = await p.callMethod('__probeRender');
+          const probe = await callDiag(p, '__probeRender');
           rec.renderProbe = probe;
           rec.renderPass = !!(probe && !probe.err && !probe.renderErr && probe.nonBg > 0);
           console.log(`  renderProbe: ${JSON.stringify(probe)} => ${rec.renderPass ? 'RENDER PASS' : 'RENDER FAIL'}`);
         } catch (e) { rec.renderProbeErr = e.message; }
         // 选边管线：对每条边的中点屏幕投影处做拾取，统计命中/精确命中
         try {
-          const res = await p.callMethod('__pickAll');
+          const res = await callDiag(p, '__pickAll');
           if (res) {
             const items = res.items || res;
             const total = items.length;
@@ -217,7 +218,7 @@ const GOLDEN = {
         } catch (e) { rec.pickErr = e.message; }
         // 选面管线：屏幕中心射线拾取
         try {
-          const facePick = await p.callMethod('__pickFaceTest');
+          const facePick = await callDiag(p, '__pickFaceTest');
           rec.facePick = facePick;
           const expectFace = g.volume != null; // STEP/BREP 应有面；STL 无
           rec.facePickPass = expectFace ? !!(facePick && facePick.faceIndex >= 0 && facePick.area > 0) : !!(facePick && (facePick.miss || facePick.faceIndex < 0));
@@ -225,7 +226,7 @@ const GOLDEN = {
         } catch (e) { rec.facePickErr = e.message; }
         // 两点测距（走真实 tapDistance 路径）：有三角面的模型（含 STL/glTF）应可测距
         try {
-          const dtest = await p.callMethod('__distanceTapTest');
+          const dtest = await callDiag(p, '__distanceTapTest');
           rec.distance = dtest && dtest.raw ? { d: dtest.raw.d, a: dtest.raw.a, b: dtest.raw.b } : dtest;
           const canRaycast = g.triangleCount > 0;
           const ok = canRaycast ? !!(dtest && dtest.raw && dtest.raw.d > 0 && isFinite(dtest.raw.d)) : true;
@@ -243,7 +244,7 @@ const GOLDEN = {
         } catch (e) { rec.volumeErr = e.message; }
         // 默认网格：3D 模型应默认显示网格；2D 图纸不适用
         try {
-          const pr = await p.callMethod('__probeRender');
+          const pr = await callDiag(p, '__probeRender');
           const is3D = !(pr && pr.mode2d);
           rec.grid = pr && pr.grid;
           rec.gridPass = is3D ? !!(pr && pr.grid && pr.grid.visible) : true;
@@ -251,7 +252,7 @@ const GOLDEN = {
         } catch (e) { rec.gridErr = e.message; }
         // 显示模式 + 标准视图
         try {
-          const mv = await p.callMethod('__modeViewTest');
+          const mv = await callDiag(p, '__modeViewTest');
           rec.modeView = mv;
           if (mv && mv.modes && mv.views) {
             const modeOk = mv.modes.every((x) => !x.err && (x.mode === 'wireframe' ? true : x.nonBg > 0));
@@ -263,7 +264,7 @@ const GOLDEN = {
         // 主题：跟随系统（无手动切换）——3D 清屏色应与系统主题一致
         try {
           await p.callMethod('dismissGuide');
-          const tt = await p.callMethod('__themeTest');
+          const tt = await callDiag(p, '__themeTest');
           rec.themeTest = tt;
           const corner = tt && tt.corner;
           const sys = tt && tt.systemTheme;
@@ -278,7 +279,7 @@ const GOLDEN = {
         // 顶部信息避让状态栏/胶囊（仅首个样例校验）
         if (sample === SAMPLES[0]) {
           try {
-            const diag = await p.callMethod('__diag');
+            const diag = await callDiag(p, '__diag');
             const ni = diag && diag.navInsets;
             rec.navInsets = ni;
             rec.navInsetPass = !!(ni && ni.statusBarHeight >= 20 && ni.navTop > ni.statusBarHeight && ni.navRight >= 24 && ni.panelTop > ni.navTop);
@@ -287,13 +288,13 @@ const GOLDEN = {
         }
         // 3D 实体提示：含 3DSOLID 的图纸才出现，且必须可关闭
         try {
-          const dg = await p.callMethod('__diag');
+          const dg = await callDiag(p, '__diag');
           const expectNotice = !!SOLID_NOTICE[sample];
           rec.noticeShown = !!(dg && dg.solidNotice);
           let dismissOk = true;
           if (rec.noticeShown) {
             await p.callMethod('dismissSolidNotice');
-            const after = await p.callMethod('__diag');
+            const after = await callDiag(p, '__diag');
             dismissOk = !(after && after.solidNotice);
           }
           rec.noticePass = rec.noticeShown === expectNotice && dismissOk;
@@ -352,7 +353,7 @@ const GOLDEN = {
         if (data.ready || data.error) break;
       }
       if (data) {
-        const diag = await p.callMethod('__diag');
+        const diag = await callDiag(p, '__diag');
         frec.diag = diag;
         frec.ready = data.ready; frec.error = data.error;
         frec.sourceText = data.sourceText; frec.triangleCount = data.triangleCount;

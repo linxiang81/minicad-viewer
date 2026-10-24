@@ -6,6 +6,7 @@
 // 精确率分母里掺了不可判定的样本 —— 该修的是口径，不是拾取。
 const { spawn } = require('child_process');
 const path = require('path');
+const { callDiag } = require('./diag-helper');
 const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..');
 const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
@@ -45,7 +46,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     for (const v of ['iso', 'front', 'top', 'left', 'back']) {
       for (const interior of [false, true]) {
         for (const cull of [false, true]) {
-          const r = await vp.callMethod('__pickAmbiguityAudit', 5, 60, v, interior, !cull);
+          const r = await callDiag(vp, '__pickAmbiguityAudit', 5, 60, v, interior, !cull);
           r.mode = (interior ? 'interior' : 'withEndpoints') + '/' + (cull ? 'cull' : 'thru');
           out.rows.push(r);
           console.log(v + '/' + r.mode + ' => ' + JSON.stringify({

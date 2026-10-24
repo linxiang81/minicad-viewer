@@ -3,6 +3,7 @@
 // 用法: node tools/product-experiments.cjs
 const { spawn } = require('child_process');
 const path = require('path');
+const { callDiag } = require('./diag-helper');
 const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..');
 const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
@@ -55,7 +56,7 @@ const ok = (name, cond, extra) => {
   ok('正常加载（延迟 renderer 流程）', !!data && data.ready === true && data.triangleCount === 12, data && { ready: data.ready, err: data.error });
 
   // 诊断导出为只读：不再包含 render 探针，但包含持久化轨迹
-  const exp = await p.callMethod('__diagExport');
+  const exp = await callDiag(p, '__diagExport');
   ok('__diagExport 只读（无 render 字段）', exp && exp.render === undefined);
   ok('持久化轨迹非空', Array.isArray(exp.trail) && exp.trail.length > 0, exp.trail && exp.trail.length);
   ok('轨迹含护栏 enter 记录', exp.trail.some((x) => x.kind === 'stage' && x.phase === 'enter' && x.stage === 'import'), exp.trail.filter((x) => x.phase === 'enter'));
@@ -63,7 +64,7 @@ const ok = (name, cond, extra) => {
   // B 系列实验
   const results = {};
   const run = async (name, times) => {
-    const r = await p.callMethod('__runExperiment', name, times || 1);
+    const r = await callDiag(p, '__runExperiment', name, times || 1);
     results[name] = r;
     console.log(`  [${name}] pass=${r.pass}/${r.total}${r.failed && r.failed.length ? ' failed=' + JSON.stringify(r.failed) : ''}`);
     return r;
@@ -110,12 +111,12 @@ const ok = (name, cond, extra) => {
   ok('T1 全量前缀可导入', !!(t1r.sweep && t1r.sweep.length && t1r.sweep[t1r.sweep.length - 1].ok), t1r.sweep && t1r.sweep[t1r.sweep.length - 1]);
 
   // 实验后渲染仍正常
-  const probe = await p.callMethod('__probeRender');
+  const probe = await callDiag(p, '__probeRender');
   ok('实验后渲染探针正常', probe && !probe.err && !probe.renderErr && probe.nonBg > 0, probe && { nonBg: probe.nonBg, err: probe.err });
 
   // 诊断模式入口（首页历史长按 → diag=1）：不加载模型直接跑 B0/B1/G1/T1
   {
-    const ex0 = await p.callMethod('__diag');
+    const ex0 = await callDiag(p, '__diag');
     const sp = ex0 && ex0.params && ex0.params.savedPath;
     if (sp) {
       const url = '/pages/viewer/index?savedPath=' + encodeURIComponent(sp) + '&name=diag&format=step&size=0&source=history&diag=1';
@@ -126,7 +127,7 @@ const ok = (name, cond, extra) => {
         const p2 = await mini.currentPage();
         if (!p2 || (p2.path || '').indexOf('viewer') < 0) continue;
         const d = await p2.data();
-        if (d.error && /诊断完成/.test(String(d.error))) { rep = await p2.callMethod('__diagExport'); break; }
+        if (d.error && /诊断完成/.test(String(d.error))) { rep = await callDiag(p2, '__diagExport'); break; }
       }
       const lr = rep && rep.lastDiagReport;
       ok('diag=1 入口仅跑 B0/B1/G2，携带新构建号', !!(lr && lr.runs && lr.runs.map((r) => r.experiment).join(',') === 'B0,B1,G2'

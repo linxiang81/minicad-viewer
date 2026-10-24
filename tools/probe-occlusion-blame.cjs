@@ -7,6 +7,7 @@
 // 处置两者完全不同：真缺陷要改判据，指标盲区要改指标。不能混。
 const { spawn } = require('child_process');
 const path = require('path');
+const { callDiag } = require('./diag-helper');
 const fs = require('fs');
 const ROOT = path.resolve(__dirname, '..');
 const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram-automator'));
@@ -44,7 +45,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     if (!data || !data.ready) { console.error('viewer not ready'); process.exit(1); }
     console.log('viewer ready edges=' + data.edgeCount);
     for (const v of ['iso', 'front', 'back']) {
-      const r = await vp.callMethod('__pickOcclusionBlame', 5, 60, v);
+      const r = await callDiag(vp, '__pickOcclusionBlame', 5, 60, v);
       out.rows.push(r);
       console.log(v + ' => ' + JSON.stringify({
         total: r.total, exact: r.exact, wrongBehind: r.wrongBehind,

@@ -1243,9 +1243,9 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-B8 B7 不在默认批次（渲染验证需 B5/B6 缓存且会创建 WebGL）',
     experimentList('ALL').indexOf('B7') < 0, experimentList('ALL').join());
 
-  const vsrc = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
+  const esrc = fs.readFileSync(path.join(ROOT, 'core/experiments.js'), 'utf8');
   // 抠出 B8 的分支再匹配：只写 /B8/ 会匹配到注释与别处
-  const b8 = /\} else if \(name === 'B8'\) \{([\s\S]*?)\n        \} else if/.exec(vsrc);
+  const b8 = /\} else if \(name === 'B8'\) \{([\s\S]*?)\n        \} else if/.exec(esrc);
   ok('R-B8 B8 分支可从源码解析（正则失配即视为解析失败）', !!b8, b8 ? 'ok' : 'not found');
   ok('R-B8 B8 用 stopAfter:measure（不是 import —— 那测不到 measure）',
     !!b8 && /stopAfter:\s*'measure'/.test(b8[1]), b8 ? b8[1].trim().slice(0, 120) : 'not found');
@@ -1253,7 +1253,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     !!b8 && /rep\.stages\s*=/.test(b8[1]) && /diagnostics/.test(b8[1]), b8 ? 'ok' : 'not found');
   // B2 曾用 readFileText 把 GL13035 读成 0 字节，把「读失败」伪装成「解析失败」。
   // B8 必须走生产读法，即不得出现在 probeOnly 名单里。
-  const po = /const probeOnly = \[([^\]]*)\]/.exec(vsrc);
+  const po = /const probeOnly = \[([^\]]*)\]/.exec(esrc);
   ok('R-B8 B8 不在 probeOnly 里（否则不读文件，拿不到真文件数据）',
     !!po && po[1].indexOf("'B8'") < 0, po ? po[1] : 'not found');
   // ⚠️ 这条断言 2026-10-03 反转过一次，方向是「B8 不走整形状兜底」。
@@ -1691,6 +1691,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const vr = fs.readFileSync(path.join(ROOT, 'render/viewer-render.js'), 'utf8');
   const pg = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
   const wx = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxml'), 'utf8');
+  const pd = fs.readFileSync(path.join(ROOT, 'core/pick-diagnostics.js'), 'utf8');
 
   // 1) 投影行约定：w 取第 3 行（elements 列主序）。
   //    这条曾真实出错：把 x' 写进 w 的位置 ⇒「w<=0 丢弃」丢的是屏幕中央的点
@@ -1773,11 +1774,11 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // 7) 自动化探针：__pickQuality 必须**两种模式都跑**且区分 exact/wrong/miss。
   //    只统计「命中率」的话，「选错边」与「没选中」会同形 —— 那正是旧实现的故障形态。
   ok('R-PICK __pickQuality 分别统计 exact/wrong/miss',
-    /exactRate/.test(pg) && /wrongRate/.test(pg) && /missRate/.test(pg), '统计维度缺失');
+    /exactRate/.test(pd) && /wrongRate/.test(pd) && /missRate/.test(pd), '统计维度缺失');
   ok('R-PICK __pickQuality 覆盖两种遮挡模式',
-    /key: 'thru'/.test(pg) && /key: 'cull'/.test(pg), '只跑了一种模式');
+    /key: 'thru'/.test(pd) && /key: 'cull'/.test(pd), '只跑了一种模式');
   ok('R-PICK 旧实现基线单独提供（与新实现同源则差异恒为 0）',
-    /__pickQualityBaselineStart/.test(pg) && /const thr2 = 14 \* 14/.test(pg), '缺旧基线');
+    /__pickQualityBaselineStart/.test(pd) && /const thr2 = 14 \* 14/.test(pd), '缺旧基线');
 
   // 8) 测试页本地文件入口：只能挂在 dev 下，且必须有 copyFile 兜底。
   const fi = fs.readFileSync(path.join(ROOT, 'core/file-intake.js'), 'utf8');
@@ -1787,17 +1788,17 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /copyFile/.test(fi) && /readFileBuffer\(srcPath/.test(fi), '无兜底');
   const tp = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
   ok('R-PICK 生产默认穿透（不改变既有手感，避免「升级后选不中」被误判为回归）',
-    /ignoreOcclusion:\s*true/.test(vr) && /ignoreOcclusion:\s*true/.test(pg), '默认被改了');
+    /ignoreOcclusion:\s*true/.test(vr) && /ignoreOcclusion:\s*true/.test(pd), '默认被改了');
   ok('R-PICK 测试页 onLoadLocalFile 走 USER_DATA_PATH + history（非测试旁门）',
     /copyLocalToUserData/.test(tp) && /history\.add/.test(tp), '未走生产落盘');
 
   // 多视角量测：默认视角复现不出用户的故障，必须保留多视角这一路。
   ok('R-PICK 提供多视角选边量测（默认等轴视角 miss 恒为 0，复现不出故障）',
-    /__pickQualityViews/.test(pg), '缺多视角量测');
+    /__pickQualityViews/.test(pd), '缺多视角量测');
   ok('R-PICK 多视角覆盖正对视角（front/back 是遮挡判据失效的那个视角）',
-    /'iso', 'front', 'top', 'left', 'back'/.test(pg), '视角集合缺正/后视');
+    /'iso', 'front', 'top', 'left', 'back'/.test(pd), '视角集合缺正/后视');
   ok('R-PICK 多视角含拉远档（用户缩小看全貌时边投影变细）',
-    /ZOOMS = \[1, 3\]/.test(pg), '缺缩放档');
+    /ZOOMS = \[1, 3\]/.test(pd), '缺缩放档');
 
   // 9) 遮挡归因：必须能区分「剔除过头（真缺陷）」与「正确剔除（指标盲区）」。
   //    这条守护存在的理由：__pickQualityViews 把「没选中目标边」一律记 wrong，
@@ -1806,11 +1807,11 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   //    在实体面背后 —— 剔除它是遮挡剔除的定义行为，属指标误判而非拾取缺陷。
   //    没有这个归因探针，后人只看到 43.3% 就会去「修」一个并不存在的缺陷。
   ok('R-PICK 提供遮挡归因探针（区分真缺陷与正确剔除）',
-    /__pickOcclusionBlame/.test(pg), '缺归因探针');
+    /__pickOcclusionBlame/.test(pd), '缺归因探针');
   ok('R-PICK 归因按「目标边自身是否在遮挡面之后」判定，不用最终选中谁',
-    /__segNearestFor/.test(pg) && /behind\s*=/.test(pg), '归因依赖了最终选中结果');
+    /__segNearestFor/.test(pd) && /behind\s*=/.test(pd), '归因依赖了最终选中结果');
   ok('R-PICK 归因输出 realDefectRate 与 correctCullRate（两个率必须分开看）',
-    /realDefectRate/.test(pg) && /correctCullRate/.test(pg), '缺少分离的归因指标');
+    /realDefectRate/.test(pd) && /correctCullRate/.test(pd), '缺少分离的归因指标');
   ok('R-PICK 渲染层暴露只读逐段最近点探针（归因不得走生产候选）',
     /__segNearestFor/.test(vr), '渲染层缺只读探针');
   // UI 提示不得复述已被证伪的归因（「正对视角会剔除过多」）。
@@ -1819,36 +1820,36 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     !/正对视角时会剔除过多/.test(wx), '提示仍在传播已证伪的结论');
   // 遮挡开关已下线：选边恒穿透的归因实测必须留档（探针脚本 + 页面内归因注释）。
   ok('R-PICK 遮挡开关下线后归因留档仍在（probe-ambiguity 探针 + 归因注释）',
-    /遮挡剔除/.test(pg) && /probe-ambiguity|归因/.test(pg), '缺归因留档');
+    /遮挡剔除/.test(pd) && /probe-ambiguity|归因/.test(pd), '缺归因留档');
 
   // 10) 歧义审计：必须能把「几何上无唯一解」的样本与真缺陷分开。
   //     实测 iso/top/left 的 withEndpoints 失败 100% 是共享顶点歧义
   //     （ambiguousShare=1，内点口径精确率 100%）；用端点口径的精确率直接汇报，
   //     会把不可判定的样本算成拾取失败。
   ok('R-PICK 提供歧义审计（区分共享顶点无解样本与真缺陷）',
-    /__pickAmbiguityAudit/.test(pg), '缺歧义审计');
+    /__pickAmbiguityAudit/.test(pd), '缺歧义审计');
   ok('R-PICK 歧义审计支持内点口径（端点样本在几何上无唯一解）',
-    /interiorOnly/.test(pg) && /0\.15/.test(pg) && /0\.85/.test(pg), '缺内点口径');
+    /interiorOnly/.test(pd) && /0\.15/.test(pd) && /0\.85/.test(pd), '缺内点口径');
   ok('R-PICK 歧义审计分别输出 ambiguousShare 与 exactRateDeterminable',
-    /ambiguousShare/.test(pg) && /exactRateDeterminable/.test(pg), '缺少分离口径');
+    /ambiguousShare/.test(pd) && /exactRateDeterminable/.test(pd), '缺少分离口径');
   ok('R-PICK 歧义审计覆盖双模式（穿透 vs 遮挡剔除必须同口径对比）',
-    /ignoreOcc/.test(pg) && /cull/.test(pg), '缺模式对比');
+    /ignoreOcc/.test(pd) && /cull/.test(pd), '缺模式对比');
   // 11) 五类必须互斥且穷尽，且**歧义判定不能靠 k===0**。
   //     真实事故：歧义审计最初只排除了「共享顶点无解」，从未判断目标边是否被实体面遮挡，
   //     于是遮挡模式下**被正确剔除的背边**全被记成 wrongReal=150「真实缺陷」，
   //     与 __pickOcclusionBlame 的 wrongBehind=150 直接冲突（同一批样本两个互斥归因）。
   //     修正后实测：20 组配置 wrongReal 恒为 0、exactRateDeterminable 恒为 1。
   ok('R-PICK 歧义审计并入了「被遮挡」判定（wrongBehind 必须存在）',
-    /wrongBehind/.test(pg) && /frontSurfaceProbe/.test(pg), '未区分被挡样本');
+    /wrongBehind/.test(pd) && /frontSurfaceProbe/.test(pd), '未区分被挡样本');
   ok('R-PICK 歧义判定实测 d² 而非靠 k===0（内点同样可能屏幕不可分辨）',
-    /tD2 != null && tD2 <= 1e-6 && winD2 <= 1e-6/.test(pg)
-      && !/const atVertex = !interiorOnly/.test(pg),
+    /tD2 != null && tD2 <= 1e-6 && winD2 <= 1e-6/.test(pd)
+      && !/const atVertex = !interiorOnly/.test(pd),
     '歧义判定仍靠端点索引');
   ok('R-PICK 歧义审计不再输出 wrongAtVertex（旧口径残留会掩盖 behind）',
-    !/wrongAtVertex/.test(pg), '旧分类仍在');
+    !/wrongAtVertex/.test(pd), '旧分类仍在');
   // 单一审计入口：两个探针互斥归因的历史不得重现
   ok('R-PICK 遮挡归因与歧义审计合并为同一口径',
-    /wrongBehind\+\+; continue/.test(pg) && /wrongAmbiguous\+\+; continue/.test(pg),
+    /wrongBehind\+\+; continue/.test(pd) && /wrongAmbiguous\+\+; continue/.test(pd),
     '未按「先歧义后被挡」的顺序分类');
 
   // 12) **默认着色模式下必须能选边**（真实故障，用户实测发现）。
