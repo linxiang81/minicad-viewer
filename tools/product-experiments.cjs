@@ -114,7 +114,7 @@ const ok = (name, cond, extra) => {
   const probe = await callDiag(p, '__probeRender');
   ok('实验后渲染探针正常', probe && !probe.err && !probe.renderErr && probe.nonBg > 0, probe && { nonBg: probe.nonBg, err: probe.err });
 
-  // 诊断模式入口（首页历史长按 → diag=1）：不加载模型直接跑 B0/B1/G1/T1
+  // 诊断模式入口（首页历史长按 → diag=1）：逐阶段跑当前文件的 B0/B1/B2/B8/B3
   {
     const ex0 = await callDiag(p, '__diag');
     const sp = ex0 && ex0.params && ex0.params.savedPath;
@@ -130,9 +130,9 @@ const ok = (name, cond, extra) => {
         if (d.error && /诊断完成/.test(String(d.error))) { rep = await callDiag(p2, '__diagExport'); break; }
       }
       const lr = rep && rep.lastDiagReport;
-      ok('diag=1 入口仅跑 B0/B1/G2，携带新构建号', !!(lr && lr.runs && lr.runs.map((r) => r.experiment).join(',') === 'B0,B1,G2'
-        && lr.device && lr.build === 'diag-20260916-churn-release-v1'), { failed: lr && lr.failed, runs: lr && lr.runs && lr.runs.length, hasDevice: !!(lr && lr.device) });
-      ok('diag=1 三项实验全通过', !!(lr && lr.total === 3 && lr.pass === lr.total), lr && { pass: lr.pass, total: lr.total, failed: lr.failed });
+      ok('diag=1 入口依次跑 B0/B1/B2/B8/B3，携带构建号', !!(lr && lr.runs && lr.runs.map((r) => r.experiment).join(',') === 'B0,B1,B2,B8,B3'
+        && lr.build === rep.build), { failed: lr && lr.failed, runs: lr && lr.runs && lr.runs.length, build: lr && lr.build });
+      ok('diag=1 五项实验全通过', !!(lr && lr.total === 5 && lr.pass === lr.total), lr && { pass: lr.pass, total: lr.total, failed: lr.failed });
     } else {
       ok('diag=1 入口完成实验', false, 'no savedPath');
     }

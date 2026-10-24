@@ -4,6 +4,7 @@
 // 不依赖 three 的 OrbitControls（其 DOM 事件模型在小程序需额外桥接）。
 const { THREE, setupPlatform } = require('./three-platform');
 const { computeDepthRange } = require('./depth-range');
+const { createPickCore } = require('../core/pick-core');
 
 function createViewer(canvas, opts) {
   opts = opts || {};
@@ -447,39 +448,8 @@ function createViewer(canvas, opts) {
     _v.set(x, y, z).project(activeCamera());
     return [(_v.x * 0.5 + 0.5) * cssW, (0.5 - _v.y * 0.5) * cssH];
   }
-  function pointSegDist2(px, py, ax, ay, bx, by) {
-    const vx = bx - ax, vy = by - ay;
-    const wx = px - ax, wy = py - ay;
-    const c1 = vx * wx + vy * wy;
-    if (c1 <= 0) return (px - ax) * (px - ax) + (py - ay) * (py - ay);
-    const c2 = vx * vx + vy * vy;
-    let t = c1 / c2;
-    if (t > 1) t = 1;
-    const cx = ax + t * vx, cy = ay + t * vy;
-    return (px - cx) * (px - cx) + (py - cy) * (py - cy);
-  }
-  // ── 选边可调参数（由 setPickOptions 写入）──
-  // 为什么要有这些开关：旧实现对所有线段用**固定 14px 阈值 + 遍历顺序首个最小**裁决。
-  // 在 2.7MB 的真实模型（几百条边挤在几十像素内）里，14px 内的候选有几十条，
-  // 平局时按 segCount 顺序取先来者 ⇒ 用户点 A 边经常高亮 B 边 —— 即「经常选不中」。
-  const pickOpts = {
-    // 命中半径（CSS px）。
-    // ⚠️ 14 是**实测**值不是拍脑袋：T1.stp（664 边）在 14px 下精确率 92.45%。
-    //    曾在没有依据的情况下改成 18px（只为了让「候选更多」），实测反而更差 ——
-    //    阈值越大，同一区域里挤进来的无关边越多，错选率随之上升。
-    tolerance: 14,
-    ignoreOcclusion: true // true = 穿透选边（旧行为）；false = 只选未被面挡住的边
-  };
-  function setPickOptions(o) {
-    if (!o) return;
-    if (typeof o.occlusionSlop === 'number' && o.occlusionSlop > 0) pickOpts.occlusionSlop = o.occlusionSlop;
-    if (typeof o.ignoreOcclusion === 'boolean') pickOpts.ignoreOcclusion = o.ignoreOcclusion;
-    if (typeof o.tolerance === 'number' && o.tolerance > 0) pickOpts.tolerance = o.tolerance;
-  }
-  function getPickOptions() { return Object.assign({}, pickOpts); }
-
-  const _pa = new THREE.Vector3();
-  const _pb = new THREE.Vector3();
+  const pickCore = createPickCore();
+  const { setPickOptions, getPickOptions } = pickCore;
 
   // 相机矩阵（每次拾取刷新一次），供手写投影用。
   // ⚠️ 显式 updateMatrixWorld：不能假设「谁调过 camera 就会更新 matrixWorldInverse」——
@@ -494,62 +464,8 @@ function createViewer(canvas, opts) {
     return _vpM;
   }
 
-  // 线段上离点击点最近的屏幕距离（CSS px²）。
-  // ⚠️ **零分配**：大模型有 ~75k 线段，一次点击若每段 new 一个 Vector3 就是 22 万个对象，
-  // 在 iOS 上足以卡住一帧以上（约束 #11 的量级）。所有临时量都写进复用的标量/矩阵。
-  // 同时返回最近点的**相机距离**（世界单位），供遮挡比较——屏幕距离与深度量纲不同，
-  // 不可混用：前者是「用户点得准不准」，后者是「谁挡住了谁」。
-  // ⚠️ 返回的是**共享可变对象**：调用方必须当次读完再用，下次调用会覆盖。
-  // 这是零分配的前提（见下），所以不允许 `const a = segNearest(); const b = segNearest();` 这种写法。
-  const _segOut = { d2: 0, depth: 0, screenLen: 0 };
   function segNearest(px, py, i) {
-    const s = i * 6;
-    const m = _vpM.elements;
-    // 世界 → 裁剪（手写 4×4）。
-    // ⚠️ **行约定必须与 three.js 的 applyMatrix4 一致**（elements 是列主序）：
-    //     x' = e0*x + e4*y + e8*z + e12
-    //     y' = e1*x + e5*y + e9*z + e13
-    //     z' = e2*x + e6*y + e10*z + e14
-    //     w' = e3*x + e7*y + e11*z + e15
-    // 这里曾经把 x' 写进了 w 的位置 ⇒ 「w≤0 丢弃」丢掉的其实是屏幕中央的点，
-    // 而屏幕坐标用 x 当除数 ⇒ 拾取全线失效。是靠 tools/pick-node-test.mjs 用
-    // **真实 three 的 project()** 交叉比对才抓到的 —— 镜像测试用同样错误的约定会全绿。
-    const ax = segPos[s], ay = segPos[s + 1], az = segPos[s + 2];
-    const bx = segPos[s + 3], by = segPos[s + 4], bz = segPos[s + 5];
-    const aw = m[3] * ax + m[7] * ay + m[11] * az + m[15];
-    const bw = m[3] * bx + m[7] * by + m[11] * bz + m[15];
-    const axc = m[0] * ax + m[4] * ay + m[8] * az + m[12];
-    const ayc = m[1] * ax + m[5] * ay + m[9] * az + m[13];
-    const bxc = m[0] * bx + m[4] * by + m[8] * bz + m[12];
-    const byc = m[1] * bx + m[5] * by + m[9] * bz + m[13];
-    // w = 相机前方距离的倍数：≤0 说明点在相机背后/视锥外 → 不可拾取
-    if (aw <= 1e-9 || bw <= 1e-9) { _segOut.d2 = Infinity; _segOut.depth = Infinity; _segOut.screenLen = 0; return _segOut; }
-    const aSx = ((axc / aw) * 0.5 + 0.5) * cssW, aSy = (0.5 - (ayc / aw) * 0.5) * cssH;
-    const bSx = ((bxc / bw) * 0.5 + 0.5) * cssW, bSy = (0.5 - (byc / bw) * 0.5) * cssH;
-    // 点-线段最近距离
-    const vx = bSx - aSx, vy = bSy - aSy;
-    const wxx = px - aSx, wyy = py - aSy;
-    const c2 = vx * vx + vy * vy;
-    const c1 = vx * wxx + vy * wyy;
-    let t = c2 > 0 ? c1 / c2 : 0;
-    if (t < 0) t = 0; else if (t > 1) t = 1;
-    const cx = aSx + t * vx, cy = aSy + t * vy;
-    _segOut.d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
-    _segOut.screenLen = Math.sqrt(c2);
-    // 最近点的世界坐标：透视下屏幕上的 t **不能**直接当世界 lerp 参数
-    // （透视除法非线性，直接插值会让深度系统性偏大 ⇒ 遮挡判定把前面的边误判成被挡）。
-    // 正确公式：屏幕位置是 1/w 的线性函数，故
-    //     1/w(t) = (1-t)/aw + t/bw  ⇒  目标世界点 = 该 1/w 处对应的点
-    // 由 w 的调和插值反解，再用 t 在两端点间取点（w 是端点的 1/w 的线性组合，
-    // 对应世界点即端点按同一权重线性插值 —— 这是 three.js unproject 的同一支推导）。
-    const wa2 = (1 - t) / aw, wb2 = t / bw;
-    const wsum = wa2 + wb2;
-    const ka = wsum > 0 ? wa2 / wsum : 1 - t;
-    const kb = wsum > 0 ? wb2 / wsum : t;
-    const wx = ax * ka + bx * kb, wy = ay * ka + by * kb, wz = az * ka + bz * kb;
-    const cpx = camera.position.x, cpy = camera.position.y, cpz = camera.position.z;
-    _segOut.depth = Math.sqrt((wx - cpx) * (wx - cpx) + (wy - cpy) * (wy - cpy) + (wz - cpz) * (wz - cpz));
-    return _segOut;
+    return pickCore.segNearest(_vpM.elements, segPos, camera.position, cssW, cssH, px, py, i);
   }
 
   // 遮挡面：屏幕点处射线命中的第一个实体面（世界距离）。无命中 null。仅不穿透时算。
@@ -594,66 +510,13 @@ function createViewer(canvas, opts) {
     //    ensureEdgeLines 只在 segPos 缺失时构建，已就位时立即返回，无重复开销。
     ensureEdgeLines();
     if (!segPos || !segCount) return null;
-    const opts = o ? Object.assign({}, pickOpts, o) : pickOpts;
+    const opts = pickCore.resolveOptions(o);
     refreshPickMatrix();
-    const tolPx = opts.tolerance;
-    const tolPx2 = tolPx * tolPx;
-    // 只有「遮挡剔除」模式才需要射线求交（穿透模式完全不碰深度，省掉每点击一次射线求交）
+    // 穿透模式不做射线求交。
     const front = (!opts.ignoreOcclusion && solidMesh && solidMesh.visible && !is2D)
       ? frontSurfaceDepth(px, py) : null;
-    // 遮挡容差（世界单位）。默认 = 包围球半径的 10%，**实测标定**而非拍脑袋。
-    //
-    // ⚠️ 为什么需要这么大的容差：边是**面与面的交线**，必然落在实体表面上；
-    //    而「遮挡面深度」来自射线命中的**三角形内部**，那个点几乎总是比边的
-    //    实际位置更靠近相机 ⇒ `edgeDepth - frontDepth` 系统性为正。
-    //    T1.stp（2.7MB / 664 边）实测扫描（tools/probe-slop.cjs）：
-    //
-    //      因子   0.005   0.01    0.02    0.05    0.10    0.25
-    //      精确率 18.8%   39.6%   50.2%   84.4%   88.6%   88.6%
-    //
-    //    ⇒ 1% 时有 728/1409 个候选被误判为「被挡」（精确率塌到 38.97%），
-    //      10% 起进入饱和平台；取 10%：既覆盖几何差，又远离平台右端
-    //      （再放大只会逐渐放过真正深埋的背面边，0.25 虽同分但那是因为模型里
-    //      没有「差 10%~25% 深度」的中间层，不代表更大更安全）。
-    const R = Math.max(1e-6, orbit.radius * 0.5);
-    const slop = (opts.occlusionSlop != null && opts.occlusionSlop > 0)
-      ? opts.occlusionSlop
-      : Math.max(1e-4, R * 0.2);
-
-    let bestI = -1, bestD2 = tolPx2, bestDepth = Infinity;
-    let candidates = 0, occluded = 0;
-
-    for (let i = 0; i < segCount; i++) {
-      const r = segNearest(px, py, i);
-      if (r.d2 >= tolPx2) continue;
-      candidates++;
-      if (front != null && r.depth > front + slop) { occluded++; continue; }
-      // 裁决只认屏幕距离，**且严格单调**：
-      //   · d² 更小 ⇒ 一定赢（哪怕只小 0.001 px²）
-      //   · d² 相等 ⇒ 深度更小者赢（消除遍历顺序依赖）
-      //
-      // ⚠️ 2026-10-12 的退化就出在把 tie-break 写成「|d² 差 <4px² 时比深度」。
-      //    实测 T1.stp（664 边）：那版精确率 24.85%，而「纯 d² + 严格相等才比深度」
-      //    的旧裁决是 92.45%。原因是**已经精确命中（d²=0）的边会被差 1px 但更近的
-      //    邻居边推翻** —— 「差一点点」不是「打平」，拿深度去裁决它必然选错。
-      if (r.d2 < bestD2 || (r.d2 === bestD2 && r.depth < bestDepth)) {
-        bestD2 = r.d2; bestDepth = r.depth; bestI = i;
-      }
-    }
-
-    if (bestI < 0) return null;
-    return {
-      edgeIndex: segEdgeId[bestI],
-      segIndex: bestI,
-      screenDistPx: Math.sqrt(bestD2),
-      depth: bestDepth,
-      frontDepth: front,
-      candidates, occluded,
-      // 命中是否落在遮挡面之后（UI 可据此提示「这条边被挡住了」）
-      pickedBehindSurface: front != null && bestDepth > front + slop,
-      tolerance: tolPx,
-      ignoreOcclusion: !!opts.ignoreOcclusion
-    };
+    return pickCore.pickEdgeDetail(_vpM.elements, camera.position, cssW, cssH,
+      segPos, segEdgeId, segCount, px, py, front, orbit.radius, opts);
   }
 
   function pickEdge(px, py, o) {
@@ -845,12 +708,8 @@ function createViewer(canvas, opts) {
     const wx = segPos[a] + (segPos[b] - segPos[a]) * u;
     const wy = segPos[a + 1] + (segPos[b + 1] - segPos[a + 1]) * u;
     const wz = segPos[a + 2] + (segPos[b + 2] - segPos[a + 2]) * u;
-    const e = _vpM.elements;
-    const w = e[3] * wx + e[7] * wy + e[11] * wz + e[15];
-    if (w <= 1e-9) return null;
-    const x = e[0] * wx + e[4] * wy + e[8] * wz + e[12];
-    const y = e[1] * wx + e[5] * wy + e[9] * wz + e[13];
-    return [((x / w) * 0.5 + 0.5) * cssW, (0.5 - (y / w) * 0.5) * cssH];
+    const screen = pickCore.projectPoint(_vpM.elements, wx, wy, wz, cssW, cssH, [0, 0, 0]);
+    return screen ? [screen[0], screen[1]] : null;
   }
 
   // ── 触摸控制器 ──
@@ -1119,7 +978,7 @@ getOrbitRadius() { return orbit.radius; },
       };
     },
     projectScreen(x, y, z) { const p = projectToScreen(x, y, z); return p; },
-    pointSegDist2(px, py, ax, ay, bx, by) { return pointSegDist2(px, py, ax, ay, bx, by); },
+    pointSegDist2(px, py, ax, ay, bx, by) { return pickCore.pointSegDist2(px, py, ax, ay, bx, by); },
     // 诊断：指定某一条线段上离点击点最近的点的屏幕距离²与相机距离。
     // 为什么单独暴露：遮挡归因需要「只看**目标边自己**那一段的深度」，
     // 不能让 pickEdgeDetail 的全局最优候选代答——那会把「别的边挡住了」

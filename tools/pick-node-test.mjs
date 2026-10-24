@@ -26,6 +26,8 @@ import { createRequire } from 'node:module';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 const THREE = require(path.join(ROOT, 'miniprogram/render/lib/three.min.js'));
+const { createPickCore } = require(path.join(ROOT, 'miniprogram/core/pick-core.js'));
+const pickCore = createPickCore();
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra) => {
@@ -53,76 +55,20 @@ function projThree(cam, p) {
   return { sx: (v.x * 0.5 + 0.5) * cssW, sy: (0.5 - v.y * 0.5) * cssH };
 }
 
-// ── 被测实现（镜像自 viewer-render.js 的 segNearest）──
-// ⚠️ 参数是 **Matrix4.elements**（Float32Array），不是 Matrix4 对象。
-//    传对象会让 m[3] 变成 undefined → 全部算成 NaN → 拾取静默返回 -1。
-//    这正是「探针自身坏掉的现象与被测缺陷完全同形」的实例：症状和「选不中」一模一样。
-// 返回 {d2, depth, screenLen}；depth 是最近点的相机距离（世界单位）
+// 直接调用生产核心。适配测试输入的数组相机位置与 null 命中返回值。
 function segNearest(el, segPos, camPos, px, py, i) {
-  const s = i * 6;
-  const ax = segPos[s], ay = segPos[s + 1], az = segPos[s + 2];
-  const bx = segPos[s + 3], by = segPos[s + 4], bz = segPos[s + 5];
-  // three.js applyMatrix4 的行约定（elements 列主序）：
-  //   x'=e0x+e4y+e8z+e12 ; y'=e1x+e5y+e9z+e13 ; z'=e2x+e6y+e10z+e14 ; w'=e3x+e7y+e11z+e15
-  const m = el;
-  const aw = m[3] * ax + m[7] * ay + m[11] * az + m[15];
-  const bw = m[3] * bx + m[7] * by + m[11] * bz + m[15];
-  const axc = m[0] * ax + m[4] * ay + m[8] * az + m[12];
-  const ayc = m[1] * ax + m[5] * ay + m[9] * az + m[13];
-  const bxc = m[0] * bx + m[4] * by + m[8] * bz + m[12];
-  const byc = m[1] * bx + m[5] * by + m[9] * bz + m[13];
-  if (aw <= 1e-9 || bw <= 1e-9) return { d2: Infinity, depth: Infinity, screenLen: 0 };
-  const aSx = ((axc / aw) * 0.5 + 0.5) * cssW, aSy = (0.5 - (ayc / aw) * 0.5) * cssH;
-  const bSx = ((bxc / bw) * 0.5 + 0.5) * cssW, bSy = (0.5 - (byc / bw) * 0.5) * cssH;
-  const vx = bSx - aSx, vy = bSy - aSy;
-  const wxx = px - aSx, wyy = py - aSy;
-  const c2 = vx * vx + vy * vy;
-  const c1 = vx * wxx + vy * wyy;
-  let t = c2 > 0 ? c1 / c2 : 0;
-  if (t < 0) t = 0; else if (t > 1) t = 1;
-  const cx = aSx + t * vx, cy = aSy + t * vy;
-  const d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
-  const screenLen = Math.sqrt(c2);
-  // 1/w 空间插值（透视下屏幕 t 不能直接当世界 lerp 参数）
-  const wa2 = (1 - t) / aw, wb2 = t / bw;
-  const wsum = wa2 + wb2;
-  const ka = wsum > 0 ? wa2 / wsum : 1 - t;
-  const kb = wsum > 0 ? wb2 / wsum : t;
-  const wx = ax * ka + bx * kb, wy = ay * ka + by * kb, wz = az * ka + bz * kb;
-  const depth = Math.hypot(wx - camPos[0], wy - camPos[1], wz - camPos[2]);
-  return { d2, depth, screenLen };
+  return pickCore.segNearest(el, segPos, { x: camPos[0], y: camPos[1], z: camPos[2] }, cssW, cssH, px, py, i);
 }
-// ── 两种模式的裁决：必须**语义不同**，且都不得依赖遍历顺序──
-// 穿透模式：纯屏幕距离，不碰深度（穿透 = 不管谁挡着）。
-// 遮挡模式：先剔除被挡候选，再取屏幕距离最小者。
 function pickEdgeNew(el, segPos, segEdgeId, camPos, px, py, o) {
   o = o || {};
-  const tolPx = o.tolerance || 14;
-  const tolPx2 = tolPx * tolPx;
-  // 只有遮挡模式才需要 front（生产同款：穿透不调射线）
-  const front = (!o.ignoreOcclusion && o.frontDepth != null) ? o.frontDepth : Infinity;
-  const slop = o.slop != null ? o.slop : 0;
-  let bestI = -1, bestD2 = tolPx2, bestDepth = Infinity;
-  let candidates = 0, occluded = 0;
-  for (let i = 0; i < segEdgeId.length; i++) {
-    const r = segNearest(el, segPos, camPos, px, py, i);
-    if (r.d2 >= tolPx2) continue;
-    candidates++;
-    if (r.depth > front + slop) { occluded++; continue; }
-    // 严格单调：d² 更小必赢；完全相等才比深度。
-    // ⚠️ 不得写回 `d2 < bestD2 - 4 || (d2 < bestD2 + 4 && depth < bestDepth)`：
-    //    那会把「已精确命中（d²=0）」的边让给「差 1px 但更近」的邻居边
-    //    （实测 T1.stp：精确率 24.85% vs 92.45%）。
-    if (r.d2 < bestD2 || (r.d2 === bestD2 && r.depth < bestDepth)) {
-      bestD2 = r.d2; bestDepth = r.depth; bestI = i;
-    }
-  }
-  return {
-    edgeIndex: bestI < 0 ? -1 : segEdgeId[bestI],
-    candidates, occluded,
-    pickedBehindSurface: front !== Infinity && bestI >= 0 && bestDepth > front + slop,
-    screenDistPx: bestI < 0 ? -1 : Math.sqrt(bestD2),
-  };
+  const opts = pickCore.resolveOptions(o);
+  const front = opts.ignoreOcclusion ? null : (o.frontDepth == null ? null : o.frontDepth);
+  const diagnostics = {};
+  const result = pickCore.pickEdgeDetail(el, { x: camPos[0], y: camPos[1], z: camPos[2] },
+    cssW, cssH, segPos, segEdgeId, segEdgeId.length, px, py, front, 0,
+    Object.assign({}, opts, { occlusionSlop: o.slop }), diagnostics);
+  return result || { edgeIndex: -1, candidates: diagnostics.candidates, occluded: diagnostics.occluded,
+    pickedBehindSurface: false, screenDistPx: -1 };
 }
 
 // ── 场景：前盒 z∈[0,20]，后盒 z∈[60,80]，xy 重合 ⇒ 屏幕投影重叠 ──
@@ -169,6 +115,14 @@ console.log('=== 选边算法回归 ===\n');
 const { cam, m, camPos } = makeCam([0, 0, -110], [0, 0, 30]);
 const el = m.elements; // 被测实现吃的是 elements（Float32Array），不是 Matrix4 对象
 const sc = twoBoxesScene();
+const sharedA = segNearest(el, sc.segPos, camPos, cssW / 2, cssH / 2, 0);
+const sharedB = segNearest(el, sc.segPos, camPos, cssW / 2, cssH / 2, 1);
+ok('逐段最近点复用同一 scratch 对象', sharedA === sharedB);
+const behind = pickCore.projectPoint(el, 0, 0, -120, cssW, cssH, [0, 0, 0]);
+ok('投影 w≤1e-9 返回 null', behind === null);
+ok('默认拾取参数维持 14px 与穿透', pickCore.getPickOptions().tolerance === 14
+  && pickCore.getPickOptions().ignoreOcclusion === true);
+ok('点到线段距离走生产核心', pickCore.pointSegDist2(5, 3, 0, 0, 10, 0) === 9);
 
 // ── 1) 手写投影 ≡ three.project（这条守卫曾抓到行列约定错误）──
 {
@@ -180,14 +134,9 @@ const sc = twoBoxesScene();
       const p = [sc.segPos[s + base], sc.segPos[s + 1 + base], sc.segPos[s + 2 + base]];
       const ref = projThree(cam, p);
       if (!ref) continue;
-      // 用 segNearest 的内部约定重算该端点
-      const e = m.elements;
-      const w = e[3] * p[0] + e[7] * p[1] + e[11] * p[2] + e[15];
-      if (w <= 1e-9) continue;
-      const x = e[0] * p[0] + e[4] * p[1] + e[8] * p[2] + e[12];
-      const y = e[1] * p[0] + e[5] * p[1] + e[9] * p[2] + e[13];
-      const sx = ((x / w) * 0.5 + 0.5) * cssW, sy = (0.5 - (y / w) * 0.5) * cssH;
-      worst = Math.max(worst, Math.abs(sx - ref.sx), Math.abs(sy - ref.sy));
+      const screen = pickCore.projectPoint(m.elements, p[0], p[1], p[2], cssW, cssH, [0, 0, 0]);
+      if (!screen) continue;
+      worst = Math.max(worst, Math.abs(screen[0] - ref.sx), Math.abs(screen[1] - ref.sy));
     }
   }
   ok('手写投影与 three.project() 逐点一致（最大偏差 < 1e-6 px）', worst < 1e-6,
@@ -360,8 +309,8 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
     ok('构造前提：近边 depth < front < 远边 depth',
       nearDepth < front && front < farDepth,
       'near=' + nearDepth.toFixed(1) + ' front=' + front.toFixed(1) + ' far=' + farDepth.toFixed(1));
-    const dNear = segNearest(el, two, camPos, op.sx, op.sy, 0);
-    const dFar = segNearest(el, two, camPos, op.sx, op.sy, 1);
+    const dNear = { ...segNearest(el, two, camPos, op.sx, op.sy, 0) };
+    const dFar = { ...segNearest(el, two, camPos, op.sx, op.sy, 1) };
     ok('构造前提：两条边屏幕距离确实几乎相同（否则测的是距离裁决而非遮挡）',
       Math.abs(dNear.d2 - dFar.d2) < 4, 'nearD2=' + dNear.d2.toFixed(2) + ' farD2=' + dFar.d2.toFixed(2));
     const r1 = pickEdgeNew(el, two, ids2, camPos, op.sx, op.sy,
@@ -450,27 +399,27 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
 // ── 7) R-MIRROR：页面/WXML 确实接上了开关 ──
 {
   const src = fs.readFileSync(path.join(ROOT, 'miniprogram/render/viewer-render.js'), 'utf8');
-  ok('R-MIRROR 生产 segNearest 用 1/w 空间插值', /\(1 - t\) \/ aw/.test(src), 'missing 1/w interp');
+  const coreSrc = fs.readFileSync(path.join(ROOT, 'miniprogram/core/pick-core.js'), 'utf8');
+  ok('R-MIRROR 生产 segNearest 用 1/w 空间插值', /\(1 - t\) \/ aw/.test(coreSrc), 'missing 1/w interp');
   ok('R-MIRROR 生产 segNearest 的行列约定与 three 一致（w 取第 3 行）',
-    /const aw = m\[3\] \* ax \+ m\[7\] \* ay \+ m\[11\] \* az \+ m\[15\]/.test(src)
-    && /const axc = m\[0\] \* ax \+ m\[4\] \* ay \+ m\[8\] \* az \+ m\[12\]/.test(src), 'row convention wrong');
-  ok('R-MIRROR 生产保留遮挡剔除分支', /r\.depth > front \+ slop/.test(src), 'missing occlude');
+    /const w = m\[3\] \* x \+ m\[7\] \* y \+ m\[11\] \* z \+ m\[15\]/.test(coreSrc)
+    && /const xc = m\[0\] \* x \+ m\[4\] \* y \+ m\[8\] \* z \+ m\[12\]/.test(coreSrc), 'row convention wrong');
+  ok('R-MIRROR 生产保留遮挡剔除分支', /r\.depth > front \+ slop/.test(coreSrc), 'missing occlude');
   // 穿透模式**不得**调 frontSurfaceDepth（每点击一次射线求交，大模型上是纯浪费），
   // 也不得做「可见组优先」—— 后者曾让 T1.stp 精确率从 92.45% 塌到 16.6%。
   ok('R-MIRROR 生产只在遮挡模式才算 frontSurfaceDepth（穿透不付射线求交的代价）',
     /!opts\.ignoreOcclusion && solidMesh/.test(src), '穿透仍在算 front');
   ok('R-MIRROR 生产已无「可见组优先」分组（该分支把穿透语义搞反了）',
-    !/visI/.test(src) && !/occI/.test(src), '分组裁决仍��');
-  ok('R-MIRROR 生产默认穿透（不改变旧的手感）', /ignoreOcclusion:\s*true/.test(src), 'default changed');
-  ok('R-MIRROR 旧实现（固定 14px 阈值）已下线', !/const thr = 14/.test(src), 'old impl still present');
+    !/visI/.test(coreSrc) && !/occI/.test(coreSrc), '分组裁决仍在');
+  ok('R-MIRROR 生产默认穿透（不改变旧的手感）', /ignoreOcclusion:\s*true/.test(coreSrc), 'default changed');
+  ok('R-MIRROR 旧实现（固定 14px 阈值）已下线', !/const thr = 14/.test(coreSrc), 'old impl still present');
   ok('R-MIRROR 生产导出 pickEdgeDetail / setPickOptions',
     /pickEdgeDetail, setPickOptions, getPickOptions/.test(src), 'not exported');
 
-  // ⚠️ 本文件用的是自己复刻的 pickEdgeNew，**从不调用生产 createViewer**
-  //    ⇒ 上面 38 项验证的是**算法数学**，不是**生产接线**。
-  //    真实事故：默认着色模式下 pickEdgeDetail 入口没有触发 ensureEdgeLines，
-  //    segPos 恒为 null ⇒ 恒返回 null，而本文件全部 38 项照样全绿。
-  //    所以生产接线必须在这里被显式断言，否则这类故障永远测不到。
+  // Node 测试直接调用生产计算核心，但不能在无 WebGL 环境创建生产 viewer；
+  // 因此 renderer 接线仍需静态断言。
+  // 真实事故：默认着色模式下未触发 ensureEdgeLines，segPos 恒为 null。
+  // 生产接线必须显式断言，否则纯计算测试测不到这个故障。
   ok('R-MIRROR 生产 pickEdgeDetail 入口触发 ensureEdgeLines（默认着色模式否则恒选不中）',
     /function pickEdgeDetail\(px, py, o\)\s*\{[\s\S]{0,900}?ensureEdgeLines\(\);[\s\S]{0,120}?if \(!segPos \|\| !segCount\) return null;/.test(src),
     '入口未接上延迟构建');
@@ -540,8 +489,8 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
     two.set([...a, ...b], 0);
     two.set([...nb[0], ...nb[1]], 6);
     const ids2 = Int32Array.from([1, 2]);
-    const dNear = segNearest(el, two, camPos, op.sx, op.sy, 0);
-    const dOther = segNearest(el, two, camPos, op.sx, op.sy, 1);
+    const dNear = { ...segNearest(el, two, camPos, op.sx, op.sy, 0) };
+    const dOther = { ...segNearest(el, two, camPos, op.sx, op.sy, 1) };
     ok('构造前提：目标边 d² ≈ 0', dNear.d2 < 1, 'd2=' + dNear.d2.toFixed(4));
     ok('构造前提：邻居边 d² 略大（<4px²）且**更近**',
       dOther.d2 > dNear.d2 && dOther.d2 < 4 && dOther.depth < dNear.depth,
