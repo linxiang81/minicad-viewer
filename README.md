@@ -71,40 +71,41 @@ minicad-viewer/
 
 ### 3.3 获取 wasm 产物（两种方式）
 
-**方式 A：直接复用 POC 已验证产物（推荐，最快）**
+> ⚠️ **产物版本必须成套**。2026-10-21 起产品用的是「命名版 primary」：primary/secondary
+> 由同一次构建切出，glue 是 `occt-wasm.js`。**`mvp/` 归档里的是 POC 期的旧产物**
+> （旧 primary/secondary + `glue.js`），与当前产品**不兼容**，不要混用。
 
-POC 已产出并双端验证过的拆分产物，可直接复制到产品工程：
+**方式 A：直接用仓库里已提交的产物（最快）**
 
-```powershell
-# 主模块（BREP 核心 + 运行时）1,801 KB br
-Copy-Item mvp\miniprogram\pkg-cad\occt-primary.wasm.br   miniprogram\pkg-cad\
-# 次模块（STEP 读链闭包）896 KB br
-Copy-Item mvp\miniprogram\pkg-step\occt-secondary.wasm.br miniprogram\pkg-step\
-# Emscripten glue（-g 可读版，已打 worker 守卫补丁）
-Copy-Item mvp\miniprogram\workers\lib\glue.js             miniprogram\workers\lib\
+产品工程 `miniprogram/` 下已包含成套的命名版产物，无需任何拷贝：
+
+```
+miniprogram/pkg-cad/occt-primary.wasm.br     # primary（BREP 核心 + 运行时）
+miniprogram/pkg-step/occt-secondary.wasm.br   # secondary（STEP 读链闭包）
+miniprogram/workers/lib/occt-wasm.js          # Emscripten glue（命名版，已打 worker 守卫）
 ```
 
-> 另有两份产物在 `mvp/variants/`：`occt-brep-only.wasm.br`（单包 BREP-only 变体，1.47MB）+ 对应 glue。
-
 **方式 B：从源码重建（需要 WSL）**
+
+命名版的构建/拆分/发布脚本：
 
 ```bash
 # 1) WSL 环境（emsdk 5.0.3 / ninja / Rust 1.95）
 wsl -d Ubuntu -- bash -l mvp/occt-trim/scripts/wsl-setup.sh
 
-# 2) 获取 occt-wasm fork（含 POC 裁剪分支）
-wsl -d Ubuntu -- bash -lc "mkdir -p ~/mvp-occt-build && cd ~/mvp-occt-build \
-  && git clone https://github.com/andymai/occt-wasm && cd occt-wasm \
-  && git submodule update --init --depth 1"
-
-# 3) 应用裁剪补丁（生成 poc-trim / poc-trim-brep 分支）
+# 2) 应用裁剪补丁（生成 poc-trim / poc-trim-brep 分支）
 wsl -d Ubuntu -- python3 /mnt/e/<repo>/mvp/occt-trim/scripts/apply-trim.py
 
-# 4) 带 name 段构建（拆分前置）
+# 3) 带 name 段构建（拆分前置）
 wsl -d Ubuntu -- bash -l mvp/occt-trim/scripts/p05-build-g.sh
 
-# 5) 拆分 + externalize + 组装（完整流水线见 mvp/logs/p05-progress.md §2）
+# 4) 命名版拆分 + externalize + 发布（产出 occt-wasm.js 与两份 wasm.br）
+wsl -d Ubuntu -- bash -l tools/wsl-run/split-named-product.sh
 ```
+
+> `split-named-product.sh` 把产物直接发布到 `miniprogram/workers/lib/`；
+> `pkg-cad/` 与 `pkg-step/` 下的 `.wasm.br` 由该脚本的产物拷贝而来，
+> 两者必须同批替换（ABI 不匹配会在启动期炸 placeholder 递归）。
 
 ### 3.4 验证工具
 
