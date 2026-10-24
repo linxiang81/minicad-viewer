@@ -15,12 +15,18 @@
 | R4 | 不改动 `mvp/` 下已交付的 wasm 产物；若需重新构建，用 `mvp/occt-trim/scripts/` 的脚本重建后复制到产品目录 | 产物需可复现 |
 | R5 | 任何跨 wasm 模块的改动都必须保持 §3 的加载序列与 ABI 不变，改动后必须跑 §6 的验证 | 该 ABI 是 iOS 可用的唯一解 |
 | R6 | 不要提交 `node_modules/`、构建产物、真实 AppID | 仓库卫生 |
+| R7 | 🚦 **默认不做微信开发者工具（DevTools）模拟器验证，也不做 iOS/Android 真机验证**；**单元测试通过即可提交代码**。只有任务方**明确要求**（明确点名要跑模拟器 / 要跑真机 / 要出真机截图或读数）时才执行这两类验证 | 模拟器与真机验证成本高：模拟器要占 DevTools IDE、真机要人工扫码且易被残留实例坑住；而**这些验证覆盖不到绝大多数改动的真实风险**。把「提交门槛」定在单元测试上，才不会因为无法自动化的验证而卡住交付 |
+
+> **R7 的读法**：
+> - **默认路径**：改代码 → 跑 `node tools\unit-test.cjs`（通过）→ 提交。**到此为止，不要自己去拉 DevTools 或真机。**
+> - **例外**：任务里出现「跑一下模拟器」「上真机看看」「iOS 验证」「Android 验证」「要真机读数/截图」等**明确指令**时，才按 §5 / §6 执行对应的 DevTools 自动化或 `tools/ios-remote.cjs`。
+> - **报告口径**：没跑模拟器/真机时，如实说「单元测试通过，未做模拟器/真机验证」，**不要**说成「验证通过」。
 
 ---
 
 ## 2. 平台约束（改动代码前必读）
 
-> 以下 10 条全部经真机实测。**违反任一条都会导致真机崩溃或功能不可用。**
+> 以下 13 条全部经真机实测。**违反任一条都会导致真机崩溃或功能不可用。**
 
 | # | 约束 | 必须这样做 |
 |---|---|---|
@@ -171,7 +177,15 @@ miniprogram/                 # 产品工程（唯一可写处）
   tar -C ~/dev -I pigz -cpf ~/dev/minicad-viewer-backup-$(date +%Y%m%d-%H%M%S).tar.gz minicad-viewer
   ```
 
+### 5.0 默认必跑（提交门槛）
+
+> 提交门槛只看这一组；其中**唯一无条件必跑**的是 `unit-test.cjs`（见 R7、§6.0）。
+> 其余按改动类型挑选（对照 §6.0 的表）。
+
 ```powershell
+# ★ 单元测试（默认唯一必跑的验证；通过即可提交 —— 见 R7）
+node tools\unit-test.cjs
+
 # 体积守卫（pkg-cad ≤2MB / wasm.br ≤1.9MB）
 node mvp\tools\size-guard.mjs
 
@@ -179,6 +193,37 @@ node mvp\tools\size-guard.mjs
 # 注意：--ext 相对 mvp/tools/ 解析，且默认值就是 dist-split-ext，直接不带参数即可
 node mvp\tools\p05-node-test.mjs
 
+# 源码级守护的「有牙」自证：故意改坏生产代码，断言守护会叫（见 §6.2）
+node tools\mutation-test.cjs
+
+# 诊断面「逐字搬运」核对：基线钉在 7acf336（架构深化实施前），29 个方法逐个比对
+node tools\verify-verbatim-move.cjs
+
+# DWG（LibreDWG）纯 Node 回归：产物 wasm.br + glue 转换 fixture 并与 golden 比对（误差 <1e-6）
+node tools\dwg-node-test.cjs
+
+# Golden 生成（改动测试件或 wasm 后）
+node mvp\tools\gen-tests.mjs
+node mvp\tools\golden.mjs --dist <裁剪版 dist 目录> --baseline <基线 dist 目录>
+
+# 单模块体积分析
+node mvp\tools\wasm-sections.mjs <file.wasm>
+node mvp\tools\wasm-globals.mjs  <file.wasm>
+
+# PC（JIT）吞吐基线：与真机 bench-probe 同输入同循环，给 iOS/Android 读数当第三个对照点
+node tools\bench-node.mjs
+
+# 两刀（area 逐面求和 / length 逐边去重）在样本上砍掉了多少 wasm 工作量（PC/JIT）
+# 自证：box.step 的 240/480/2200 必须逐位复现，否则以非零码退出
+node tools\knife-node.mjs C:\path\1.STEP C:\path\GL13035.step
+```
+
+### 5.1 模拟器 / 真机命令（**默认不跑**，明确要求时才用）
+
+> 这些命令要占 DevTools IDE、真机还要人工扫码，且历史上被残留实例坑过多次。
+> 默认提交门槛只看单元测试（§6.0）；**只有任务方明确要求**时，才执行下面这组命令。
+
+```powershell
 # DevTools 自动化验证（需 DevTools 开启「服务端口」；suite: all|probes|g2|g3|gate0|gate05|split）
 node mvp\tools\automator-full.cjs --suite split
 
@@ -192,11 +237,8 @@ node tools\test-page-automator.cjs
 # ⚠️ 会强制杀掉本机所有微信开发者工具进程，跑之前先关掉自己开的窗口
 bash tools/run-automator-regression.sh
 
-# 源码级守护的「有牙」自证：故意改坏生产代码，断言守护会叫（见 §6.0）
-node tools\mutation-test.cjs
-
-# 诊断面「逐字搬运」核对：基线钉在 7acf336（架构深化实施前），29 个方法逐个比对
-node tools\verify-verbatim-move.cjs
+# 运行版本水印（模拟 release 环境，不必上线）
+node tools\badge-automator.cjs
 
 # iOS 真机自动化（Windows DevTools + 扫码真机调试；脚本会拉起 IDE 并等扫码）
 #   probe     —— 连通性实验：真机连接 → 读设备信息 → 截图落盘
@@ -204,27 +246,12 @@ node tools\verify-verbatim-move.cjs
 node tools\ios-remote.cjs probe
 node tools\ios-remote.cjs test-page
 node tools\ios-remote.cjs test-page --only=kernel-load,parse-step --fresh
-
-# Golden 生成（改动测试件或 wasm 后）
-node mvp\tools\gen-tests.mjs
-node mvp\tools\golden.mjs --dist <裁剪版 dist 目录> --baseline <基线 dist 目录>
-
-# 单模块体积分析
-node mvp\tools\wasm-sections.mjs <file.wasm>
-node mvp\tools\wasm-globals.mjs  <file.wasm>
-
-# DWG（LibreDWG）纯 Node 回归：产物 wasm.br + glue 转换 fixture 并与 golden 比对（误差 <1e-6）
-node tools\dwg-node-test.cjs
-
-# PC（JIT）吞吐基线：与真机 bench-probe 同输入同循环，给 iOS/Android 读数当第三个对照点
-node tools\bench-node.mjs
-
-# 两刀（area 逐面求和 / length 逐边去重）在样本上砍掉了多少 wasm 工作量（PC/JIT）
-# 自证：box.step 的 240/480/2200 必须逐位复现，否则以非零码退出
-node tools\knife-node.mjs C:\path\1.STEP C:\path\GL13035.step
 ```
 
-**WSL 侧重构建**（仅在需要重建 wasm 时）：
+Android 真机验证**没有自动化脚本**：需在 DevTools 里点【真机调试】、用安卓机上的微信
+扫码，同样只在明确要求时执行。真机结果需回传 JSON 存档。
+
+### 5.2 WSL 侧重构建（仅在需要重建 wasm 时）
 
 ```bash
 wsl -d Ubuntu -- bash -l mvp/occt-trim/scripts/wsl-setup.sh        # 环境
@@ -241,17 +268,28 @@ wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh
 
 ## 6. 验证要求（改动后必须自证）
 
-| 改动类型 | 必须执行的验证 |
-|---|---|
-| 加载逻辑 / glue / 分包结构 | `p05-node-test.mjs` + DevTools `--suite split` + **双端真机** |
-| wasm 重建（裁剪/拆分） | 体积守卫（`size-guard.mjs`）+ Golden（`golden.mjs` 误差须为 0）+ 双端真机 |
-| 解析 / 测量业务逻辑 | Golden 比对（相对误差 <1e-6；解析精确值 <1e-9） |
-| DWG 转换路径（`pkg-dwg` / `dwg-worker` / `dwg-bridge`） | `node tools\dwg-node-test.cjs` + 模拟器 `node tools\product-automator.cjs --sample plan.dwg` + **双端真机** |
-| DWG wasm 重建 / glue 变更 | `node tools\product-size.mjs`（pkg-dwg ≤2MB、wasm.br ≤1.9MB）+ `tools\dwg-node-test.cjs`（golden 相对误差 <1e-6）+ 双端真机 |
-| 渲染 / UI | DevTools 模拟器 + 至少一台真机 |
-| 测试页（`pages/test` / `core/worker-tests.js` / `core/probes.js`） | `node tools\test-page-automator.cjs` + `node tools\product-automator.cjs`（确认首页未回归） |
-| 运行版本水印（`core/debug.js` 的 `versionBadge()`） | `node tools\badge-automator.cjs`（**模拟 release，不必上线**）+ 体验版真机看观感 |
-| 改动源码级守护（`tools/unit-test.cjs` 里的 regex 断言） | `node tools\mutation-test.cjs`（故意改坏生产代码，断言守护会叫）—— 见下方说明 |
+### 6.0 提交门槛（默认口径）
+
+**默认只要求单元测试通过即可提交**（见 R7）：
+
+```bash
+node tools\unit-test.cjs
+```
+
+这条是**唯一默认必跑**的验证。以下 §6.1 表格里标了「模拟器」「真机」的项，
+**在任务方没有明确要求时一律跳过**，不要自己发起 DevTools / 真机流程。
+
+| 改动类型 | 默认必跑（提交门槛） | 按需追加（**仅在明确要求时**） |
+|---|---|---|
+| 加载逻辑 / glue / 分包结构 | `node tools\unit-test.cjs`（`R-PKG` / `R-CAD` 等守卫组）+ `p05-node-test.mjs` | DevTools `--suite split` + 双端真机 |
+| wasm 重建（裁剪/拆分） | `node tools\unit-test.cjs` + 体积守卫（`size-guard.mjs`）+ Golden（`golden.mjs` 误差须为 0） | 双端真机 |
+| 解析 / 测量业务逻辑 | `node tools\unit-test.cjs` + Golden 比对（相对误差 <1e-6；解析精确值 <1e-9） | — |
+| DWG 转换路径（`pkg-dwg` / `dwg-worker` / `dwg-bridge`） | `node tools\unit-test.cjs` + `node tools\dwg-node-test.cjs`（golden 相对误差 <1e-6） | 模拟器 `node tools\product-automator.cjs --sample plan.dwg` + 双端真机 |
+| DWG wasm 重建 / glue 变更 | `node tools\unit-test.cjs` + `node tools\product-size.mjs`（pkg-dwg ≤2MB、wasm.br ≤1.9MB）+ `tools\dwg-node-test.cjs` | 双端真机 |
+| 渲染 / UI | `node tools\unit-test.cjs`（渲染逻辑的源码级守卫） | DevTools 模拟器 + 至少一台真机 |
+| 测试页（`pages/test` / `core/worker-tests.js` / `core/probes.js`） | `node tools\unit-test.cjs`（测试项注册表的源码级守卫） | `node tools\test-page-automator.cjs` + `node tools\product-automator.cjs` |
+| 运行版本水印（`core/debug.js` 的 `versionBadge()`） | `node tools\unit-test.cjs` | `node tools\badge-automator.cjs`（**模拟 release，不必上线**）+ 体验版真机看观感 |
+| 改动源码级守护（`tools/unit-test.cjs` 里的 regex 断言） | `node tools\unit-test.cjs` + `node tools\mutation-test.cjs`（故意改坏生产代码，断言守护会叫）—— 见 §6.2 | — |
 
 **「正式版只有上线才能验」是个伪约束**：automator 的 `mockWxMethod` 能把
 `wx.getAccountInfoSync` 整个换成任意返回值，于是在开发者工具里就能模拟
@@ -260,14 +298,25 @@ develop / trial / release / 取不到。改任何**按 envVersion 分支**的代
 ⚠️ 断言要**两层**：`data`（函数层）+ DOM 节点数（渲染层）。只查 data 证明不了
 「文案置空但节点仍在」——界面上仍会留空标签/占位。
 
-**iOS 真机验证是当前的硬要求**：模拟器有完整浏览器全局（TextDecoder / WebAssembly 等），真机没有——
-多次出现「模拟器通过、真机失败」。且 iOS 的 wasm 惩罚是 Android 的 39 倍（约束 #11），
-**模拟器上的耗时读数对 iOS 用户没有任何参考价值**。任何声称「验证通过」的改动，
-若未在 iOS 真机跑过，一律按「未验证」记。
+### 6.1 模拟器 / 真机验证（默认不跑，明确要求时才跑）
 
-真机结果需回传 JSON 存档。
+以下两类验证**默认不做**（R7）。仅在任务方明确要求时才执行，并按对应小节准备：
 
-### 6.0 源码级守护的「有牙」自证（`tools/mutation-test.cjs`）
+| 类型 | 工具 | 何时跑 | 章节 |
+|---|---|---|---|
+| 微信开发者工具（DevTools）模拟器 | `tools/product-automator.cjs` / `tools/test-page-automator.cjs` / `mvp/tools/automator-full.cjs` | 明确要求「模拟器验证」时；且需 DevTools 开启「服务端口」 | §5.1 |
+| iOS / Android 真机 | `tools/ios-remote.cjs`（iOS）/ 真机调试（Android） | 明确要求「真机验证 / 真机读数 / 真机截图」时 | §6.3 |
+
+⚠️ **为什么默认不跑**：模拟器有完整浏览器全局（TextDecoder / WebAssembly 等），真机没有——
+历史上多次出现「模拟器通过、真机失败」。但反过来也一样：**没有真机读数就不能对
+iOS/Android 的耗时/崩溃表现下结论**。所以这两类验证的定位是「按需取证」，
+而不是「提交前的必过关卡」：默认按单元测试把关，真机结论只在真跑过之后才写进报告。
+
+⚠️ **不要拿模拟器读数当 iOS/Android 性能结论**：iOS 的 wasm 惩罚与 workerMode 强相关
+（约束 #11），模拟器上的耗时对 iOS 用户没有参考价值；同理，**没有真机读数就不能声称
+「iOS 上如何」**。报告里要区分「单元测试通过」与「模拟器/真机验证通过」两种口径。
+
+### 6.2 源码级守护的「有牙」自证（`tools/mutation-test.cjs`）
 
 `tools/unit-test.cjs` 里有大量**源码级 regex 断言**（钉「这段代码不许被改坏」）。
 它们有三种失明方式，都会让守护在代码已经坏掉时**依然绿着**：
@@ -294,7 +343,9 @@ node tools\mutation-test.cjs
 工厂删掉 ensurePkgCad、诊断方法改名/注释掉/从导出表摘掉、页面把诊断方法抄回一份…），
 断言对应守护确实变红。守护失声 ⇒ 断言本身有盲区，必须先修断言。
 
-### 6.1 iOS 真机验证通路（`tools/ios-remote.cjs`）
+### 6.3 iOS 真机验证通路（`tools/ios-remote.cjs`）
+
+> **默认不跑**（R7）。仅在任务方明确要求真机验证时才执行本节流程。
 
 Windows 上的 DevTools 即可驱动 iPhone，**不需要 Mac / Xcode / Apple 开发者账号**：
 官方 automator 的 `Tool.enableRemoteDebug` 会把工具桥接到真机，脚本侧靠
