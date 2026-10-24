@@ -465,7 +465,9 @@ function createViewer(canvas, opts) {
   }
 
   function segNearest(px, py, i) {
-    return pickCore.segNearest(_vpM.elements, segPos, camera.position, cssW, cssH, px, py, i);
+    // 视点必须与 _vpM 同源：_vpM 来自 activeCamera()（2D 时为正交相机，视点随平移实时更新），
+    // 此处若写死透视 camera.position，2D 下 depth（d² tie-break 与诊断用）会按错误的视点计算。
+    return pickCore.segNearest(_vpM.elements, segPos, activeCamera().position, cssW, cssH, px, py, i);
   }
 
   // 遮挡面：屏幕点处射线命中的第一个实体面（世界距离）。无命中 null。仅不穿透时算。
@@ -515,7 +517,7 @@ function createViewer(canvas, opts) {
     // 穿透模式不做射线求交。
     const front = (!opts.ignoreOcclusion && solidMesh && solidMesh.visible && !is2D)
       ? frontSurfaceDepth(px, py) : null;
-    return pickCore.pickEdgeDetail(_vpM.elements, camera.position, cssW, cssH,
+    return pickCore.pickEdgeDetail(_vpM.elements, activeCamera().position, cssW, cssH,
       segPos, segEdgeId, segCount, px, py, front, orbit.radius, opts);
   }
 
