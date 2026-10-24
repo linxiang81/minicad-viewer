@@ -92,7 +92,7 @@
   <view wx:if="{{ready && !error}}" class="toolbar">
     <!-- 二级面板改为单击循环切换（样板同 cycleUnit）：模式 着色→线框→混合→透明、
          视图 正视→俯视→侧视→等轴（适配不进循环，独立按钮）、测量 选边→选面→测距。
-         遮挡剔除/穿透遮挡开关已移除，选边恒穿透；归因实测留档见 tools/probe-ambiguity.cjs -->
+         选边支持穿透/遮挡切换（默认遮挡剔除），见 data.ignoreOcclusion 与 toggleOcclusion -->
     <view class="trow">
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn" bindtap="cycleMode">
         {{mode==='wireframe'?'线框':mode==='mixed'?'混合':mode==='transparent'?'透明':'着色'}}
@@ -108,6 +108,9 @@
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn" bindtap="cycleMeasure">
         {{modelKind==='occt' && !liteMode ? (measureKind==='face'?'测量：选面':measureKind==='distance'?'测量：测距':'测量：选边') : '测距'}}
       </view>
+      <!-- 穿透：on = 穿透模式（被挡住的边也可选）。显示条件与选边入口一致：
+           仅 occt 非 lite 有边几何；DXF 2D 拾取无遮挡概念（front 恒 null），不显示 -->
+      <view wx:if="{{modelKind==='occt' && !liteMode}}" class="tbtn {{ignoreOcclusion?'on':''}}" bindtap="toggleOcclusion">穿透</view>
       <view class="tbtn" bindtap="cycleUnit">{{unit}}</view>
       <view class="tbtn {{showInfo?'on':''}}" data-which="showInfo" bindtap="toggleSide">信息</view>
     </view>

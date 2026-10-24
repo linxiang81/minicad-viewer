@@ -77,8 +77,9 @@ Page({
     mode: 'shaded',
     viewDir: 'iso',
     measureMode: false, measureKind: 'edge',
-    // 遮挡剔除/穿透遮挡开关已下线，选边恒穿透；归因实测留档见 tools/probe-ambiguity.cjs
-    ignoreOcclusion: true,
+    // 选边默认「遮挡剔除」（被表面挡住的边不可选，贴合肉眼所见）；工具栏「穿透」开关
+    // 可切回纯屏幕距离裁决。恒穿透时期的归因留档见 tools/probe-ambiguity.cjs
+    ignoreOcclusion: false,
     gridOn: true,
     unit: 'mm',
     theme: 'light',
@@ -638,6 +639,8 @@ Page({
 
   handleTap(x, y) {
     if (!this.viewer || !this.data.ready) return;
+    // 记录最近一次有效触点：穿透/遮挡切换后按它重投，让选中状态立即跟随新模式
+    this._lastTap = [x, y];
     if (this.data.modelKind === 'dxf') return this.tapLine(x, y);
     if (!this.data.measureMode) return;
     const kind = this.data.measureKind;
@@ -802,6 +805,16 @@ Page({
   },
 
   toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },
+
+  // 穿透/遮挡切换：只影响选边（tapEdge 显式传参；选面走 Raycaster 最近命中天然非穿透）。
+  // 切换后按最近一次触点重投 —— 被挡的选中边在遮挡模式下应立即失效，
+  // 背面的边在穿透模式下则会被重新选中。edgeInfo 非 null 已蕴含「测量模式 + 选边 + 非 lite」，
+  // 无需再设门槛；没选过边时只切换，不凭空触发拾取。
+  toggleOcclusion() {
+    const v = !this.data.ignoreOcclusion;
+    this.setData({ ignoreOcclusion: v });
+    if (this.data.edgeInfo && this._lastTap) this.tapEdge(this._lastTap[0], this._lastTap[1]);
+  },
 
   dismissGuide() {
     guide.markSeen();

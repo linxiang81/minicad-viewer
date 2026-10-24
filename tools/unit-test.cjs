@@ -1759,6 +1759,21 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     }
     return null;
   }
+  // 页面方法体提取：页面方法是对象成员形式（`name(...) {`），functionBody 只认
+  // 顶层 function 声明，直接复用会恒返回 null。返回串从方法名开头起，
+  // 调用方用 startsWith 验证「提取到的确实是这个方法」（防提取器静默失配）。
+  // 调用点（如 this.handleTap(x, y);）以分号结尾，不满足 \s*\{，不会误命中。
+  function methodBody(src, name) {
+    const m = new RegExp('\\b' + name + '\\s*\\([^)]*\\)\\s*\\{').exec(src);
+    if (!m) return null;
+    const open = src.indexOf('{', m.index);
+    let depth = 0;
+    for (let k = open; k < src.length; k++) {
+      if (src[k] === '{') depth++;
+      else if (src[k] === '}') { depth--; if (depth === 0) return src.slice(m.index, k + 1); }
+    }
+    return null;
+  }
   const segBody = functionBody(pc, 'segNearest');
   ok('R-PICK segNearest 的函数体可提取（提取失败即视为守护失效）', !!segBody, segBody ? 'ok' : 'not found');
   ok('R-PICK segNearest 内不得出现 new Vector3（零分配，iOS 上会卡帧）',
@@ -1771,15 +1786,34 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // 6) 页面必须把开关传下去 + UI 存在（否则 setPickOptions 是装饰）。
   ok('R-PICK 页面 tapEdge 传入 ignoreOcclusion',
     /pickEdge\(x, y, \{ ignoreOcclusion: this\.data\.ignoreOcclusion \}\)/.test(pg), '未传参');
-  // 遮挡剔除/穿透遮挡开关已整体下线：选边恒穿透（ignoreOcclusion 恒 true），
-  // 方法与 UI 入口必须零残留；归因实测留档见 tools/probe-ambiguity.cjs。
-  ok('R-PICK 遮挡开关已下线且方法零残留',
-    !/toggleOcclusion\(\)/.test(pg), 'toggleOcclusion 残留');
-  ok('R-PICK WXML 无遮挡开关接线（恒穿透，不再有切换入口）',
-    !/bindtap="toggleOcclusion"/.test(wx), 'WXML 仍渲染开关');
-  // 条件提示 UI 已随开关一并移除（开关都没了，条件提示分支无意义）。
-  ok('R-PICK WXML 无 ignoreOcclusion 条件提示标记',
-    !/ignoreOcclusion\}\}/.test(wx), '条件提示标记残留');
+  // 6b) 穿透/遮挡切换（2026-10-24 恢复开关）：默认遮挡剔除（被挡住的边不可选，贴合肉眼
+  //     所见），切换后按最近触点重投让选中状态立即跟随。历史形态（76187b2 的
+  //     setPickOptions 组合）已弃用：那要等下一次点击才生效。
+  const pgC = stripComments(pg);
+  const tapBody = methodBody(pgC, 'handleTap');
+  const occBody = methodBody(pgC, 'toggleOcclusion');
+  ok('R-PICK 页面方法体可提取（提取失败即守护失效）',
+    !!tapBody && !!occBody && tapBody.startsWith('handleTap') && occBody.startsWith('toggleOcclusion')
+    && /setData\(\{ ignoreOcclusion: v \}\)/.test(occBody), 'handleTap/toggleOcclusion 缺失或被改名');
+  ok('R-PICK handleTap 记录最近触点（穿透/遮挡切换后按它重投）',
+    !!tapBody && /^[ \t]*this\._lastTap = \[x, y\];$/m.test(tapBody), '触点未记录');
+  ok('R-PICK 触点记录先于 dxf 分流（dxf 的 tapLine 不经过 tapEdge，不响应开关）',
+    !!tapBody && tapBody.indexOf('this._lastTap = [x, y];') >= 0
+    && tapBody.indexOf("this.data.modelKind === 'dxf'") >= 0
+    && tapBody.indexOf('this._lastTap = [x, y];') < tapBody.indexOf("this.data.modelKind === 'dxf'"), '记录位置漂移');
+  ok('R-PICK toggleOcclusion 按最近触点重投（选中状态立即跟随新模式）',
+    !!occBody && /^[ \t]*if \(this\.data\.edgeInfo && this\._lastTap\) this\.tapEdge\(this\._lastTap\[0\], this\._lastTap\[1\]\);$/m.test(occBody), '重投缺失');
+  ok('R-PICK toggleOcclusion 仅翻转 data（其他行为交给重投链路）',
+    !!occBody && /const v = !this\.data\.ignoreOcclusion;/.test(occBody), '实现形态改变');
+  ok('R-PICK WXML 有穿透开关接线（第二行工具栏 bindtap）',
+    /bindtap="toggleOcclusion"/.test(wx), 'WXML 缺开关');
+  const occBtn = (wx.match(/<[^\n]*bindtap="toggleOcclusion"[^\n]*>/) || [])[0] || '';
+  ok('R-PICK 穿透按钮门槛与 on 态（与选边入口同门槛，穿透时高亮）',
+    /modelKind==='occt' && !liteMode/.test(occBtn) && /\{\{ignoreOcclusion\?'on':''\}\}/.test(occBtn), '门槛或 on 态缺失');
+  ok('R-PICK 穿透按钮位于第二行（cycleMeasure 与 cycleUnit 之间）',
+    wx.indexOf('bindtap="cycleMeasure"') >= 0 && wx.indexOf('bindtap="cycleUnit"') >= 0
+    && wx.indexOf('bindtap="toggleOcclusion"') > wx.indexOf('bindtap="cycleMeasure"')
+    && wx.indexOf('bindtap="toggleOcclusion"') < wx.indexOf('bindtap="cycleUnit"'), '按钮不在第二行');
   ok('R-PICK 默认命中半径仍是实测过的 14px（18px 实测更差）',
     /tolerance:\s*14/.test(pc), '阈值被改成了没有实测依据的值');
   // 遮挡容差默认值必须是被实测扫描定出来的那个
@@ -1802,8 +1836,10 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-PICK copyLocalToUserData 有 copyFile→readFile 兜底',
     /copyFile/.test(fi) && /readFileBuffer\(srcPath/.test(fi), '无兜底');
   const tp = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
-  ok('R-PICK 生产默认穿透（不改变既有手感，避免「升级后选不中」被误判为回归）',
-    /ignoreOcclusion:\s*true/.test(pc) && /ignoreOcclusion:\s*true/.test(pd), '默认被改了');
+  ok('R-PICK core 默认仍穿透（DXF tapLine 不传参走 core 默认，且 2D front 恒 null，双保险）',
+    /ignoreOcclusion:\s*true/.test(pc) && /ignoreOcclusion:\s*true/.test(pd), 'core 默认被改了');
+  ok('R-PICK 页面默认遮挡剔除（被表面挡住的边不可选，贴合肉眼所见）',
+    /ignoreOcclusion:\s*false,/.test(pgC), '页面默认被改回穿透');
   ok('R-PICK 测试页 onLoadLocalFile 走 USER_DATA_PATH + history（非测试旁门）',
     /copyLocalToUserData/.test(tp) && /history\.add/.test(tp), '未走生产落盘');
 

@@ -411,7 +411,7 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
     /!opts\.ignoreOcclusion && solidMesh/.test(src), '穿透仍在算 front');
   ok('R-MIRROR 生产已无「可见组优先」分组（该分支把穿透语义搞反了）',
     !/visI/.test(coreSrc) && !/occI/.test(coreSrc), '分组裁决仍在');
-  ok('R-MIRROR 生产默认穿透（不改变旧的手感）', /ignoreOcclusion:\s*true/.test(coreSrc), 'default changed');
+  ok('R-MIRROR core 默认仍穿透（页面默认已改遮挡剔除，core 基线保持穿透）', /ignoreOcclusion:\s*true/.test(coreSrc), 'default changed');
   ok('R-MIRROR 旧实现（固定 14px 阈值）已下线', !/const thr = 14/.test(coreSrc), 'old impl still present');
   ok('R-MIRROR 生产导出 pickEdgeDetail / setPickOptions',
     /pickEdgeDetail, setPickOptions, getPickOptions/.test(src), 'not exported');
@@ -438,10 +438,10 @@ ok('遮挡模式若返回某条边，则它必须是可见的（不得落在遮�
   const pg = fs.readFileSync(path.join(ROOT, 'miniprogram/pages/viewer/index.js'), 'utf8');
   ok('R-MIRROR 页面 tapEdge 把 ignoreOcclusion 传给拾取',
     /pickEdge\(x, y, \{ ignoreOcclusion: this\.data\.ignoreOcclusion \}\)/.test(pg), 'not passed through');
-  ok('R-MIRROR 遮挡开关已下线（方法零残留，恒穿透）', !/toggleOcclusion\(\)/.test(pg), 'toggleOcclusion 残留');
+  ok('R-MIRROR 页面提供 toggleOcclusion 方法（穿透/遮挡切换入口）', /\btoggleOcclusion\s*\([^)]*\)\s*\{/.test(pg), 'toggleOcclusion 方法缺失');
   const wxml = fs.readFileSync(path.join(ROOT, 'miniprogram/pages/viewer/index.wxml'), 'utf8');
-  ok('R-MIRROR WXML 无遮挡开关接线（恒穿透，无切换入口）',
-    !/bindtap="toggleOcclusion"/.test(wxml), 'WXML 仍渲染开关');
+  ok('R-MIRROR WXML 有穿透开关接线（穿透切换按钮）',
+    /bindtap="toggleOcclusion"/.test(wxml), 'WXML 缺开关接线');
 }
 
 // ── 退化回归：已精确命中的边不得被「差一点点但更近」的邻居边抢走 ──

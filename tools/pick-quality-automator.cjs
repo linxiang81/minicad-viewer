@@ -192,14 +192,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       record('渲染可见', !!(pr && !pr.err && !pr.renderErr && pr.nonBg > 0), { nonBg: pr && pr.nonBg });
     } catch (e) { out.renderProbeErr = e.message; }
 
-    // 遮挡开关已下线：选边恒穿透（ignoreOcclusion 恒 true），无 toggleOcclusion 可切
+    // 穿透/遮挡切换（2026-10-24 恢复开关）：默认遮挡剔除，切换即翻 data（未选边时不触发拾取）
     try {
       await vp.callMethod('chooseMeasureKind', { currentTarget: { dataset: { kind: 'edge' } } });
       await sleep(500);
       const d0 = await vp.data();
-      out.alwaysThru = { ignoreOcclusion: d0.ignoreOcclusion };
-      record('选边恒穿透（ignoreOcclusion 恒 true）', d0.ignoreOcclusion === true, out.alwaysThru);
-    } catch (e) { out.alwaysThruErr = e.message; }
+      out.occlusionToggle = { initial: d0.ignoreOcclusion };
+      record('默认遮挡剔除（ignoreOcclusion === false）', d0.ignoreOcclusion === false, out.occlusionToggle);
+      await vp.callMethod('toggleOcclusion');
+      await sleep(300);
+      const d1 = await vp.data();
+      out.occlusionToggle.afterOn = d1.ignoreOcclusion;
+      record('切换后穿透（ignoreOcclusion === true）', d1.ignoreOcclusion === true, { afterOn: d1.ignoreOcclusion });
+      await vp.callMethod('toggleOcclusion');
+      await sleep(300);
+      const d2 = await vp.data();
+      out.occlusionToggle.afterOff = d2.ignoreOcclusion;
+      record('再切回遮挡剔除（结束态=默认，不污染现场）', d2.ignoreOcclusion === false, { afterOff: d2.ignoreOcclusion });
+    } catch (e) { out.occlusionToggleErr = e.message; }
 
     try {
       const shot = path.join(LOGS, 'pick-quality.png');

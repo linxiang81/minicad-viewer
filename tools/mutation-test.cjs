@@ -60,7 +60,7 @@ const MUTATIONS = [
     file: 'miniprogram/core/pick-core.js',
     from: 'ignoreOcclusion: true',
     to: 'ignoreOcclusion: false',
-    expect: ['生产默认穿透'],
+    expect: ['core 默认仍穿透'],
   },
   {
     id: 'M7-factory-drops-ensurePkgCad',
@@ -84,12 +84,12 @@ const MUTATIONS = [
     expect: ['歧义审计'],
   },
   {
-    id: 'M10-page-regains-occlusion-toggle',
+    id: 'M10-toggle-norepick',
     file: 'miniprogram/pages/viewer/index.js',
-    // 这是「方法整体下线」的守护，正向注入才测得到（页面里本来就没有这个方法了）
-    from: '  clearPanel() {',
-    to: '  toggleOcclusion() { this.setData({ ignoreOcclusion: false }); },\n  clearPanel() {',
-    expect: ['遮挡开关已下线且方法零残留'],
+    // 删行→注释形态：stripComments 后重投守护必须抓到（注释喂饱=断言失明）
+    from: 'if (this.data.edgeInfo && this._lastTap) this.tapEdge(this._lastTap[0], this._lastTap[1]);',
+    to: '// 切换后不重投',
+    expect: ['按最近触点重投'],
   },
   {
     id: 'M11-diag-loses-multiview',
@@ -129,6 +129,28 @@ const MUTATIONS = [
     from: '  clearPanel() {',
     to: '  __pickQualityViews() { return null; },\n  clearPanel() {',
     expect: ['页面只剩分发器'],
+  },
+  {
+    id: 'M16-page-default-thru',
+    file: 'miniprogram/pages/viewer/index.js',
+    from: 'ignoreOcclusion: false,',
+    to: 'ignoreOcclusion: true,',
+    expect: ['页面默认遮挡剔除'],
+  },
+  {
+    id: 'M17-wxml-drops-toggle',
+    file: 'miniprogram/pages/viewer/index.wxml',
+    from: 'bindtap="toggleOcclusion"',
+    to: '',
+    expect: ['有穿透开关接线'],
+  },
+  {
+    id: 'M18-page-loses-lastTap',
+    file: 'miniprogram/pages/viewer/index.js',
+    // 注释形态删行：stripComments 后守护必须抓到
+    from: 'this._lastTap = [x, y];',
+    to: '// this._lastTap = [x, y];',
+    expect: ['记录最近触点'],
   },
 ];
 
