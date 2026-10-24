@@ -220,6 +220,7 @@ function createDwgBridge() {
     ensureReady, convert, dispose,
     isReady: () => ready,
     getWire: () => wireIn + '>' + wireOut,
+    getWorkerMode: () => 'standard',
     getFatal: () => lastFatal,
     getLastError: () => lastError,
     getStage: () => lastStage,
