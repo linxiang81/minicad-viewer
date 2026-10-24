@@ -13,6 +13,9 @@
 //   node tools/ios-remote.cjs test-page             # 测试页断言（逐项续跑）
 //   node tools/ios-remote.cjs test-page --only=kernel-load,parse-step
 //   node tools\ios-remote.cjs test-page --fresh      # 忽略账本，从头跑
+//   node tools/ios-remote.cjs product                # 产品页真机取证（加载/测量/拾取/聊天冷启动）
+//   node tools/ios-remote.cjs product --sim --fresh  # 模拟器 dry-run（不扫码、不跑聊天冷启动）
+//   node tools/ios-remote.cjs product --only=load-step,pick-edge
 //   其它：--port=9423  --keep-ledger --timeout=<ms>
 //
 // 退出码（刻意区分「失败」和「断线」，因为处置完全不同）：
@@ -27,6 +30,9 @@ const CLI = process.env.WX_CLI || 'C:\\Program Files (x86)\\Tencent\\微信web�
 const PROJECT = path.resolve(ROOT, 'miniprogram');
 const LOGS = path.resolve(ROOT, 'logs');
 const LEDGER = path.join(LOGS, 'ios-remote-ledger.json');
+// 产品页模式的账本/结果必须与测试页分开：代码指纹把本驱动算在内，
+// 两套模式的 pass 生成条件不同，混一本账会让「pass 出自哪份代码」不可追溯。
+const PRODUCT_LEDGER = path.join(LOGS, 'ios-remote-product-ledger.json');
 
 const argv = process.argv.slice(2);
 const flag = (n, d) => {
@@ -143,17 +149,19 @@ function codeFingerprint() {
 
 // ---- 账本：崩溃后续跑的唯一依据。放 PC 侧而不是手机侧 ——
 // 手机 storage 负责「崩在哪个阶段」（取证），账本负责「哪些测试项已 PASS」（进度）。两件事，别混。
-function loadLedger() {
+function loadLedger(file) {
+  if (!file) file = LEDGER;
   try {
-    const j = JSON.parse(fs.readFileSync(LEDGER, 'utf8'));
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (j && j.port === PORT && j.done) return j;
   } catch (e) { /* 无账本或读不了 → 从头跑 */ }
   return { at: new Date().toISOString(), port: PORT, device: null, done: {}, build: codeFingerprint() };
 }
-function saveLedger(l) {
+function saveLedger(l, file) {
+  if (!file) file = LEDGER;
   try {
     fs.mkdirSync(LOGS, { recursive: true });
-    fs.writeFileSync(LEDGER, JSON.stringify(l, null, 2), 'utf8');
+    fs.writeFileSync(file, JSON.stringify(l, null, 2), 'utf8');
   } catch (e) {
     console.error('[ledger] 写失败:', e.message);
   }
@@ -470,6 +478,338 @@ async function modeTestPage(mini) {
   return out;
 }
 
+// ---- 产品页真机取证 ----
+// 与 modeTestPage 共用扫码连接、withTimeout/withRetry、断线取证，但：
+// ① 独立账本/结果文件（PRODUCT_LEDGER / ios-remote-product.json）；
+// ② 每项独立记账，断线记 interrupted 再上抛（退出码 2），断言失败记 fail 继续（退出码 1）；
+// ③ --sim 供模拟器 dry-run（跳过扫码、设备守卫、截图；chat-coldstart 剔除并记 skipped）。
+
+const SELF_TIMEOUT = / 超时 \d+s（断线或卡死）$/;
+const PRODUCT_SUITE = ['load-step', 'load-fail', 'measure-clear', 'pick-edge', 'pick-latency', 'chat-coldstart'];
+
+function productAssert(cond, msg) { if (!cond) throw new Error('[product] ' + msg); }
+function productLinkLost() { if (LINK && LINK.disconnectedAt) throw new Error('远程调试连接已断线'); }
+
+async function pCall(fn, ms, label, tries) {
+  if (!tries) tries = 3;
+  let last;
+  for (let i = 1; i <= tries; i++) {
+    productLinkLost();
+    try { return await withTimeout(fn(), ms, label); }
+    catch (e) {
+      last = e;
+      const m = (e && e.message) || String(e);
+      productLinkLost();
+      const retryable = IDE_TIMEOUT.test(m) || PAGE_NOT_TOP.test(m) || SELF_TIMEOUT.test(m) || /not exists/i.test(m);
+      if (!retryable || i === tries) throw e;
+      await sleep(1000);
+    }
+  }
+  throw last;
+}
+
+async function pOpenTestPage(mini) {
+  await withRetry(() => mini.reLaunch('/pages/test/index'), 60000, 'reLaunch(test)');
+  await sleep(2500);
+  const page = await withRetry(() => mini.currentPage(), 20000, 'currentPage');
+  if (!/pages\/test/.test(page.path || '')) throw new Error('[product] 未进入测试页: ' + page.path);
+  const d0 = await withRetry(() => page.data(), 20000, 'page.data');
+  if (d0.blocked !== false) throw new Error('[product] 测试页被判定为非开发环境(blocked=' + d0.blocked + ')');
+  return page;
+}
+
+async function pOpenSample(page, key) {
+  let last;
+  for (let i = 0; i < 8; i++) {
+    productLinkLost();
+    try { await withTimeout(page.callMethod('onLoadSample', { currentTarget: { dataset: { key } } }), 30000, 'onLoadSample(' + key + ')'); return; }
+    catch (e) { const m = (e && e.message) || String(e); if (!/not exists/i.test(m)) throw e; await sleep(1000); last = e; }
+  }
+  throw last;
+}
+
+async function pWaitViewer(mini, loops) {
+  if (!loops) loops = 80;
+  for (let i = 0; i < loops; i++) {
+    productLinkLost();
+    let page;
+    try { page = await withTimeout(mini.currentPage(), 20000, 'currentPage'); }
+    catch (e) {
+      const m = (e && e.message) || String(e);
+      if (IDE_TIMEOUT.test(m) || PAGE_NOT_TOP.test(m) || SELF_TIMEOUT.test(m)) { await sleep(1500); continue; }
+      throw e;
+    }
+    if (/pages\/viewer/.test(page.path || '')) {
+      let d;
+      try { d = await withTimeout(page.data(), 20000, 'page.data'); }
+      catch (e) {
+        const m = (e && e.message) || String(e);
+        if (IDE_TIMEOUT.test(m) || PAGE_NOT_TOP.test(m) || SELF_TIMEOUT.test(m)) { await sleep(1500); continue; }
+        throw e;
+      }
+      if (d.ready || d.error) return page;
+    }
+    await sleep(1500);
+  }
+  throw new Error('[product] viewer 未就绪（' + Math.round(loops * 1.5) + 's 内未到达 ready/error 态）');
+}
+
+async function pInjectAndOpen(page) {
+  // 完全无效的 STEP 内容：纯 ASCII，bytesToText 必产出非空文本，
+  // 但不是合法 STEP 语法 → 失败来自 OCCT 导入阶段（不是 readFile/decode）
+  const raw = Buffer.from('NOT_A_VALID_STEP_FILE ' .repeat(50), 'utf8');
+  const name = 'bad-' + Date.now() + '.step';
+  const b64 = raw.toString('base64');
+  const CHUNK = 256 * 1024;
+  const chunks = [];
+  for (let i = 0; i < b64.length; i += CHUNK) chunks.push(b64.slice(i, i + CHUNK));
+  await pCall(() => page.callMethod('__injectBegin', { name, chunks: chunks.length, b64Len: b64.length, expectBytes: raw.length }), 30000, '__injectBegin');
+  for (let i = 0; i < chunks.length; i++) {
+    const r = await pCall(() => page.callMethod('__injectChunk', { i, data: chunks[i] }), 30000, '__injectChunk_' + i);
+    if (!r || !r.ok) throw new Error('[product] __injectChunk ' + i + ' 返回 !ok');
+  }
+  const fin = await pCall(() => page.callMethod('__injectFinish'), 30000, '__injectFinish');
+  if (!fin || !fin.ok) throw new Error('[product] __injectFinish 返回 !ok');
+  await pCall(() => page.callMethod('__openInjected'), 30000, '__openInjected');
+}
+
+function gridPoints(W, H) {
+  const cx = Math.round(W / 2), cy = Math.round(H / 2);
+  const pts = [{ x: cx, y: cy }];
+  for (const dx of [-1, 1]) for (const dy of [-1, 1]) pts.push({ x: cx + Math.round(W / 6 * dx), y: cy + Math.round(H / 6 * dy) });
+  for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) { if (dx === 0 && dy === 0) continue; pts.push({ x: cx + Math.round(W / 3 * dx), y: cy + Math.round(H / 3 * dy) }); }
+  return pts;
+}
+
+async function pTapScan(vp, methodName, infoField) {
+  const d = await pCall(() => vp.data(), 20000, 'page.data');
+  const cw = d.canvasW || 375, ch = d.canvasH || 667;
+  const pts = gridPoints(cw, ch);
+  for (const p of pts) {
+    productLinkLost();
+    try { await withTimeout(vp.callMethod(methodName, p.x, p.y), 30000, methodName); }
+    catch (e) {
+      const m = (e && e.message) || String(e);
+      if (/not exists/i.test(m)) continue;
+      if (IDE_TIMEOUT.test(m) || PAGE_NOT_TOP.test(m) || SELF_TIMEOUT.test(m)) { await sleep(1000); continue; }
+      throw e;
+    }
+    const dd = await pCall(() => vp.data(), 20000, 'page.data');
+    if (dd.hasPanel && (!infoField || dd[infoField])) return { x: p.x, y: p.y };
+  }
+  return null;
+}
+
+async function pEnsureSample(mini, key, expectKind) {
+  try {
+    const page = await withTimeout(mini.currentPage(), 20000, 'currentPage');
+    if (/pages\/viewer/.test(page.path || '')) {
+      const d = await withTimeout(page.data(), 20000, 'page.data');
+      if (d.ready === true && !d.error && d.modelKind === expectKind) return page;
+    }
+  } catch (e) {}
+  const tp = await pOpenTestPage(mini);
+  await pOpenSample(tp, key);
+  return await pWaitViewer(mini);
+}
+
+async function tLoadStep(mini) {
+  const vp = await pEnsureSample(mini, 'box.step', 'occt');
+  const d = await pCall(() => vp.data(), 20000, 'page.data');
+  productAssert(d.ready === true, 'ready !== true');
+  productAssert(!d.error, 'error 非空: ' + d.error);
+  productAssert(d.triangleCount === 12, 'triangleCount !== 12 (got ' + d.triangleCount + ')');
+  productAssert(d.edgeCount === 12, 'edgeCount !== 12 (got ' + d.edgeCount + ')');
+  productAssert(d.sourceText === '示例模型', "sourceText !== '示例模型' (got " + d.sourceText + ')');
+  let diag = {};
+  try { diag = await pCall(() => vp.callMethod('__diag', '__diagExport'), 30000, '__diagExport'); } catch (e) {}
+  return { load: { ready: true, triangleCount: d.triangleCount, edgeCount: d.edgeCount, sourceText: d.sourceText }, diag: { worker: diag.worker, stage: diag.stage, bridgeState: diag.bridgeState } };
+}
+
+async function tLoadFail(mini) {
+  const tp = await pOpenTestPage(mini);
+  await pInjectAndOpen(tp);
+  const vp = await pWaitViewer(mini);
+  const d = await pCall(() => vp.data(), 20000, 'page.data');
+  productAssert(d.error, 'error 为空（应失败）');
+  productAssert(d.ready === false, 'ready !== false (got ' + d.ready + ')');
+  let diag = {};
+  try { diag = await pCall(() => vp.callMethod('__diag', '__diagExport'), 30000, '__diagExport'); } catch (e) {}
+  productAssert(diag.errorCategory, 'errorCategory 为空');
+  return { fail: { error: String(d.error).slice(0, 200), ready: false, errorCategory: diag.errorCategory }, rawError: String(d.error).slice(0, 200) };
+}
+
+async function tMeasureClear(mini) {
+  const rec = { kinds: [] };
+  const vp = await pEnsureSample(mini, 'box.step', 'occt');
+  // edge
+  await pCall(() => vp.callMethod('applyMeasureKind', 'edge'), 30000, 'applyMeasureKind(edge)');
+  const pe = await pCall(() => vp.callMethod('__diag', '__pickModePickAtEdge', 0, 0.5), 60000, '__pickModePickAtEdge');
+  productAssert(pe.picked != null, 'edge pick 未命中' + (pe.err ? ' (' + pe.err + ')' : ''));
+  await pCall(() => vp.callMethod('tapEdge', pe.x, pe.y), 30000, 'tapEdge');
+  let de = await pCall(() => vp.data(), 20000, 'page.data');
+  productAssert(de.hasPanel && de.edgeInfo, 'edge 面板未触发');
+  await pCall(() => vp.callMethod('clearPanel'), 30000, 'clearPanel(edge)');
+  de = await pCall(() => vp.data(), 20000, 'page.data');
+  productAssert(!de.hasPanel && !de.edgeInfo, 'edge 面板未清除');
+  rec.kinds.push('edge');
+  // face
+  await pCall(() => vp.callMethod('applyMeasureKind', 'face'), 30000, 'applyMeasureKind(face)');
+  const pf = await pTapScan(vp, 'tapFace', 'faceInfo');
+  productAssert(pf, 'face 扫描未命中');
+  await pCall(() => vp.callMethod('clearPanel'), 30000, 'clearPanel(face)');
+  let df = await pCall(() => vp.data(), 20000, 'page.data');
+  productAssert(!df.hasPanel && !df.faceInfo, 'face 面板未清除');
+  rec.kinds.push('face');
+  // distance
+  await pCall(() => vp.callMethod('applyMeasureKind', 'distance'), 30000, 'applyMeasureKind(distance)');
+  const dt = await pCall(() => vp.callMethod('__diag', '__distanceTapTest'), 60000, '__distanceTapTest');
+  productAssert(dt.info, 'distance 未命中');
+  await pCall(() => vp.callMethod('clearPanel'), 30000, 'clearPanel(distance)');
+  let dd = await pCall(() => vp.data(), 20000, 'page.data');
+  productAssert(!dd.hasPanel && !dd.distanceInfo, 'distance 面板未清除');
+  rec.kinds.push('distance');
+  // line (DXF)
+  const vl = await pEnsureSample(mini, 'plan.dxf', 'dxf');
+  const pl = await pTapScan(vl, 'handleTap', 'lineInfo');
+  productAssert(pl, 'line 扫描未命中');
+  await pCall(() => vl.callMethod('clearPanel'), 30000, 'clearPanel(line)');
+  let dl = await pCall(() => vl.data(), 20000, 'page.data');
+  productAssert(!dl.hasPanel && !dl.lineInfo, 'line 面板未清除');
+  rec.kinds.push('line');
+  return rec;
+}
+
+async function tPickEdge(mini) {
+  const vp = await pEnsureSample(mini, 'box.step', 'occt');
+  await pCall(() => vp.callMethod('applyMeasureKind', 'edge'), 30000, 'applyMeasureKind(edge)');
+  const pe = await pCall(() => vp.callMethod('__diag', '__pickModePickAtEdge', 0, 0.5), 60000, '__pickModePickAtEdge');
+  productAssert(pe.picked != null, 'edge pick 未命中' + (pe.err ? ' (' + pe.err + ')' : ''));
+  const firstPick = { pickMs: pe.pickMs, buildMs: pe.buildMs, picked: pe.picked };
+  await pCall(() => vp.callMethod('tapEdge', pe.x, pe.y), 30000, 'tapEdge');
+  const d = await pCall(() => vp.data(), 20000, 'page.data');
+  productAssert(d.edgeInfo, 'edgeInfo 为空');
+  // refreshMeasurement 把 indexText/lengthText 放在 edgeInfo 对象内部，页面数据没有顶层同名字段
+  productAssert(d.edgeInfo.indexText, 'indexText 为空');
+  productAssert(d.edgeInfo.lengthText, 'lengthText 为空');
+  return { firstPick, panel: { edgeInfo: d.edgeInfo, indexText: d.edgeInfo.indexText, lengthText: d.edgeInfo.lengthText } };
+}
+
+async function tPickLatency(mini) {
+  const vp = await pEnsureSample(mini, 'box.step', 'occt');
+  const r = await pCall(() => vp.callMethod('__diag', '__pickAll'), 120000, '__pickAll');
+  productAssert(r.items && r.items.length === 12, 'items.length !== 12 (got ' + (r.items ? r.items.length : 'null') + ')');
+  const allExact = r.items.every((it) => it.exact);
+  productAssert(allExact, 'not all 12 picks exact');
+  return {
+    pick: { edgeCount: r.edgeCount, totalMs: r.totalMs, maxMs: r.maxMs, avgMs: r.avgMs, exact: '12/12' },
+    seg75k: { executed: false, why: '真机无 7.5 万线段夹具; PC/JIT 基准见 tools/pick-node-test.mjs' }
+  };
+}
+
+async function tChatColdstart(mini) {
+  const budget = Number(flag('chat-timeout', 600000));
+  console.log('\n╔══════════════════════════════════════════════════════════╗');
+  console.log('║  chat-coldstart：需要你在 iPhone 上操作                ║');
+  console.log('║  1) 上滑退出当前小程序                                  ║');
+  console.log('║  2) 打开微信聊天，找到对方发来的 STEP 文件              ║');
+  console.log('║    （建议先用电脑微信把 box.step 发到「文件传输助手」） ║');
+  console.log('║  3) 点击该文件 → 微信会拉起小程序                        ║');
+  console.log('║  脚本会自动检测 viewer 出现并断言 scene=1173            ║');
+  console.log('╚══════════════════════════════════════════════════════════╝\n');
+  const t0 = Date.now();
+  for (;;) {
+    productLinkLost();
+    if (Date.now() - t0 > budget) throw new Error('[product] chat-coldstart: ' + Math.round(budget / 1000) + 's 内未等到 viewer「聊天文件」态（未操作或未成功打开）');
+    let page;
+    try { page = await withTimeout(mini.currentPage(), 20000, 'currentPage'); }
+    catch (e) {
+      const m = (e && e.message) || String(e);
+      if (IDE_TIMEOUT.test(m) || PAGE_NOT_TOP.test(m) || SELF_TIMEOUT.test(m)) { await sleep(1500); continue; }
+      throw e;
+    }
+    if (/pages\/viewer/.test(page.path || '')) {
+      let d;
+      try { d = await withTimeout(page.data(), 20000, 'page.data'); }
+      catch (e) {
+        const m = (e && e.message) || String(e);
+        if (IDE_TIMEOUT.test(m) || PAGE_NOT_TOP.test(m) || SELF_TIMEOUT.test(m)) { await sleep(1500); continue; }
+        throw e;
+      }
+      if (d.ready && d.sourceText === '聊天文件') {
+        const diag = await pCall(() => page.callMethod('__diag', '__diag'), 30000, '__diag(__diag)');
+        productAssert(diag.scene === 1173, 'scene !== 1173 (got ' + diag.scene + ')');
+        productAssert(diag.source === 'chat', "source !== 'chat' (got " + diag.source + ')');
+        productAssert(diag.forward, 'forward 为空');
+        productAssert(d.triangleCount > 0, 'triangleCount <= 0');
+        if (diag.forward && diag.forward.name && /box/i.test(diag.forward.name)) {
+          productAssert(d.triangleCount === 12, 'triangleCount !== 12 for box (got ' + d.triangleCount + ')');
+        }
+        return { chat: { scene: diag.scene, source: diag.source, forward: diag.forward, triangleCount: d.triangleCount, sourceText: d.sourceText } };
+      }
+    }
+    await sleep(1500);
+  }
+}
+
+const PRODUCT_TESTS = {
+  'load-step': tLoadStep,
+  'load-fail': tLoadFail,
+  'measure-clear': tMeasureClear,
+  'pick-edge': tPickEdge,
+  'pick-latency': tPickLatency,
+  'chat-coldstart': tChatColdstart
+};
+
+async function modeProduct(mini) {
+  const sim = has('sim');
+  const ledger = has('fresh')
+    ? { at: new Date().toISOString(), port: PORT, device: null, done: {}, build: codeFingerprint() }
+    : loadLedger(PRODUCT_LEDGER);
+  BUILD = ledger.build || 'unknown';
+  const only = flag('only', '');
+  let suite = only ? only.split(',').map((s) => s.trim()).filter(Boolean) : PRODUCT_SUITE.slice();
+  const out = { at: new Date().toISOString(), suite, sim, steps: [], skipped: [], done: [] };
+  if (!sim) {
+    const si = await withTimeout(mini.systemInfo(), 30000, 'systemInfo');
+    const model = si.model || '';
+    productAssert(/(iPhone|iPad)\d+,\d+/.test(model), '[product] 设备 model 不含 iPhone/iPad 硬件标识符: ' + model);
+    ledger.device = model;
+    const shot = path.join(LOGS, 'ios-remote-product.png');
+    await withTimeout(mini.screenshot({ path: shot }), 30000, 'screenshot');
+    out.device = { model, platform: si.platform, system: si.system, SDKVersion: si.SDKVersion };
+  }
+  if (sim && suite.indexOf('chat-coldstart') >= 0) {
+    out.skipped.push({ id: 'chat-coldstart', why: 'sim 演练（需真机 + 真人从微信聊天打开）' });
+    suite = suite.filter((s) => s !== 'chat-coldstart');
+  }
+  for (const id of suite) {
+    if (!PRODUCT_TESTS[id]) { out.skipped.push({ id, why: 'unknown-test' }); continue; }
+    const prev = ledger.done[id];
+    const stale = prev && prev.build !== BUILD;
+    if (prev && prev.status === 'pass' && !stale && !has('keep-ledger')) { out.skipped.push({ id, why: '已 pass（账本 ' + prev.at + '）' }); continue; }
+    if (LINK) { LINK.inFlightTest = id; LINK.inFlightTestStartedAt = new Date().toISOString(); }
+    const t0 = Date.now();
+    let rec;
+    try { rec = await PRODUCT_TESTS[id](mini); rec.status = 'pass'; }
+    catch (e) {
+      const m = (e && e.message) || String(e);
+      rec = { status: 'fail', error: m };
+      const isDisconnect = (LINK && LINK.disconnectedAt) || (LINK_LOST.test(m) && !SELF_TIMEOUT.test(m));
+      if (isDisconnect) {
+        rec.status = 'interrupted'; rec.id = id; rec.ms = Date.now() - t0; rec.at = new Date().toISOString(); rec.build = BUILD;
+        ledger.done[id] = rec; saveLedger(ledger, PRODUCT_LEDGER); throw e;
+      }
+    }
+    finally { if (LINK && LINK.inFlightTest === id) { LINK.inFlightTest = null; LINK.inFlightTestStartedAt = null; } }
+    rec.id = id; rec.ms = Date.now() - t0; rec.at = new Date().toISOString(); rec.build = BUILD;
+    out.done.push(rec); ledger.done[id] = rec; saveLedger(ledger, PRODUCT_LEDGER); markLinkActivity();
+    console.log('  ' + id + ':', rec.status, '|', rec.ms + 'ms');
+  }
+  out.ok = out.done.length > 0 && out.done.every((r) => r.status === 'pass');
+  return out;
+}
+
 // ---- 断线取证（E2）：必须在**两条**不同的断线路径上都能记下时刻 ----
 //
 // 上一轮这个数没拿到（`disconnectedAt` 一直是 null），读 SDK 源码才看清原因，
@@ -569,9 +909,13 @@ function wireLink(mini, out) {
   out.link = { connectedAt: null, disconnectedAt: null, lastActivityAt: null, inFlightTest: null, inFlightTestStartedAt: null };
   wireLink(mini, out);
   try {
-    await attachRemote(mini);
-    out.link.connectedAt = new Date().toISOString();
-    markLinkActivity();
+    if (mode === 'product' && has('sim')) {
+      console.log('[product --sim] 模拟器演练模式：跳过真机扫码、设备守卫与截图');
+    } else {
+      await attachRemote(mini);
+      out.link.connectedAt = new Date().toISOString();
+      markLinkActivity();
+    }
     // 真机 console 里有大量**工具侧**噪音（每个文件 / 每次 postMessage 一条）：
     //   [FATAL] failed to parse metadata for ...   ← 真机调试的 sourcemap 上传没成
     //   [FATAL] sourcemap error [object Object]   ← 同上
@@ -609,7 +953,9 @@ function wireLink(mini, out) {
       out.keepScreenOn = false;
     }
 
-    const r = mode === 'probe' ? await modeProbe(mini) : await modeTestPage(mini);
+    const r = mode === 'probe' ? await modeProbe(mini)
+      : mode === 'product' ? await modeProduct(mini)
+      : await modeTestPage(mini);
     Object.assign(out, r);
     out.consoleNoise = { count: noiseCount, samples: [...noiseSamples] };
     if (noiseCount) console.log(`\n（已折叠 ${noiseCount} 条工具侧 console 噪音：sourcemap / metadata / 弃用提示）`);
@@ -642,11 +988,13 @@ function wireLink(mini, out) {
   }
   out.progressTicks = OUT_PROGRESS;
   try { fs.mkdirSync(LOGS, { recursive: true }); } catch (e) {}
-  const name = mode === 'probe' ? 'ios-remote-probe.json' : 'ios-remote-test-page.json';
+  const name = mode === 'probe' ? 'ios-remote-probe.json'
+    : mode === 'product' ? 'ios-remote-product.json'
+    : 'ios-remote-test-page.json';
   fs.writeFileSync(path.join(LOGS, name), JSON.stringify(out, null, 2), 'utf8');
   console.log('saved logs/' + name);
-  if (out.ok) console.log(mode === 'probe' ? 'PROBE_PASS' : 'TEST_PAGE_PASS');
-  else if (code === 1) console.log(mode === 'probe' ? 'PROBE_FAIL' : 'TEST_PAGE_FAIL');
+  if (out.ok) console.log(mode === 'probe' ? 'PROBE_PASS' : mode === 'product' ? 'PRODUCT_PASS' : 'TEST_PAGE_PASS');
+  else if (code === 1) console.log(mode === 'probe' ? 'PROBE_FAIL' : mode === 'product' ? 'PRODUCT_FAIL' : 'TEST_PAGE_FAIL');
 
   try { mini.disconnect(); } catch (e) {}
   try { child.kill(); } catch (e) {}
