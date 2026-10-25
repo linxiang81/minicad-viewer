@@ -2644,13 +2644,17 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /z-index:\s*1[0-9]/.test(edgeTipRule), 'z-index 过高');
 }
 
-// ── R-VIEW：视图切换（7 视图）+ 上/下视图的 up 覆盖与平行移动 ──
+// ── R-VIEW：视图切换（7 视图）+ 上/下视图的 up 覆盖 ──
 // 为什么单测只钉「接线与不变量」：7 个视图的朝向是**数值事实**，由临时复验脚本
 // 走真实 setView → applyCamera → camera.lookAt → 读 camera.matrixWorld 逐个核对
 // （right/up/back 三轴 + 拖拽全程的连续性）。单测负责钉住那些
 // 一旦退化就静默失守、且症状与「视图切换坏了」完全同形的部分：
-// 视图集合被改小、up 覆盖被删、搬运被摘掉 ⇒ 用户看到的是「切到上视图后画面翻转」，
+// 视图集合被改小、up 覆盖被删、姿态不变量被破 ⇒ 用户看到的是「切到上视图后画面翻转」，
 // 但没有任何报错、也没有任何测试会红。
+//
+// ⚠️ 姿态模型已从 (az, el) 球坐标改为「视线方向 dir + 屏幕上方 up」的刚体帧
+//    （render/orbit.js）。旧的 transportUp（平行搬运）已随模型一起退场，
+//    取而代之的不变量是「up 恒 ⟂ dir」⇒ 由 R-ORBIT 组做**运行时数值断言**。
 {
   const vr = fs.readFileSync(path.join(ROOT, 'render/viewer-render.js'), 'utf8');
   const pgv = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
@@ -2662,12 +2666,11 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const acBody = functionBody(vrC, 'applyCamera');
   const fvBody = functionBody(vrC, 'fitView');
   const tmBody = functionBody(vrC, 'touchMove');
-  const tuBody = functionBody(vrC, 'transportUp');
-  ok('R-VIEW 五个关键函数体均可提取（提取失败即视为守护失效）',
-    !!svBody && !!acBody && !!fvBody && !!tmBody && !!tuBody,
-    JSON.stringify({ setView: !!svBody, applyCamera: !!acBody, fitView: !!fvBody, touchMove: !!tmBody, transportUp: !!tuBody }));
+  ok('R-VIEW 四个关键函数体均可提取（提取失败即视为守护失效）',
+    !!svBody && !!acBody && !!fvBody && !!tmBody,
+    JSON.stringify({ setView: !!svBody, applyCamera: !!acBody, fitView: !!fvBody, touchMove: !!tmBody }));
   ok('R-VIEW 提取器确实看到 setView 的真实代码（不是空壳）',
-    !!svBody && svBody.indexOf('dirToSpherical') >= 0, svBody ? svBody.slice(0, 60) : 'null');
+    !!svBody && /case\s+'top'/.test(svBody), svBody ? svBody.slice(0, 60) : 'null');
 
   // 1) setView 必须覆盖 7 个视图名（按 case 语义，不靠字面连续子串）
   const VIEW_NAMES = ['iso', 'front', 'left', 'back', 'right', 'top', 'bottom'];
@@ -2687,41 +2690,54 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const topCase = caseSlice(svBody, 'top');
   const botCase = caseSlice(svBody, 'bottom');
   ok('R-VIEW 上视图 up 覆盖为 (0,0,-1)（相机在上方时屏幕上方朝 -Z）',
-    !!topCase && /up\s*=\s*new THREE\.Vector3\(0,\s*0,\s*-1\)/.test(topCase),
+    !!topCase && /up\s*=\s*\[0,\s*0,\s*-1\]/.test(topCase),
     topCase ? topCase.trim() : 'not found');
   ok('R-VIEW 下视图 up 覆盖为 (0,0,1)（与上视图相反）',
-    !!botCase && /up\s*=\s*new THREE\.Vector3\(0,\s*0,\s*1\)/.test(botCase),
+    !!botCase && /up\s*=\s*\[0,\s*0,\s*1\]/.test(botCase),
     botCase ? botCase.trim() : 'not found');
   // 其余 5 个视图不得带 up 覆盖（否则切回等轴时残留上/下视图的朝向）
   const othersWithUp = ['iso', 'front', 'left', 'back', 'right']
-    .filter(v => { const c = caseSlice(svBody, v); return c && /up\s*=/.test(c); });
+    .filter(v => { const c = caseSlice(svBody, v); return c && /up\s*=\s*\[/.test(c); });
   ok('R-VIEW 其余 5 个视图不得带 up 覆盖（切视图必须复位朝向）',
     othersWithUp.length === 0, '仍带覆盖的视图=' + JSON.stringify(othersWithUp));
-  ok('R-VIEW setView 把 up 写回 orbit（覆盖必须进轨道状态，否则拖拽搬运无从谈起）',
-    /orbit\.up\s*=\s*up/.test(svBody), 'up 未落进 orbit');
+  // 姿态落进轨道状态：setView → setFrameFromDir → orbit.dir/orbit.up
+  ok('R-VIEW setView 通过 setFrameFromDir 落进轨道状态（覆盖必须进轨道状态，否则拖拽无从谈起）',
+    /setFrameFromDir\(dir,\s*up\)/.test(svBody), 'up 未落进 orbit');
+  const sfdBody = functionBody(vrC, 'setFrameFromDir');
+  ok('R-VIEW setFrameFromDir 写入 orbit.dir 与 orbit.up',
+    !!sfdBody && /orbit\.dir\.set\(/.test(sfdBody) && /orbit\.up\.set\(/.test(sfdBody),
+    sfdBody ? sfdBody.slice(0, 80) : 'not found');
 
-  // 3) applyCamera 必须真的用上覆盖（不得写死世界 up）
+  // 3) applyCamera 必须真的用上轨道里的 up（不得写死世界 up）
   ok('R-VIEW applyCamera 使用 orbit.up 覆盖',
-    !!acBody && /const up = orbit\.up \|\| DEFAULT_UP/.test(acBody)
-      && /camera\.up\.set\(up\.x, up\.y, up\.z\)/.test(acBody), 'up 覆盖没接上');
+    !!acBody && /camera\.up\.set\(orbit\.up\.x,\s*orbit\.up\.y,\s*orbit\.up\.z\)/.test(acBody),
+    'up 覆盖没接上');
   ok('R-VIEW applyCamera 不再写死 camera.up.set(0, 1, 0)（那样覆盖等于没做）',
     !!acBody && !/camera\.up\.set\(\s*0\s*,\s*1\s*,\s*0\s*\)/.test(acBody), '写死了世界 up');
+  // applyCamera 必须用轨道里的 dir 摆相机位置（不再用 sin/cos 球坐标）
+  ok('R-VIEW applyCamera 用轨道 dir 摆相机位置（旧球坐标写法已退场）',
+    !!acBody && /const\s*\{\s*dir\s*,[^}]*\}\s*=\s*orbit/.test(acBody)
+      && /target\.x\s*\+\s*dir\.x\s*\*\s*radius/.test(acBody)
+      && !/Math\.(sin|cos)\(\s*el\s*\)/.test(acBody),
+    'applyCamera 仍在用球坐标');
 
-  // 4) up 覆盖必须跟着视线一起转（平行移动），否则拖到正面/背面机位时
-  //    up 与视线平行 ⇒ lookAt 退化 ⇒ 画面 180° 翻转（实测复现：相邻两帧跳 180.00°）
-  ok('R-VIEW touchMove 旋转时搬运 up 覆盖',
-    !!tmBody && /transportUp\(/.test(tmBody), '拖拽未搬运 up');
-  ok('R-VIEW 搬运发生在改 az/el 之后、applyCamera 之前',
-    !!tmBody && tmBody.indexOf('transportUp(') > tmBody.indexOf('orbit.az -=')
-      && tmBody.indexOf('transportUp(') < tmBody.indexOf('applyCamera()'), '搬运顺序错');
-  ok('R-VIEW transportUp 用最小旋转搬运（cross + atan2 + applyAxisAngle）',
-    !!tuBody && /crossVectors/.test(tuBody) && /atan2/.test(tuBody) && /applyAxisAngle/.test(tuBody), '搬运方式变了');
-  ok('R-VIEW transportUp 搬运后正交化（保证 up ⟂ 视线，不留数值漂移）',
-    !!tuBody && /addScaledVector/.test(tuBody), '缺正交化');
+  // 4) 拖拽必须走「刚体帧」旋转（dir 与 up 一起转 ⇒ up 恒 ⟂ dir ⇒ lookAt 不退化）
+  ok('R-VIEW touchMove 旋转走 orbitMath.rotateFrame（dir 与 up 一起转）',
+    !!tmBody && /rotateFrame\(/.test(tmBody), '拖拽未走刚体帧旋转');
+  ok('R-VIEW touchMove 旋转后写回 orbit.dir 与 orbit.up',
+    !!tmBody && /orbit\.dir\.set\(/.test(tmBody) && /orbit\.up\.set\(/.test(tmBody),
+    '旋转结果未落回轨道状态');
+  // ⚠️ 旧版把俯仰硬钳在 [0.05, PI-0.05] ⇒ 拖到极点画面就停住（用户报的「拖到一定角度拖不动」）。
+  //    渲染层不得再出现任何 el 钳制。
+  ok('R-VIEW 渲染层不再有俯仰角硬钳制（那正是「拖不动」的根因）',
+    !!tmBody && !/Math\.min\(Math\.PI\s*-\s*EPS/.test(tmBody) && !/orbit\.el/.test(tmBody),
+    '仍存在 el 钳制');
+  ok('R-VIEW 全文件不再出现 orbit.az / orbit.el（旧球坐标状态已退场）',
+    !/orbit\.(az|el)\b/.test(vrC), '仍残留球坐标状态');
 
-  // 5) fitView 必须复位 up（适配回等轴视角后不该还是翻转过的朝向）
-  ok('R-VIEW fitView 复位 up 覆盖',
-    !!fvBody && /orbit\.up\s*=\s*null/.test(fvBody), 'fitView 未复位');
+  // 5) fitView 必须复位姿态到等轴（否则适配后朝向仍是翻转过的）
+  ok('R-VIEW fitView 复位姿态（等轴方向常量 + setFrameFromDir）',
+    !!fvBody && /setFrameFromDir\(ISO_DIR/.test(fvBody), 'fitView 未复位');
 
   // 6) 页面层：循环顺序 = 用户指定的 7 视图顺序（等轴/前/左/后/右/上/下）
   const cvBody = methodBody(stripComments(pgv), 'cycleView');
@@ -2755,6 +2771,124 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /viewDir==='bottom'\s*\?\s*'下视'\s*:\s*'等轴'/.test(wxv), '默认分支文案变了');
   ok('R-VIEW 视图按钮仍只对 3D 显示（DXF 是 2D，无 3D 视角概念）',
     /wx:if="\{\{modelKind!=='dxf'\}\}"[\s\S]{0,120}?bindtap="cycleView"/.test(wxv), '视图按钮的显示条件变了');
+}
+
+// ── R-ORBIT：轨道姿态的**运行时数值**不变量 ──
+// 背景（用户报的症状）：拖动屏幕绕着工件查阅时，「拖到一定角度就拖不动了」。
+// 根因：旧实现用 (az, el) 球坐标，并把俯仰角硬钳在 [0.05, PI-0.05]
+//      ⇒ 视线距极点 2.86° 时向上拖动，el 被钳住 ⇒ **画面不再变化**；
+//      且该处 up 与视线几乎平行，lookAt 退化 ⇒ 画面出现莫名自转。
+// 现在姿态改为「视线方向 dir + 屏幕上方 up」的刚体帧（render/orbit.js），
+// 俯仰是 dir 的自然结果 ⇒ 无死区、可连续越过极点绕到工件下方。
+//
+// 这一组是**运行时**断言（直接 require 纯逻辑模块并算数值），
+// 不是源码 regex ⇒ 天然不受「注释喂饱」「函数被注释掉」影响。
+{
+  const orbitMath = require(path.join(ROOT, 'render/orbit.js'));
+  ok('R-ORBIT render/orbit.js 可加载且导出 rotateFrame',
+    typeof orbitMath.rotateFrame === 'function' && typeof orbitMath.frameFromDir === 'function');
+
+  const maxDiff3 = (a, b) => Math.max(
+    Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+
+  // ── ① 不变量：dir ⟂ up 恒成立（lookAt 永不退化 ⇒ 不会 180° 翻转）──
+  {
+    let worst = 0;
+    let st = orbitMath.frameFromDir([0.6123724356957945, 0.5, 0.6123724356957945]);
+    // 各种混合拖动（含越过极点的大幅俯仰）
+    const drags = [[7, 0], [0, -7], [5, -3], [-9, 11], [0, 40], [0, -40], [13, -21]];
+    for (let r = 0; r < 40; r++) {
+      for (const [dx, dy] of drags) {
+        const f = orbitMath.rotateFrame(st.dir, st.up, dx, dy, 0.006);
+        st = { dir: f.dir, up: f.up };
+        worst = Math.max(worst, Math.abs(orbitMath.dot(st.dir, st.up)));
+      }
+    }
+    ok('R-ORBIT 拖动全程 dir·up ≈ 0（up 恒 ⟂ 视线 ⇒ lookAt 不退化）',
+      worst < 1e-9, 'max|dir·up|=' + worst.toExponential(3));
+    // 长度也必须保持单位（否则相机位置会漂）
+    ok('R-ORBIT 拖动全程 dir 与 up 保持单位长度',
+      Math.abs(orbitMath.length(st.dir) - 1) < 1e-12
+      && Math.abs(orbitMath.length(st.up) - 1) < 1e-12,
+      'dir=' + orbitMath.length(st.dir) + ' up=' + orbitMath.length(st.up));
+  }
+
+  // ── ② 死区已消除：拖动全程画面**不冻结**，且能绕遍整圈 ──
+  //    用户的原话是「拖到一定角度就拖不动了」⇒ 判据就是：
+  //    连续拖动的每一帧，视线方向都必须真的在变（没有哪一步被冻住）。
+  {
+    let st = orbitMath.frameFromDir([0.6123724356957945, 0.5, 0.6123724356957945]);
+    let frozen = 0;
+    let minY = 1, maxY = -1;
+    let prev = st.dir.slice();
+    for (let i = 0; i < 400; i++) {
+      const f = orbitMath.rotateFrame(st.dir, st.up, 0, -9, 0.006);
+      st = { dir: f.dir, up: f.up };
+      if (maxDiff3(prev, st.dir) < 1e-12) frozen++;   // 这一帧画面被冻住
+      prev = st.dir.slice();
+      minY = Math.min(minY, st.dir[1]);
+      maxY = Math.max(maxY, st.dir[1]);
+    }
+    ok('R-ORBIT 连续上拖 400 帧无任何一帧冻结（旧版在极点处画面停住）',
+      frozen === 0, '冻结帧数=' + frozen);
+    // 能绕到工件正下方（dir.y ≈ -1）并回到正上方（dir.y ≈ +1）⇒ 整圈可达
+    ok('R-ORBIT 可连续绕遍整圈（视线能到工件下方 dir.y≈-1）',
+      minY < -0.999, 'min dir.y=' + minY.toFixed(6));
+    ok('R-ORBIT 可连续绕遍整圈（视线能到工件正上方 dir.y≈+1）',
+      maxY > 0.999, 'max dir.y=' + maxY.toFixed(6));
+  }
+
+  // ── ③ 手感与旧版等价：旧版球坐标在**未触钳制**区间必须逐步一致 ──
+  //    旧版：az -= dx*s；el -= dy*s；dir = (sin el cos az, cos el, sin el sin az)；
+  //          up = 世界 +Y 在 dir 法平面上的投影（three 的 lookAt 内部正交化）。
+  {
+    const legacyDir = (az, el) => orbitMath.normalize(
+      [Math.sin(el) * Math.cos(az), Math.cos(el), Math.sin(el) * Math.sin(az)]);
+    let az = Math.PI / 4, el = Math.PI / 3;
+    let st = orbitMath.frameFromDir(legacyDir(az, el));
+    let worst = 0;
+    for (let i = 0; i < 30; i++) {
+      const dx = 7, dy = -5;
+      az -= dx * 0.006; el -= dy * 0.006;   // 30 帧后 el 仍在 [0.05, PI-0.05] 内
+      const f = orbitMath.rotateFrame(st.dir, st.up, dx, dy, 0.006);
+      st = { dir: f.dir, up: f.up };
+      const L = legacyDir(az, el);
+      worst = Math.max(worst, maxDiff3(L, st.dir),
+        maxDiff3(orbitMath.orthogonalUp(L, [0, 1, 0]), st.up));
+    }
+    ok('R-ORBIT 混合拖动与旧版球坐标逐步等价（手感不变，只是去掉了钳制）',
+      worst < 1e-9, 'worst=' + worst.toExponential(3));
+  }
+
+  // ── ④ 标准视图：方向与 up 覆盖正确 ──
+  {
+    const top = orbitMath.frameFromDir([0, 1, 0], [0, 0, -1]);
+    const bot = orbitMath.frameFromDir([0, -1, 0], [0, 0, 1]);
+    ok('R-ORBIT 上视图 up=(0,0,-1) 且 ⟂ dir',
+      maxDiff3(top.up, [0, 0, -1]) < 1e-12 && Math.abs(orbitMath.dot(top.dir, top.up)) < 1e-12,
+      'up=' + top.up.join(','));
+    ok('R-ORBIT 下视图 up=(0,0,1) 且 ⟂ dir',
+      maxDiff3(bot.up, [0, 0, 1]) < 1e-12 && Math.abs(orbitMath.dot(bot.dir, bot.up)) < 1e-12,
+      'up=' + bot.up.join(','));
+    // 常规视图的 up = 世界 +Y 的水平线投影（与旧版 lookAt 行为一致）
+    const front = orbitMath.frameFromDir([0, 0, 1]);
+    ok('R-ORBIT 前视图 up=(0,1,0) 且 ⟂ dir',
+      maxDiff3(front.up, [0, 1, 0]) < 1e-12 && Math.abs(orbitMath.dot(front.dir, front.up)) < 1e-12,
+      'up=' + front.up.join(','));
+  }
+
+  // ── ⑤ 等轴常量必须与旧版 fitView 的 (az=PI/4, el=PI/3) 等价 ──
+  //    旧版初始机位 = legacyDir(PI/4, PI/3) = (0.6124, 0.5, 0.6124)。
+  //    若不等价 ⇒ 用户打开文件时看到的机位与历史版本不同（会以为模型歪了）。
+  {
+    const vrC2 = stripComments(fs.readFileSync(path.join(ROOT, 'render/viewer-render.js'), 'utf8'));
+    const m = /const ISO_DIR\s*=\s*\[([^\]]+)\]/.exec(vrC2);
+    const iso = m ? m[1].split(',').map(s => Number(s.trim())) : null;
+    const legacyIso = orbitMath.legacyDir(Math.PI / 4, Math.PI / 3);
+    ok('R-ORBIT ISO_DIR 常量存在且与旧版 (az=PI/4, el=PI/3) 等价',
+      !!iso && maxDiff3(iso, legacyIso) < 1e-12,
+      iso ? 'iso=' + iso.join(',') + ' legacy=' + legacyIso.map(x => x.toFixed(6)).join(',') : 'ISO_DIR 未找到');
+  }
 }
 
 // ── R-PROJ：透视 / 平行（正交）投影切换 ──

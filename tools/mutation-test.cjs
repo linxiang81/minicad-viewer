@@ -154,47 +154,51 @@ const MUTATIONS = [
     to: '// this._lastTap = [x, y];',
     expect: ['记录最近触点'],
   },
-  // ── R-VIEW：7 视图 + up 覆盖的平行移动 ──
-  // 这一组守护对应的用户症状是「切到上视图后画面翻转 / 侧躺」，**没有任何报错**，
-  // 也没有任何数值测试会红 ⇒ 只能靠源码级守护钉住机制。
+  // ── R-VIEW / R-ORBIT：7 视图 + up 覆盖 + 「拖到一定角度就拖不动」的根因 ──
+  // 这一组守护对应的用户症状是「切到上视图后画面翻转 / 侧躺」与
+  // 「拖动绕工件查阅时，拖到一定角度就拖不动了」，**没有任何报错**，
+  // 也没有任何数值测试会红 ⇒ 只能靠源码级守护 + 运行时数值断言钉住机制。
+  //
+  // ⚠️ 姿态模型已从 (az, el) 球坐标改为「视线 dir + 屏幕上方 up」的刚体帧
+  //    （render/orbit.js）⇒ 这里的锚点也跟着改指到新结构。
   {
-    id: 'M19-view-drops-transportUp',
+    id: 'M19-view-drops-rigid-rotation',
     file: 'miniprogram/render/viewer-render.js',
-    // 删掉 up 的平行移动：up 覆盖原地不动 ⇒ 拖到正面/背面机位时 up 与视线平行
-    // ⇒ lookAt 退化 ⇒ 画面 180° 翻转（实测复现：相邻两帧跳 180.00°）
-    from: '      transportUp(_prevDir, _nextDir);',
-    to: '      // transportUp(_prevDir, _nextDir);',
-    expect: ['R-VIEW touchMove 旋转时搬运 up 覆盖', 'R-VIEW 搬运发生在改 az/el 之后'],
+    // 拖拽不再走刚体帧旋转（dir 与 up 一起转）⇒ up 不再跟着视线走
+    // ⇒ up 与视线可能平行 ⇒ lookAt 退化 ⇒ 画面 180° 翻转。
+    from: '      const f = orbitMath.rotateFrame(',
+    to: '      const f = { dir: [orbit.dir.x, orbit.dir.y, orbit.dir.z], up: [orbit.up.x, orbit.up.y, orbit.up.z] }; const _unused = (',
+    expect: ['R-VIEW touchMove 旋转走 orbitMath.rotateFrame'],
   },
   {
     id: 'M20-view-bottom-loses-up',
     file: 'miniprogram/render/viewer-render.js',
     // 下视图丢掉 up 覆盖：视线与世界 up 平行 ⇒ lookAt 只能靠 1e-4 扰动兜底 ⇒ 朝向不可预期
-    from: "case 'bottom': s = dirToSpherical(0, -1, 0); up = new THREE.Vector3(0, 0, 1); break;",
-    to: "case 'bottom': s = dirToSpherical(0, -1, 0); break;",
+    from: "case 'bottom': dir = [0, -1, 0]; up = [0, 0, 1]; break;",
+    to: "case 'bottom': dir = [0, -1, 0]; break;",
     expect: ['R-VIEW 下视图 up 覆盖为 (0,0,1)'],
   },
   {
     id: 'M21-view-top-up-flipped',
     file: 'miniprogram/render/viewer-render.js',
     // 上视图 up 方向写反：画面上下颠倒
-    from: "case 'top': s = dirToSpherical(0, 1, 0); up = new THREE.Vector3(0, 0, -1); break;",
-    to: "case 'top': s = dirToSpherical(0, 1, 0); up = new THREE.Vector3(0, 0, 1); break;",
+    from: "case 'top': dir = [0, 1, 0]; up = [0, 0, -1]; break;",
+    to: "case 'top': dir = [0, 1, 0]; up = [0, 0, 1]; break;",
     expect: ['R-VIEW 上视图 up 覆盖为 (0,0,-1)'],
   },
   {
-    id: 'M22-view-fitview-keeps-up',
+    id: 'M22-view-fitview-keeps-orientation',
     file: 'miniprogram/render/viewer-render.js',
-    // 适配不复位 up：适配回等轴视角后朝向仍是翻转过的
-    from: '    orbit.up = null;',
-    to: '    // orbit.up = null;',
-    expect: ['R-VIEW fitView 复位 up 覆盖'],
+    // 适配不复位姿态：适配回等轴视角后朝向仍是翻转过的
+    from: '    setFrameFromDir(ISO_DIR, null);',
+    to: '    // setFrameFromDir(ISO_DIR, null);',
+    expect: ['R-VIEW fitView 复位姿态'],
   },
   {
     id: 'M23-view-applycamera-hardcodes-up',
     file: 'miniprogram/render/viewer-render.js',
     // applyCamera 写死世界 up：上/下视图的覆盖等于没做
-    from: 'camera.up.set(up.x, up.y, up.z);',
+    from: 'camera.up.set(orbit.up.x, orbit.up.y, orbit.up.z);',
     to: 'camera.up.set(0, 1, 0);',
     expect: ['R-VIEW applyCamera 不再写死 camera.up.set(0, 1, 0)', 'R-VIEW applyCamera 使用 orbit.up 覆盖'],
   },
@@ -218,8 +222,8 @@ const MUTATIONS = [
     id: 'M26-view-setview-loses-bottom',
     file: 'miniprogram/render/viewer-render.js',
     // setView 里 bottom 分支被改名：视图集合少一个（页面循环仍会切到它 ⇒ 静默失效）
-    from: "case 'bottom': s = dirToSpherical(0, -1, 0); up = new THREE.Vector3(0, 0, 1); break;",
-    to: "case 'bottomView': s = dirToSpherical(0, -1, 0); up = new THREE.Vector3(0, 0, 1); break;",
+    from: "case 'bottom': dir = [0, -1, 0]; up = [0, 0, 1]; break;",
+    to: "case 'bottomView': dir = [0, -1, 0]; up = [0, 0, 1]; break;",
     expect: ['R-VIEW setView 覆盖 7 个视图名', 'R-VIEW 下视图 up 覆盖为 (0,0,1)'],
   },
   {
@@ -229,6 +233,31 @@ const MUTATIONS = [
     from: "viewDir==='front'?'前视'",
     to: "viewDir==='front'?'前视图'",
     expect: ['R-VIEW 视图按钮文案用词为前视/左视/后视/右视/上视/下视', 'R-VIEW 视图按钮文案全部两字'],
+  },
+  // ── R-ORBIT：把「俯仰硬钳制」重新引入（本次修复的根因）──
+  {
+    id: 'M44-orbit-reintroduces-pitch-clamp',
+    file: 'miniprogram/render/viewer-render.js',
+    // 重新引入旧版的俯仰硬钳制：拖到极点画面就停住 ⇒「拖到一定角度就拖不动」
+    from: '      orbit.dir.set(f.dir[0], f.dir[1], f.dir[2]);',
+    to: '      const EPS = 0.05; const el = Math.acos(Math.max(-1, Math.min(1, f.dir[1]))); const cl = Math.max(EPS, Math.min(Math.PI - EPS, el)); const s = Math.sin(cl); const ax = Math.atan2(f.dir[2], f.dir[0]); f.dir = [s * Math.cos(ax), Math.cos(cl), s * Math.sin(ax)];\n      orbit.dir.set(f.dir[0], f.dir[1], f.dir[2]);',
+    expect: ['R-ORBIT 连续上拖 400 帧无任何一帧冻结', 'R-VIEW 渲染层不再有俯仰角硬钳制'],
+  },
+  {
+    id: 'M45-orbit-breaks-orthogonality',
+    file: 'miniprogram/render/orbit.js',
+    // up 不再跟着 dir 一起转（只转 dir）⇒ up 与 dir 不再正交 ⇒ lookAt 退化
+    from: '  nd = rotateAxis(nd, right, angV);\n  nu = rotateAxis(nu, right, angV);',
+    to: '  nd = rotateAxis(nd, right, angV);',
+    expect: ['R-ORBIT 拖动全程 dir·up ≈ 0'],
+  },
+  {
+    id: 'M46-orbit-wrong-iso-constant',
+    file: 'miniprogram/render/viewer-render.js',
+    // 等轴常量写错 ⇒ 打开文件时的初始机位与历史版本不同（用户以为模型歪了）
+    from: 'const ISO_DIR = [0.6123724356957945, 0.5, 0.6123724356957945];',
+    to: 'const ISO_DIR = [0.5773502691896258, 0.5773502691896258, 0.5773502691896258];',
+    expect: ['R-ORBIT ISO_DIR 常量存在且与旧版 (az=PI/4, el=PI/3) 等价'],
   },
   {
     id: 'M28-occlusion-btn-loses-mesh',
