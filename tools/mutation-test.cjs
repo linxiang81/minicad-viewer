@@ -228,6 +228,22 @@ const MUTATIONS = [
     to: "viewDir==='front'?'前视图'",
     expect: ['R-VIEW 视图按钮文案用词为前视/左视/后视/右视/上视/下视', 'R-VIEW 视图按钮文案全部两字'],
   },
+  {
+    id: 'M28-occlusion-btn-loses-mesh',
+    file: 'miniprogram/pages/viewer/index.wxml',
+    // 穿透按钮的门槛退回 occt-only：网格用户被锁在「遮挡剔除」模式却没有开关
+    from: "<view wx:if=\"{{(modelKind==='occt' || modelKind==='mesh') && !liteMode}}\" class=\"tbtn {{ignoreOcclusion?'on':''}}\" bindtap=\"toggleOcclusion\">穿透</view>",
+    to: "<view wx:if=\"{{modelKind==='occt' && !liteMode}}\" class=\"tbtn {{ignoreOcclusion?'on':''}}\" bindtap=\"toggleOcclusion\">穿透</view>",
+    expect: ['R-PICK 穿透按钮门槛与选边入口同门槛'],
+  },
+  {
+    id: 'M29-measure-btn-loses-mesh',
+    file: 'miniprogram/pages/viewer/index.wxml',
+    // 选边入口的门槛退回 occt-only：两处门槛不再一致（穿透按钮仍含网格）
+    from: "{{(modelKind==='occt' || modelKind==='mesh') && !liteMode ? (measureKind==='face'",
+    to: "{{modelKind==='occt' && !liteMode ? (measureKind==='face'",
+    expect: ['R-PICK 穿透按钮门槛与选边入口同门槛'],
+  },
 ];
 
 function sh(cmd, args, cwd) {

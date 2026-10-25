@@ -5,10 +5,9 @@ const { readFileBuffer, readStepText, bytesToText } = require('./file-intake');
 const { parseSTL } = require('./stl-parser');
 const { parseDXF } = require('./dxf-parser');
 const { parseGLTF } = require('./gltf-parser');
+const { deriveMeshTopology } = require('./mesh-topology');
 const { translate } = require('./errors');
 const budgetMod = require('./budget');
-
-function emptyEdges() { return []; }
 
 // 3D 实体（ACIS）实例数：3DSOLID/REGION/BODY 都无法在无 ACIS 内核时渲染，
 // 用于区分「图纸是 3D 实体模型」与「真的没有几何」。
@@ -57,20 +56,24 @@ async function loadModel({ savedPath, name, format, size, bridge, profile }) {
     const tParse = Date.now();
     const m = parseSTL(buf);
     const parseMs = Date.now() - tParse;
+    // STL 是三角网格，没有显式的边/面拓扑：从网格派生，供线框模式与选边/选面使用。
+    // 不派生的话线框模式无线可画、选边/选面没有候选。
+    const topo = deriveMeshTopology({ positions: m.positions, indices: m.indices, normals: m.normals });
     return {
       metadata: { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: 'STL' },
       mesh: { positions: m.positions, normals: m.normals, indices: m.indices },
-      edges: emptyEdges(),
-      faces: [],
-      edgePoints: null,
-      edgeGroups: null,
+      edges: topo.edges,
+      faces: topo.faces,
+      edgePoints: topo.edgePoints,
+      edgeGroups: topo.edgeGroups,
       bbox: m.bbox,
       measures: {
         triangleCount: m.indices.length / 3,
         positionCount: m.positions.length / 3,
-        volume: null, area: null, length: null, edgeCount: 0,
+        volume: null, area: null, length: null, edgeCount: topo.edges.length,
         surfaceArea: null,
       },
+      topologyStats: topo.stats,
       timings: { readMs, parseMs },
     };
   }
@@ -150,6 +153,15 @@ async function loadModel({ savedPath, name, format, size, bridge, profile }) {
       const gl = parseGLTF(buf, name);
       gl.timings = { readMs, parseMs: Date.now() - tParse };
       gl.metadata = { sourceFile: name, fileSize: size, parseDuration: Date.now() - t0, format: format === 'glb' ? 'GLB' : 'glTF' };
+      // gltf-parser 是纯几何解析器，边/面显式置空；这里从网格派生补上，
+      // 与 STL 走同一条数据契约（渲染层/拾取层不区分来源）。
+      const topo = deriveMeshTopology(gl.mesh);
+      gl.edges = topo.edges;
+      gl.faces = topo.faces;
+      gl.edgePoints = topo.edgePoints;
+      gl.edgeGroups = topo.edgeGroups;
+      gl.measures.edgeCount = topo.edges.length;
+      gl.topologyStats = topo.stats;
       return gl;
     } catch (e) {
       const t = translate(e);

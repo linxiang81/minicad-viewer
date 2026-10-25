@@ -1809,9 +1809,19 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     !!occBody && /const v = !this\.data\.ignoreOcclusion;/.test(occBody), '实现形态改变');
   ok('R-PICK WXML 有穿透开关接线（第二行工具栏 bindtap）',
     /bindtap="toggleOcclusion"/.test(wx), 'WXML 缺开关');
-  const occBtn = (wx.match(/<[^\n]*bindtap="toggleOcclusion"[^\n]*>/) || [])[0] || '';
-  ok('R-PICK 穿透按钮门槛与 on 态（与选边入口同门槛，穿透时高亮）',
-    /modelKind==='occt' && !liteMode/.test(occBtn) && /\{\{ignoreOcclusion\?'on':''\}\}/.test(occBtn), '门槛或 on 态缺失');
+  // 穿透按钮的显示门槛必须与**选边入口**同门槛。
+  // 这里钉「两处门槛表达式相同」这个语义，而不是钉某个字面：上一版钉死了 occt-only，
+  // 需求放开网格后守护直接变红，只能靠改断言糊过去 —— 那种守护护不住真正的回归。
+  // 剥注释后再比对：注释里写同样的门槛会把断言喂饱。
+  const wxClean = stripComments(wx);
+  const occBtn = (wxClean.match(/<[^\n]*bindtap="toggleOcclusion"[^\n]*>/) || [])[0] || '';
+  const occIf = ((occBtn.match(/wx:if="\{\{(.+?)\}\}"/) || [])[1] || '').trim();
+  const measIf = ((wxClean.match(/\{\{(.+?)\? \(measureKind/) || [])[1] || '').trim();
+  ok('R-PICK 穿透按钮门槛与选边入口同门槛（occt+网格、排除 lite、穿透时高亮）',
+    occIf && occIf === measIf
+    && /modelKind==='occt'/.test(occIf) && /modelKind==='mesh'/.test(occIf)
+    && /!liteMode/.test(occIf)
+    && /\{\{ignoreOcclusion\?'on':''\}\}/.test(occBtn), '门槛或 on 态缺失');
   ok('R-PICK 穿透按钮位于第二行（cycleMeasure 与 cycleUnit 之间）',
     wx.indexOf('bindtap="cycleMeasure"') >= 0 && wx.indexOf('bindtap="cycleUnit"') >= 0
     && wx.indexOf('bindtap="toggleOcclusion"') > wx.indexOf('bindtap="cycleMeasure"')
@@ -2225,6 +2235,138 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     && /require\('\.\.\/\.\.\/core\/experiments'\)/.test(pgSrc2)
     && /require\('\.\.\/\.\.\/core\/pick-diagnostics'\)/.test(pgSrc2),
     '分发器没接上 module');
+}
+
+// ── R-MESH：STL/GLTF 的边/面派生（线框模式与选边/选面的数据供给）──
+// 背景：STL/GLTF 管线原本只产出 positions/normals/indices，边与面是空的 ⇒
+// 线框模式没有线可画、选边/选面拿不到候选、页面还被 modelKind 闸门挡在门外。
+// 这里钉住派生结果的数据契约：边/折线组/面的形状必须与 OCCT 管线一致，
+// 否则 render/viewer-render.js 的 buildEdgeSegments / pickEdgeDetail / setHighlightFace 全线失效。
+{
+  const { deriveMeshTopology } = require(path.join(ROOT, 'core/mesh-topology.js'));
+
+  // STL 立方体 10×20×30：12 三角形；每 facet 存 3 个独立顶点 ⇒ 解析后 36 个顶点
+  const stlMesh = parseSTL(binarySTL(box));
+  const topo = deriveMeshTopology({
+    positions: stlMesh.positions, indices: stlMesh.indices, normals: stlMesh.normals,
+  });
+
+  ok('R-MESH 立方体唯一边数=18（12 棱 + 6 面内对角线）',
+    topo.edges.length === 18, 'got ' + topo.edges.length);
+  ok('R-MESH 立方体特征棱数=12（棱夹角 90° > 25°，面内对角线 0°）',
+    topo.stats.featureEdgeCount === 12, 'got ' + topo.stats.featureEdgeCount);
+  ok('R-MESH 边数与折线组数一致（edgeGroups 每组 3 个数）',
+    topo.edges.length === topo.edgeGroups.length / 3,
+    { edges: topo.edges.length, groups: topo.edgeGroups.length / 3 });
+  ok('R-MESH edges[i].index === i（页面按 index 反查 edges）',
+    topo.edges.every((e, i) => e.index === i));
+  ok('R-MESH 每组折线点数=2（单段折线，段数 = count - 1）',
+    Array.from({ length: topo.edgeGroups.length / 3 }, (_, e) => topo.edgeGroups[e * 3 + 1]).every((c) => c === 2));
+  ok('R-MESH edgePoints 长度=边数×6（每边 2 点 × 3 float）',
+    topo.edgePoints.length === topo.edges.length * 6, 'got ' + topo.edgePoints.length);
+  ok('R-MESH 面数=12 且每面 triCount=3、area>0',
+    topo.faces.length === 12 && topo.faces.every((f) => f.triCount === 3 && f.area > 0),
+    'faces=' + topo.faces.length);
+  // 立方体表面积 2×(10×20 + 20×30 + 30×10) = 2200
+  const areaSum = topo.faces.reduce((s, f) => s + f.area, 0);
+  ok('R-MESH 12 个面面积和≈立方体表面积 2200（相对误差<1e-9）',
+    Math.abs(areaSum - 2200) / 2200 < 1e-9, 'got ' + areaSum);
+  ok('R-MESH 焊接正确性：36 个顶点 → 8 个焊接顶点',
+    topo.stats.weldedVertexCount === 8, 'got ' + topo.stats.weldedVertexCount);
+
+  // 平直网格（4 顶点 2 三角形共面）：内部对角线夹角 0° ⇒ 不是特征棱；4 条轮廓边是边界边 ⇒ 特征
+  const flat = deriveMeshTopology({
+    positions: new Float32Array([0, 0, 0, 10, 0, 0, 10, 10, 0, 0, 10, 0]),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+  });
+  ok('R-MESH 平直网格：边界边标为特征、内部对角线不标（夹角 0°）',
+    flat.edges.length === 5 && flat.stats.featureEdgeCount === 4
+    && flat.edges.filter((e) => !e.feature).length === 1,
+    'edges=' + flat.edges.length + ' feature=' + flat.stats.featureEdgeCount);
+
+  // 30° 折角：两三角形共边，夹角 30° ⇒ 阈值 25° 判为特征棱，阈值 35° 不判
+  // 绕向必须与 A 一致（同为 (0,1,x)）：否则 B 的法线反向，夹角会变成 150°
+  const foldPos = new Float32Array([
+    0, 0, 0, 10, 0, 0, 0, 10, 0,
+    0, 10 * Math.cos(Math.PI / 6), 10 * Math.sin(Math.PI / 6),
+  ]);
+  const foldMesh = { positions: foldPos, indices: new Uint32Array([0, 1, 2, 0, 1, 3]) };
+  const fold25 = deriveMeshTopology(foldMesh, { featureAngleDeg: 25 });
+  const fold35 = deriveMeshTopology(foldMesh, { featureAngleDeg: 35 });
+  ok('R-MESH 30° 折角：阈值 25° 判为特征棱、阈值 35° 不判（阈值参数生效）',
+    fold25.stats.featureEdgeCount === 5 && fold35.stats.featureEdgeCount === 4,
+    '25°→' + fold25.stats.featureEdgeCount + ' 35°→' + fold35.stats.featureEdgeCount);
+
+  let emptyOk = true, emptyDetail = '';
+  try {
+    const e0 = deriveMeshTopology({});
+    const e1 = deriveMeshTopology({ positions: new Float32Array(0), indices: new Uint32Array(0) });
+    const e2 = deriveMeshTopology({ positions: new Float32Array([0, 0, 0]), indices: new Uint32Array([0]) });
+    emptyOk = e0.edges.length === 0 && e0.faces.length === 0
+      && e1.edges.length === 0 && e1.faces.length === 0
+      && e2.edges.length === 0 && e2.faces.length === 0;
+  } catch (err) { emptyOk = false; emptyDetail = (err && err.message) || String(err); }
+  ok('R-MESH 空/非法输入不抛异常且返回空集合', emptyOk, emptyDetail);
+
+  const topo2 = deriveMeshTopology({
+    positions: stlMesh.positions, indices: stlMesh.indices, normals: stlMesh.normals,
+  });
+  ok('R-MESH 同一输入两次调用结果完全一致（确定性）',
+    JSON.stringify(topo2.edges) === JSON.stringify(topo.edges)
+    && topo2.edgePoints.length === topo.edgePoints.length
+    && Array.from(topo2.edgePoints).every((v, i) => v === topo.edgePoints[i]));
+
+  const gltfEnc = new TextEncoder().encode(samples['box.gltf'].text);
+  const gl = parseGLTF(gltfEnc.buffer.slice(gltfEnc.byteOffset, gltfEnc.byteOffset + gltfEnc.byteLength), 'box.gltf');
+  const glTopo = deriveMeshTopology(gl.mesh);
+  ok('R-MESH GLTF(box.gltf) 派生：边 18 / 特征棱 12 / 面 12',
+    glTopo.edges.length === 18 && glTopo.stats.featureEdgeCount === 12 && glTopo.faces.length === 12,
+    JSON.stringify({ edges: glTopo.edges.length, feature: glTopo.stats.featureEdgeCount, faces: glTopo.faces.length }));
+
+  const asciiEnc = new TextEncoder().encode(asciiSTL(box));
+  const asciiMesh = parseSTL(asciiEnc.buffer.slice(asciiEnc.byteOffset, asciiEnc.byteOffset + asciiEnc.byteLength));
+  const asciiTopo = deriveMeshTopology({
+    positions: asciiMesh.positions, indices: asciiMesh.indices, normals: asciiMesh.normals,
+  });
+  ok('R-MESH ASCII STL 派生结果与二进制一致（18 / 12 / 12）',
+    asciiTopo.edges.length === 18 && asciiTopo.stats.featureEdgeCount === 12 && asciiTopo.faces.length === 12,
+    JSON.stringify({ edges: asciiTopo.edges.length, feature: asciiTopo.stats.featureEdgeCount, faces: asciiTopo.faces.length }));
+
+  const posCopy = new Float32Array(stlMesh.positions);
+  const idxCopy = new Uint32Array(stlMesh.indices);
+  deriveMeshTopology({ positions: stlMesh.positions, indices: stlMesh.indices, normals: stlMesh.normals });
+  ok('R-MESH 派生不修改入参（positions/indices 字节级不变）',
+    stlMesh.positions.length === posCopy.length && stlMesh.indices.length === idxCopy.length
+    && stlMesh.positions.every((v, i) => v === posCopy[i])
+    && stlMesh.indices.every((v, i) => v === idxCopy[i]));
+
+  ok('R-MESH 输出类型精确（Float32Array / Int32Array，跨类型会被 toTyped 静默清空）',
+    topo.edgePoints instanceof Float32Array && topo.edgeGroups instanceof Int32Array,
+    topo.edgePoints.constructor.name + '/' + topo.edgeGroups.constructor.name);
+
+  // 面板取数直接 fmtVec3(edge.vertices[0]) ⇒ vertices 必须是**坐标**而不是顶点索引
+  const posKeys = new Set();
+  for (let i = 0; i < stlMesh.positions.length; i += 3) {
+    posKeys.add(stlMesh.positions[i] + ',' + stlMesh.positions[i + 1] + ',' + stlMesh.positions[i + 2]);
+  }
+  ok('R-MESH edge.vertices 是端点坐标（与 OCCT 边同义，页面直接 fmtVec3 取用）',
+    topo.edges.every((e) => Array.isArray(e.vertices) && e.vertices.length === 2
+      && e.vertices.every((v) => Array.isArray(v) && v.length === 3
+        && typeof v[0] === 'number' && posKeys.has(v[0] + ',' + v[1] + ',' + v[2]))));
+
+  // 折线组起点必须指向本条边的两个点：渲染层按 edgeGroups[e*3] 去 edgePoints 取坐标
+  ok('R-MESH 折线组起点与边序号对应（edgeGroups[e*3] === e*2）',
+    Array.from({ length: topo.edgeGroups.length / 3 }, (_, e) => topo.edgeGroups[e * 3]).every((s, e) => s === e * 2));
+
+  // 画在屏幕上的线与面板显示的坐标必须是同一组点（否则线与读数对不上）
+  ok('R-MESH 绘制点与面板坐标同源（edgePoints == edge.vertices）',
+    topo.edges.every((e, i) => {
+      const o = i * 6;
+      return topo.edgePoints[o] === e.vertices[0][0] && topo.edgePoints[o + 1] === e.vertices[0][1]
+        && topo.edgePoints[o + 2] === e.vertices[0][2]
+        && topo.edgePoints[o + 3] === e.vertices[1][0] && topo.edgePoints[o + 4] === e.vertices[1][1]
+        && topo.edgePoints[o + 5] === e.vertices[1][2];
+    }));
 }
 
 console.log(`\nUNIT ${pass} passed, ${fail} failed`);

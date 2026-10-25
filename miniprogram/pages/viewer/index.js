@@ -35,7 +35,9 @@ const EDGE_TYPE_ZH = {
 };
 const SURFACE_TYPE_ZH = {
   plane: '平面', cylinder: '圆柱面', cone: '圆锥面', sphere: '球面', torus: '环面',
-  bezier: '贝塞尔曲面', bspline: 'B 样条曲面', other: '其它',
+  bezier: '贝塞尔曲面', bspline: 'B 样条曲面',
+  triangle: '三角面', // 网格（STL/GLTF）的面就是三角面，没有解析曲面语义
+  other: '其它',
 };
 // 单位换算：长度 mm 基准；面积 mm²；体积 mm³
 const LEN_F = { mm: 1, cm: 0.1, inch: 1 / 25.4 };
@@ -465,9 +467,11 @@ Page({
       this._solidNoticePending = false;
       this.setData({ showSolidNotice: true });
     }
-    // 默认进入「测量-选边」：OCCT 且非 lite 档才有边几何（lite 隐藏入口，mesh 走测距，
-    // DXF 的点击拾取不依赖 measureMode），复刻 chooseMeasureKind('edge') 的副作用链。
-    if (this.data.modelKind === 'occt' && !this.data.liteMode) {
+    // 默认进入「测量-选边」：需要**确实有边几何**才有意义。
+    // OCCT 的边来自 OCCT 采样；STL/GLTF 的边是从三角网格派生的（core/model.js），
+    // 同样能选。lite 档没有边几何（入口整体隐藏）；DXF 的点击拾取不依赖 measureMode。
+    const hasEdges = !!(this.parsed && this.parsed.edges && this.parsed.edges.length);
+    if (this.data.modelKind !== 'dxf' && !this.data.liteMode && hasEdges) {
       this.applyMeasureKind('edge');
       log.event('measure.autoOn', { loadId: this.loadId, fmt: p.format });
     }
@@ -644,8 +648,12 @@ Page({
     if (this.data.modelKind === 'dxf') return this.tapLine(x, y);
     if (!this.data.measureMode) return;
     const kind = this.data.measureKind;
-    if (kind === 'edge' && this.data.modelKind === 'occt') return this.tapEdge(x, y);
-    if (kind === 'face' && this.data.modelKind === 'occt') return this.tapFace(x, y);
+    // 入口按「有没有边/面」判定，而不是 modelKind：STL/GLTF 的边与面是从网格派生的，
+    // 同样有边可选、可选面。
+    const hasEdges = !!(this.parsed && this.parsed.edges && this.parsed.edges.length);
+    const hasFaces = !!(this.parsed && this.parsed.faces && this.parsed.faces.length);
+    if (kind === 'edge' && hasEdges) return this.tapEdge(x, y);
+    if (kind === 'face' && hasFaces) return this.tapFace(x, y);
     if (kind === 'distance') return this.tapDistance(x, y);
   },
 
@@ -782,12 +790,16 @@ Page({
     if (kind === 'edge') this.showEdgeTip();
   },
   cycleMeasure() {
-    if (this.data.modelKind !== 'occt' || this.data.liteMode) {
+    // 可选项按「有没有边/面」决定，而不是 modelKind：STL/GLTF 的边与面是从网格派生的，
+    // 也能选边/选面。lite 档没有边/面几何，只能测距。
+    const hasEdges = !!(this.parsed && this.parsed.edges && this.parsed.edges.length);
+    const hasFaces = !!(this.parsed && this.parsed.faces && this.parsed.faces.length);
+    if (this.data.liteMode || (!hasEdges && !hasFaces)) {
       // measureKind 可为 'distance' 而 measureMode 仍 false（初始态）：仅查 kind 会漏首次启用
       if (!this.data.measureMode || this.data.measureKind !== 'distance') this.applyMeasureKind('distance');
       return;
     }
-    const order = ['edge', 'face', 'distance'];
+    const order = ['edge', 'face', 'distance'].filter((k) => (k === 'edge' ? hasEdges : k === 'face' ? hasFaces : true));
     this.applyMeasureKind(order[(order.indexOf(this.data.measureKind) + 1) % order.length]);
   },
 
@@ -883,6 +895,10 @@ Page({
       tri: ms.triangleCount || 0,
       edges: ms.edgeCount || 0,
       faces: this.parsed && this.parsed.faces ? this.parsed.faces.length : 0,
+      // 超大网格降级提示：面数超过阈值时只派生特征棱，线框会明显稀疏 ——
+      // 说出来，免得用户以为「模型缺边」。
+      topoNote: (this.parsed && this.parsed.topologyStats && this.parsed.topologyStats.degraded)
+        ? '超大模型已切换为特征棱模式（仅显示棱线）' : '',
       // 逐行可用性，而不是合并成一个 isSolid：
       // area/length 现在是逐面/逐边求和得来的，lite 档整段跳过 edges/faces 时拿不到，
       // 这时「有实体但表面积是 —」比「干脆不显示这一行」更让人困惑。

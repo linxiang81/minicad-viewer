@@ -54,6 +54,7 @@
     <view class="mrow"><text class="mlab">外形尺寸</text><text class="mval mono">{{modelInfo.bboxSizeText}}</text></view>
     <view wx:if="{{modelKind==='dxf'}}" class="mrow"><text class="mlab">图元/图层</text><text class="mval mono">{{modelInfo.entities}} / {{modelInfo.layers}}</text></view>
     <view wx:else class="mrow"><text class="mlab">三角面/边/面</text><text class="mval mono">{{modelInfo.tri}} / {{modelInfo.edges}} / {{modelInfo.faces}}</text></view>
+    <view wx:if="{{modelInfo.topoNote}}" class="mrow"><text class="mlab">提示</text><text class="mval">{{modelInfo.topoNote}}</text></view>
   </view>
 
   <!-- 测量面板 -->
@@ -107,11 +108,12 @@
     </view>
     <view class="trow">
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn" bindtap="cycleMeasure">
-        {{modelKind==='occt' && !liteMode ? (measureKind==='face'?'测量：选面':measureKind==='distance'?'测量：测距':'测量：选边') : '测距'}}
+        {{(modelKind==='occt' || modelKind==='mesh') && !liteMode ? (measureKind==='face'?'测量：选面':measureKind==='distance'?'测量：测距':'测量：选边') : '测距'}}
       </view>
       <!-- 穿透：on = 穿透模式（被挡住的边也可选）。显示条件与选边入口一致：
-           仅 occt 非 lite 有边几何；DXF 2D 拾取无遮挡概念（front 恒 null），不显示 -->
-      <view wx:if="{{modelKind==='occt' && !liteMode}}" class="tbtn {{ignoreOcclusion?'on':''}}" bindtap="toggleOcclusion">穿透</view>
+           occt 与网格（STL/GLTF，边从三角网格派生）非 lite 都有边几何；
+           DXF 2D 拾取无遮挡概念（front 恒 null），不显示 -->
+      <view wx:if="{{(modelKind==='occt' || modelKind==='mesh') && !liteMode}}" class="tbtn {{ignoreOcclusion?'on':''}}" bindtap="toggleOcclusion">穿透</view>
       <view class="tbtn" bindtap="cycleUnit">{{unit}}</view>
       <view class="tbtn {{showInfo?'on':''}}" data-which="showInfo" bindtap="toggleSide">信息</view>
     </view>

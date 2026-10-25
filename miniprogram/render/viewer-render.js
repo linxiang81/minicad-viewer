@@ -421,6 +421,13 @@ function createViewer(canvas, opts) {
     if (!solidMesh) return;
     // 线框/混合/透明需要边线 → 首次使用时才创建
     if (mode !== 'shaded') ensureEdgeLines();
+    // 线框模式必须真的有边线可画才隐藏实体：没有边数据时若照旧隐藏实体，
+    // 画面就只剩一片空白（用户看到的就是「切了线框什么都没出来」）。
+    // 这种情况下回退成着色模式，至少还能看到模型。
+    if (mode === 'wireframe' && (!edgeLines || !segCount)) {
+      mode = 'shaded';
+      lastMode = mode;
+    }
     const mat = solidMesh.material;
     switch (mode) {
       case 'wireframe':
