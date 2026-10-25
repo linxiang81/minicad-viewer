@@ -1098,6 +1098,71 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   delete global.wx;
 }
 
+// ── R-GBK：GBK 解码表改用中文字面量存储后，查表结果必须与宿主 TextDecoder 逐条一致 ──
+// 这张表在**同步热路径**上（解析 STEP 前必走），解码错一个字就是静默数据损坏，
+// 而「解析结果不对」极难定位到「查表算错了」这一层。所以这里做**全表穷举**比对，
+// 不是抽查几个字符 —— 抽查会漏掉绝大多数码位错位。
+//
+// 退化后果（mutation 视角）：若生成时把 lead/trail 的索引换算偏移错 1，
+// 或某一段字面量被截断，全表会**整体错位**而不是局部出错，抽查式断言极可能漏掉；
+// 穷举比对能立刻变红。
+{
+  const map = require(path.join(ROOT, 'core/gbk-map.js'));
+  const decoder = new TextDecoder('gbk', { fatal: true });
+
+  // 全表穷举：lead 0x81..0xfe × trail 0x40..0xfe（去掉 0x7f）= 126 × 190 = 23940 组
+  let mismatches = 0;
+  let firstBad = null;
+  for (let lead = 0x81; lead <= 0xfe; lead++) {
+    for (let trail = 0x40; trail <= 0xfe; trail++) {
+      if (trail === 0x7f) continue;
+      const expected = decoder.decode(Uint8Array.of(lead, trail));
+      const ti = trail >= 0x40 && trail <= 0x7e ? trail - 0x40 : trail >= 0x80 && trail <= 0xfe ? trail - 0x41 : -1;
+      const got = String.fromCharCode(map.charCodeAt((lead - 0x81) * 190 + ti));
+      if (expected === '\ufffd') {
+        // 宿主判定为无定义的码位，本表也必须给 0（调用方据此输出 U+FFFD）
+        if (map.charCodeAt((lead - 0x81) * 190 + ti) !== 0) {
+          mismatches++;
+          if (!firstBad) firstBad = { lead: lead.toString(16), trail: trail.toString(16), reason: '未定义码位应为 0' };
+        }
+        continue;
+      }
+      if (got !== expected) {
+        mismatches++;
+        if (!firstBad) firstBad = { lead: lead.toString(16), trail: trail.toString(16), expected, got };
+      }
+    }
+  }
+  ok('R-GBK 全表 23940 个码位与宿主 TextDecoder 逐条一致', mismatches === 0, { mismatches, firstBad });
+  ok('R-GBK 表长度正确（126 lead × 190 trail）', map.length === 23940, map.length);
+
+  // 端到端：整表拼成的字节流经 file-intake 解码，结果必须与宿主解码一致。
+  // 这条钉的是「file-intake 真的用了这张表」——若它还在用别的路径，
+  // 上一组断言仍会绿（因为表本身是对的），这条会红。
+  const FI2 = path.join(ROOT, 'core/file-intake.js');
+  global.wx = { env: { USER_DATA_PATH: '/var/user' }, getFileSystemManager: () => ({ readFile: () => {} }) };
+  delete require.cache[require.resolve(FI2)];
+  const fi2 = require(FI2);
+  const parts = [];
+  for (let lead = 0x81; lead <= 0xfe; lead++) {
+    for (let trail = 0x40; trail <= 0xfe; trail++) {
+      if (trail === 0x7f) continue;
+      try {
+        const d = decoder.decode(Uint8Array.of(lead, trail));
+        if (d.length === 1 && d !== '\ufffd') parts.push(lead, trail);
+      } catch (_) {}
+    }
+  }
+  const allBytes = new Uint8Array(parts);
+  const viaIntake = fi2.bytesToText(allBytes.buffer);
+  const viaHost = decoder.decode(allBytes);
+  ok('R-GBK file-intake 端到端解码整张表，与宿主 TextDecoder 一致',
+    viaIntake === viaHost, { intakeLen: viaIntake.length, hostLen: viaHost.length });
+  ok('R-GBK file-intake 解码长度正确（23940 个双字节 → 23940 个字符）',
+    viaIntake.length === 23940, viaIntake.length);
+  delete global.wx;
+}
+
 // ── 解析诊断批次：真文件的分段计时必须留在批次里 ──
 // 这组守卫守的正是 B2/B3 曾经被静默裁掉的那次回归：不报错、不告警，报告看着一切正常，
 // 但「运行解析诊断」根本没测真文件。拆掉它的方式就是把 B2/B3 从 experimentList 里删掉。
