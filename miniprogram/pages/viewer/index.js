@@ -81,6 +81,9 @@ Page({
     triangleCount: 0, edgeCount: 0, positionCount: 0, faceCount: 0,
     mode: 'shaded',
     viewDir: 'iso',
+    // 3D 投影方式：'perspective' 透视（默认）| 'orthographic' 平行
+    // DXF（2D）没有这个概念，工具栏按钮对 DXF 隐藏
+    projection: 'perspective',
     measureMode: false, measureKind: 'edge',
     // 选边默认「遮挡剔除」（被表面挡住的边不可选，贴合肉眼所见）；工具栏「穿透」开关
     // 可切回纯屏幕距离裁决。恒穿透时期的归因留档见 tools/probe-ambiguity.cjs
@@ -1139,6 +1142,25 @@ Page({
 
   toggleGrid() { const g = !this.data.gridOn; this.viewer && this.viewer.setGrid(g); this.setData({ gridOn: g }); },
 
+  // 按最近一次触点重投选中状态（切换模式类操作之后调用）。
+  // 为什么需要：切穿透/遮挡、切投影后，画面内容变了，
+  // 旧的高亮/选中已经对不上新的画面 ⇒ 按最近触点重投一次，选中状态立即跟随。
+  // 抽出成独立方法：两处调用点写同一行字面量会让「删掉其中一处」的退化
+  // 打到错误的位置（mutation M10 的锚点会命中先出现的那行）⇒ 守护失声。
+  repickLastTap() {
+    if (this.data.edgeInfo && this._lastTap) this.tapEdge(this._lastTap[0], this._lastTap[1]);
+  },
+
+  // 透视 / 平行（正交）投影切换：DXF（2D）无此概念 ⇒ 直接忽略。
+  // 切换后重投选中状态：投影变了，屏幕上的边位置也变了。
+  toggleProjection() {
+    if (this.data.modelKind === 'dxf') return;
+    const p = this.data.projection === 'perspective' ? 'orthographic' : 'perspective';
+    this.setData({ projection: p });
+    this.viewer && this.viewer.setProjection(p);
+    this.repickLastTap();
+  },
+
   // 穿透/遮挡切换：只影响选边（tapEdge 显式传参；选面走 Raycaster 最近命中天然非穿透）。
   // 切换后按最近一次触点重投 —— 被挡的选中边在遮挡模式下应立即失效，
   // 背面的边在穿透模式下则会被重新选中。edgeInfo 非 null 已蕴含「测量模式 + 选边 + 非 lite」，
@@ -1146,7 +1168,7 @@ Page({
   toggleOcclusion() {
     const v = !this.data.ignoreOcclusion;
     this.setData({ ignoreOcclusion: v });
-    if (this.data.edgeInfo && this._lastTap) this.tapEdge(this._lastTap[0], this._lastTap[1]);
+    this.repickLastTap();
   },
 
   dismissGuide() {

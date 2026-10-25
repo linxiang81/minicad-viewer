@@ -38,7 +38,13 @@ function createPickCore() {
   function resolveOptions(o) { return o ? Object.assign({}, pickOpts, o) : pickOpts; }
 
   // 返回共享可变对象；下次调用会覆盖，调用方需立即读取。
-  function segNearest(m, segPos, camPos, cssW, cssH, px, py, i) {
+  // axis（可选）：深度的度量方向。
+  //   缺省（null）⇒ 深度 = 相机到该点的**欧氏距离**（透视投影口径）。
+  //   传入单位视线向量 ⇒ 深度 = 该点沿视线方向的**轴向距离**（正交投影口径）。
+  // 为什么正交必须换口径：正交相机可以放得很远，此时欧氏距离会被**横向偏移**
+  // 主导（离得远的侧向点反而「更深」）⇒ 与射线命中的 front 深度不同量纲 ⇒
+  // 遮挡剔除会把可见的边误判成被挡。轴向距离才是正交下的可比深度。
+  function segNearest(m, segPos, camPos, cssW, cssH, px, py, i, axis) {
     const s = i * 6;
     const ax = segPos[s], ay = segPos[s + 1], az = segPos[s + 2];
     const bx = segPos[s + 3], by = segPos[s + 4], bz = segPos[s + 5];
@@ -57,13 +63,20 @@ function createPickCore() {
     _segOut.d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
     _segOut.screenLen = Math.sqrt(c2);
     // 屏幕 t 需按 1/w 调和插值还原世界点，才能与射线深度比较。
+    // 正交投影下 w 恒为 1 ⇒ 该式退化成线性插值，这正是正交（仿射）投影的正确行为。
     const wa2 = (1 - t) / aw, wb2 = t / bw;
     const wsum = wa2 + wb2;
     const ka = wsum > 0 ? wa2 / wsum : 1 - t;
     const kb = wsum > 0 ? wb2 / wsum : t;
     const wx = ax * ka + bx * kb, wy = ay * ka + by * kb, wz = az * ka + bz * kb;
     const cpx = camPos.x, cpy = camPos.y, cpz = camPos.z;
-    _segOut.depth = Math.sqrt((wx - cpx) * (wx - cpx) + (wy - cpy) * (wy - cpy) + (wz - cpz) * (wz - cpz));
+    const dx = wx - cpx, dy = wy - cpy, dz = wz - cpz;
+    if (axis) {
+      // 轴向深度（正交口径）：与 Raycaster 的 hit.distance 同量纲（都从相机沿视线量起）
+      _segOut.depth = dx * axis.x + dy * axis.y + dz * axis.z;
+    } else {
+      _segOut.depth = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
     return _segOut;
   }
 
@@ -75,10 +88,12 @@ function createPickCore() {
     const slop = (opts.occlusionSlop != null && opts.occlusionSlop > 0)
       ? opts.occlusionSlop
       : Math.max(1e-4, R * 0.2);
+    // 深度口径随投影方式变化（透视=欧氏距离；正交=沿视线轴向距离），见 segNearest 的说明
+    const axis = opts.depthAxis || null;
     let bestI = -1, bestD2 = tolPx2, bestDepth = Infinity;
     let candidates = 0, occluded = 0;
     for (let i = 0; i < segCount; i++) {
-      const r = segNearest(m, segPos, camPos, cssW, cssH, px, py, i);
+      const r = segNearest(m, segPos, camPos, cssW, cssH, px, py, i, axis);
       if (r.d2 >= tolPx2) continue;
       candidates++;
       if (front != null && r.depth > front + slop) { occluded++; continue; }

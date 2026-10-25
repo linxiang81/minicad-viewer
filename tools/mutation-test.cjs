@@ -87,8 +87,10 @@ const MUTATIONS = [
     id: 'M10-toggle-norepick',
     file: 'miniprogram/pages/viewer/index.js',
     // 删行→注释形态：stripComments 后重投守护必须抓到（注释喂饱=断言失明）
-    from: 'if (this.data.edgeInfo && this._lastTap) this.tapEdge(this._lastTap[0], this._lastTap[1]);',
-    to: '// 切换后不重投',
+    // ⚠️ 重投逻辑已抽成共享方法 repickLastTap（两处调用点写同一行字面量会让
+    //    退化打到先出现的那行 ⇒ 守护失声）。锚点必须指向**唯一**的那一行。
+    from: '    if (this.data.edgeInfo && this._lastTap) this.tapEdge(this._lastTap[0], this._lastTap[1]);',
+    to: '    // 切换后不重投',
     expect: ['按最近触点重投'],
   },
   {
@@ -243,6 +245,106 @@ const MUTATIONS = [
     from: "{{(modelKind==='occt' || modelKind==='mesh') && !liteMode ? (measureKind==='face'",
     to: "{{modelKind==='occt' && !liteMode ? (measureKind==='face'",
     expect: ['R-PICK 穿透按钮门槛与选边入口同门槛'],
+  },
+  // ── R-PROJ：透视 / 平行（正交）投影切换 ──
+  // 用户症状是「切到平行后画面不对」——不报错、无任何测试会红：
+  //   按钮位置错 / 默认不是透视 / 页面不下发 / 轴向深度方向反 / 缩放方向反 / 射线写死透视相机
+  {
+    id: 'M30-proj-btn-moved-after-grid',
+    file: 'miniprogram/pages/viewer/index.wxml',
+    // 投影按钮被挪到网格按钮后面：需求指定的位置（网格前面）被破坏
+    from: `      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{projection==='orthographic'?'on':''}}" bindtap="toggleProjection">
+        {{projection==='orthographic'?'平行':'透视'}}
+      </view>
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>`,
+    to: `      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{projection==='orthographic'?'on':''}}" bindtap="toggleProjection">
+        {{projection==='orthographic'?'平行':'透视'}}
+      </view>`,
+    expect: ['R-PROJ 投影按钮排在网格按钮前面'],
+  },
+  {
+    id: 'M31-proj-default-not-perspective',
+    file: 'miniprogram/pages/viewer/index.js',
+    // 默认投影改成平行：需求要求默认透视视图
+    from: "projection: 'perspective',",
+    to: "projection: 'orthographic',",
+    expect: ['R-PROJ 页面初始投影为透视'],
+  },
+  {
+    id: 'M32-proj-page-loses-setprojection',
+    file: 'miniprogram/pages/viewer/index.js',
+    // 页面只改状态、不下发渲染层 ⇒ 按钮点了没反应（装饰性开关）
+    from: 'this.viewer && this.viewer.setProjection(p);',
+    to: '// this.viewer && this.viewer.setProjection(p);',
+    expect: ['R-PROJ toggleProjection 把投影写回页面状态并下发给渲染层'],
+  },
+  {
+    id: 'M33-proj-depth-axis-direction-flipped',
+    file: 'miniprogram/render/viewer-render.js',
+    // 轴向深度方向取反（不 negate）：与 Raycaster 的 hit.distance 反向
+    // ⇒ 「更近」被判成「更深」⇒ 遮挡剔除完全失效（可见的边选不中）
+    from: 'return viewDir(_depthAxis).negate();',
+    to: 'return viewDir(_depthAxis);',
+    expect: ['R-PROJ 深度轴向方向为 camera→target'],
+  },
+  {
+    id: 'M34-proj-zoom-direction-flipped',
+    file: 'miniprogram/render/viewer-render.js',
+    // 缩放方向反了：zoom>1（拉远）却让可见半高变小 ⇒ 双指捏合变成拉远
+    from: 'return Math.max(1e-6, baseHalfH * zoomFactor);',
+    to: 'return Math.max(1e-6, baseHalfH / zoomFactor);',
+    expect: ['R-PROJ 正交取景半高随缩放系数**增大**而增大'],
+  },
+  {
+    id: 'M35-proj-ray-hardcodes-perspective',
+    file: 'miniprogram/render/viewer-render.js',
+    // 拾取射线写死透视相机：正交下射线方向错 ⇒ 选边/选面整体错位（且不报错）
+    from: '_occRay.setFromCamera(_occNdc, activeCamera());',
+    to: '_occRay.setFromCamera(_occNdc, camera);',
+    expect: ['R-PROJ frontSurfaceDepth 用生效相机发射线'],
+  },
+  {
+    id: 'M36-proj-wxml-drops-button',
+    file: 'miniprogram/pages/viewer/index.wxml',
+    // 投影按钮被整个删掉
+    from: 'bindtap="toggleProjection"',
+    to: '',
+    expect: ['R-PROJ WXML 有投影切换按钮且有网格按钮'],
+  },
+  {
+    id: 'M37-proj-dxf-not-shortcircuit',
+    file: 'miniprogram/pages/viewer/index.js',
+    // DXF 也允许切投影：2D 图纸没有投影概念 ⇒ 渲染层会拿到不存在的语义
+    from: "if (this.data.modelKind === 'dxf') return;",
+    to: '// DXF 也允许切投影',
+    expect: ['R-PROJ toggleProjection 对 DXF（2D）无操作'],
+  },
+  {
+    id: 'M38-proj-loses-repick',
+    file: 'miniprogram/pages/viewer/index.js',
+    // 投影切换后不重投：屏幕上的边位置变了，旧高亮对不上画面 ⇒ 选中状态陈旧
+    from: '    this.repickLastTap();\n  },\n\n  // 穿透/遮挡切换',
+    to: '    // 不重投\n  },\n\n  // 穿透/遮挡切换',
+    expect: ['R-PROJ toggleProjection 切换后走重投链路'],
+  },
+  {
+    id: 'M39-proj-ortho-skips-radius',
+    file: 'miniprogram/render/viewer-render.js',
+    // 正交下不更新 orbit.radius：radius 决定相机距离 ⇒ near/far。
+    // 切投影时相机距离跳变 ⇒ near/far 突变 ⇒ 可能把模型裁掉（画面空白）。
+    from: `  function applyZoomFactor() {
+    const fov = FOV * Math.PI / 180;
+    const baseDist = baseHalfH / Math.tan(fov / 2);
+    orbit.radius = baseDist * zoomFactor;
+  }`,
+    to: `  function applyZoomFactor() {
+    if (projection === 'orthographic') return;
+    const fov = FOV * Math.PI / 180;
+    const baseDist = baseHalfH / Math.tan(fov / 2);
+    orbit.radius = baseDist * zoomFactor;
+  }`,
+    expect: ['R-PROJ applyZoomFactor 无条件更新 orbit.radius'],
   },
 ];
 

@@ -55,7 +55,7 @@ node tools\mutation-test.cjs
 | `R-VER` | 运行版本水印（体验版可辨、正式版不留痕） |
 | `R-ICP` | 首页备案信息常驻 |
 | `R-DIAG` / `R-DIAGW` | 诊断批次编排；基线里每个诊断方法都搬进了 module 且可调用 |
-| `R-PICK` / `R-VIEW` / `R-DEPTH` | 拾取、7 视图切换与 up 覆盖、深度重建 |
+| `R-PICK` / `R-VIEW` / `R-DEPTH` / `R-PROJ` | 拾取、7 视图切换与 up 覆盖、深度重建、透视/平行投影切换 |
 | `R-AREA` / `R-KNIFE` / `R-BENCH` | 面积/长度口径、bench 探针 |
 | `R-EXPWORKER` | iOS 实验 Worker 门控 |
 | `R-RECOVERY` / `R-BIGFILE` / `R-FORENSIC` / `R-PROFILE` / `R-PROGRESS` | 超时恢复、长预算 import、崩溃取证、内存剖面、轮询记账 |
