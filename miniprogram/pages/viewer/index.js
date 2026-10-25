@@ -790,7 +790,12 @@ Page({
   _hideProbeRing() {
     this.setData({ probeActive: false, probeProgress: 0, probeReady: false });
   },
-  // 探选抬手的最终提交：在抬手位置精确拾取 → 选中 / 清空
+  // 探选抬手的最终提交：在抬手位置精确拾取 → 选中 / 清空。
+  // ⚠️ 拾取用「只算不落」的 pickEdgeAt/pickFaceAt（探选期的候选高亮不能
+  //    覆盖已选中的样式），**但命中后必须显式落选中高亮** ——
+  //    否则面板弹出来了、画面上却没有那条红边。
+  // ⚠️ 未命中时必须清掉旧的选中高亮：只关面板不清高亮，画面上会留着
+  //    一条没有对应信息的红边（验收标准：探选到空白处抬手 ⇒ 旧选中清空）。
   _commitProbePick(x, y) {
     if (!this.viewer || !this.data.ready) return;
     const kind = this.data.measureKind;
@@ -798,15 +803,36 @@ Page({
       const idx = this.viewer.pickEdgeAt(x, y, {
         ignoreOcclusion: this.data.ignoreOcclusion, tolerance: PICK_TOLERANCE,
       });
-      if (idx < 0) { this.clearPanel(); return; }
+      if (idx < 0) {
+        this.viewer.setHighlightEdge(-1);
+        this.viewer.clearPickFace();
+        this.clearPanel();
+        return;
+      }
       const edge = this.parsed && this.parsed.edges ? this.parsed.edges[idx] : null;
-      if (!edge) { this.clearPanel(); return; }
+      if (!edge) {
+        this.viewer.setHighlightEdge(-1);
+        this.viewer.clearPickFace();
+        this.clearPanel();
+        return;
+      }
+      this.viewer.setHighlightEdge(idx);
+      this.viewer.clearPickFace();
       this.clearPanel();
       this.raw.edge = { edge, idx };
       this.refreshMeasurement();
     } else {
       const r = this.viewer.pickFaceAt(x, y);
-      if (!r) { this.clearPanel(); return; }
+      if (!r) {
+        this.viewer.clearPickFace();
+        this.viewer.setHighlightEdge(-1);
+        this.clearPanel();
+        return;
+      }
+      // 伪面（STL/glTF 无 OCCT 面）没有可高亮的面片：只清边高亮
+      if (r.faceIndex >= 0) this.viewer.setHighlightFace(r.faceIndex);
+      else this.viewer.clearPickFace();
+      this.viewer.setHighlightEdge(-1);
       this.clearPanel();
       this.raw.face = r;
       this.refreshMeasurement();

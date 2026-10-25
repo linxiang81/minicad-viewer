@@ -37,6 +37,22 @@ function functionBody(src, name) {
   }
   return null;
 }
+// 块提取器：取某个 `if (...) {` 起始的**配对括号**块体。
+// 为什么需要：判据「未命中路径必须清高亮」要求**逐条路径**检查，
+// 而「函数体里出现过 setHighlightEdge(-1)」这种粗判据会被别的路径喂饱
+// （实测：删掉其中一条未命中路径的清理，断言依然绿 ⇒ 假绿）。
+// 正则无法可靠匹配嵌套块（块内有 if/嵌套调用），故用括号配对。
+function blockBody(src, startIdx) {
+  const open = src.indexOf('{', startIdx);
+  if (open < 0) return null;
+  let depth = 0;
+  for (let k = open; k < src.length; k++) {
+    if (src[k] === '{') depth++;
+    else if (src[k] === '}') { depth--; if (depth === 0) return src.slice(open + 1, k); }
+  }
+  return null;
+}
+
 // 页面方法体提取：页面方法是对象成员形式（`name(...) {`），functionBody 只认
 // 顶层 function 声明，直接复用会恒返回 null。返回串从方法名开头起，
 // 调用方用 startsWith 验证「提取到的确实是这个方法」（防提取器静默失配）。
@@ -1386,6 +1402,46 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
       || endBody.indexOf('_commitProbePick') >= 0), 'no exact pick');
   ok('R-PROBE 探选提交由 _commitProbePick 负责（精确拾取，不复用帧内缓存）',
     !!endBody && endBody.indexOf('_commitProbePick') >= 0, 'missing _commitProbePick');
+
+  // 命中后必须**显式落选中高亮**：探选期用的是「只算不落」的 pickEdgeAt/
+  // pickFaceAt，若提交时不补一次 setHighlightEdge/setHighlightFace，
+  // 面板弹出来了但画面上没有那条红边（信息与画面对不上）。
+  // ⚠️ 判据必须锚在**实参形态**上，不能只查「出现过 setHighlightEdge(」：
+  //    未命中分支里本来就有 setHighlightEdge(-1)，粗判据会假绿。
+  //    命中用变量实参（setHighlightEdge(idx)），未命中用字面 -1 ⇒ 互不串味。
+  const commitBody = methodBody(pageSrc, '_commitProbePick');
+  ok('R-PROBE _commitProbePick 存在（提取器未失配）', !!commitBody && commitBody.indexOf('_commitProbePick') === 0,
+    commitBody ? 'ok' : 'not found');
+  ok('R-PROBE 探选命中后落选中边高亮（否则面板有信息、画面没有红边）',
+    !!commitBody && /setHighlightEdge\(\s*idx\s*\)/.test(commitBody), 'missing setHighlightEdge(idx)');
+  ok('R-PROBE 探选命中后落选中面高亮（否则面板有信息、画面没有面片）',
+    !!commitBody && /setHighlightFace\(\s*r\.faceIndex\s*\)/.test(commitBody), 'missing setHighlightFace(r.faceIndex)');
+
+  // 未命中必须清掉旧高亮：只关面板不清高亮，画面上会留一条没有对应信息的红边。
+  // ⚠️ 必须**逐条未命中路径**检查：函数体里有好几处 setHighlightEdge(-1)，
+  //    只查「出现过」会被别的路径喂饱（实测：删掉其中一条未命中路径的清理，
+  //    断言依然绿 ⇒ 假绿）。
+  //    判据 = 每一条「走到 clearPanel 的未命中路径」都必须**同时**清掉边高亮
+  //    与面高亮（选边档也要清面片、选面档也要清边，不能只清一半）。
+  (function () {
+    if (!commitBody) { ok('R-PROBE 未命中路径逐条检查（提交体缺失）', false, 'no body'); return; }
+    // 找出所有「含 clearPanel() 的 if 块」—— 这些就是未命中路径
+    const missPaths = [];
+    const re = /\bif\s*\(/g;
+    let m;
+    while ((m = re.exec(commitBody)) !== null) {
+      const blk = blockBody(commitBody, m.index);
+      if (blk && /clearPanel\(\)/.test(blk)) missPaths.push(blk);
+    }
+    ok('R-PROBE 未命中路径可被逐条识别（提取器未失配）',
+      missPaths.length >= 2, 'found ' + missPaths.length);
+    ok('R-PROBE 每条未命中路径都清掉旧边高亮（不留下无信息的红边）',
+      missPaths.length >= 2 && missPaths.every((b) => /setHighlightEdge\(\s*-1\s*\)/.test(b)),
+      'paths=' + missPaths.length);
+    ok('R-PROBE 每条未命中路径都清掉旧面高亮',
+      missPaths.length >= 2 && missPaths.every((b) => /clearPickFace\(\)/.test(b)),
+      'paths=' + missPaths.length);
+  })();
 
   // 卸载必须撤掉定时器与帧拾取钩子（否则 setData 打到已销毁的页面）
   const unloadBody = methodBody(pageSrc, 'onUnload');
