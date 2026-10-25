@@ -36,7 +36,9 @@ const EDGE_TYPE_ZH = {
 const SURFACE_TYPE_ZH = {
   plane: '平面', cylinder: '圆柱面', cone: '圆锥面', sphere: '球面', torus: '环面',
   bezier: '贝塞尔曲面', bspline: 'B 样条曲面',
-  triangle: '三角面', // 网格（STL/GLTF）的面就是三角面，没有解析曲面语义
+  // 网格（STL/GLTF）的面是共面三角形聚合出来的**平面片** ⇒ 显示「平面」；
+  // triangle 只用于「命中三角形但没落到任何面片」的兜底（拾取层的伪面）
+  triangle: '三角面',
   other: '其它',
 };
 // 单位换算：长度 mm 基准；面积 mm²；体积 mm³

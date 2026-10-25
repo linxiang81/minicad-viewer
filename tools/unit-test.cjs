@@ -2264,13 +2264,34 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     Array.from({ length: topo.edgeGroups.length / 3 }, (_, e) => topo.edgeGroups[e * 3 + 1]).every((c) => c === 2));
   ok('R-MESH edgePoints 长度=边数×6（每边 2 点 × 3 float）',
     topo.edgePoints.length === topo.edges.length * 6, 'got ' + topo.edgePoints.length);
-  ok('R-MESH 面数=12 且每面 triCount=3、area>0',
-    topo.faces.length === 12 && topo.faces.every((f) => f.triCount === 3 && f.area > 0),
-    'faces=' + topo.faces.length);
-  // 立方体表面积 2×(10×20 + 20×30 + 30×10) = 2200
+  // 面是**面片**（CAD 语义的面）：共面 + 共享边 + 索引连续 的三角形聚成一片。
+  // 立方体 12 个三角形 ⇒ 6 个面片，每片 2 个三角形。
+  ok('R-MESH 立方体聚成 6 个面片（CAD 的 6 个面，不是 12 个三角形）',
+    topo.faces.length === 6, 'got ' + topo.faces.length);
+  ok('R-MESH 每面片覆盖 2 个三角形（triCount=6）且面积>0',
+    topo.faces.every((f) => f.triCount === 6 && f.area > 0),
+    JSON.stringify(topo.faces.map((f) => f.triCount)));
+  // 立方体表面积 2×(10×20 + 20×30 + 30×10) = 2200；聚合不改变总面积
   const areaSum = topo.faces.reduce((s, f) => s + f.area, 0);
-  ok('R-MESH 12 个面面积和≈立方体表面积 2200（相对误差<1e-9）',
+  ok('R-MESH 面片面积和≈立方体表面积 2200（相对误差<1e-9）',
     Math.abs(areaSum - 2200) / 2200 < 1e-9, 'got ' + areaSum);
+  ok('R-MESH 面片面积=各 CAD 面真实面积（200/200/300/300/600/600）',
+    JSON.stringify(topo.faces.map((f) => Math.round(f.area)).sort((a, b) => a - b))
+    === JSON.stringify([200, 200, 300, 300, 600, 600]),
+    JSON.stringify(topo.faces.map((f) => f.area)));
+  // 面片区间必须连续且互不重叠：渲染层 faceOfTriangle 用区间匹配
+  // （triStart <= idx < triStart + triCount），重叠会串面
+  const byStart = topo.faces.slice().sort((a, b) => a.triStart - b.triStart);
+  ok('R-MESH 面片三角形区间连续覆盖且互不重叠',
+    byStart.every((f, i) => f.triStart === (i === 0 ? 0 : byStart[i - 1].triStart + byStart[i - 1].triCount))
+    && byStart.reduce((s, f) => s + f.triCount, 0) === topo.stats.triangleCount * 3,
+    JSON.stringify(byStart.map((f) => [f.triStart, f.triCount])));
+  ok('R-MESH 面片 surfaceType=plane（面板显示「平面」）',
+    topo.faces.every((f) => f.surfaceType === 'plane'),
+    JSON.stringify(topo.faces.map((f) => f.surfaceType)));
+  ok('R-MESH stats 区分三角形数与面片数',
+    topo.stats.triangleCount === 12 && topo.stats.faceCount === 6,
+    JSON.stringify(topo.stats));
   ok('R-MESH 焊接正确性：36 个顶点 → 8 个焊接顶点',
     topo.stats.weldedVertexCount === 8, 'got ' + topo.stats.weldedVertexCount);
 
@@ -2283,6 +2304,9 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     flat.edges.length === 5 && flat.stats.featureEdgeCount === 4
     && flat.edges.filter((e) => !e.feature).length === 1,
     'edges=' + flat.edges.length + ' feature=' + flat.stats.featureEdgeCount);
+  ok('R-MESH 共面且共享边的三角形聚成 1 个面片（平直网格）',
+    flat.faces.length === 1 && flat.faces[0].triCount === 6 && approx(flat.faces[0].area, 100, 1e-6),
+    'faces=' + flat.faces.length + ' triCount=' + (flat.faces[0] && flat.faces[0].triCount));
 
   // 30° 折角：两三角形共边，夹角 30° ⇒ 阈值 25° 判为特征棱，阈值 35° 不判
   // 绕向必须与 A 一致（同为 (0,1,x)）：否则 B 的法线反向，夹角会变成 150°
@@ -2296,6 +2320,17 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-MESH 30° 折角：阈值 25° 判为特征棱、阈值 35° 不判（阈值参数生效）',
     fold25.stats.featureEdgeCount === 5 && fold35.stats.featureEdgeCount === 4,
     '25°→' + fold25.stats.featureEdgeCount + ' 35°→' + fold35.stats.featureEdgeCount);
+  ok('R-MESH 不共面的三角形不合并（30° 折角 ⇒ 2 个面片）',
+    fold25.faces.length === 2 && fold35.faces.length === 2,
+    '25°→' + fold25.faces.length + ' 35°→' + fold35.faces.length);
+  // 两个容差互补：距离容差管「是否在同一平面」，角度容差管「平面是否同一朝向」。
+  // 折角的两个三角形两者都不满足 ⇒ 默认不合并；两个都放宽才合并。
+  const foldLoose = deriveMeshTopology(foldMesh, { facePatchAngleDeg: 40, facePatchDistTol: 100 });
+  ok('R-MESH 面片容差参数生效（放宽距离+角度 ⇒ 30° 折角并成 1 片）',
+    foldLoose.faces.length === 1, 'got ' + foldLoose.faces.length);
+  const foldDistOnly = deriveMeshTopology(foldMesh, { facePatchAngleDeg: 0.1, facePatchDistTol: 100 });
+  ok('R-MESH 面片角度容差独立生效（0.1° ⇒ 即使放宽距离也不合并）',
+    foldDistOnly.faces.length === 2, 'got ' + foldDistOnly.faces.length);
 
   let emptyOk = true, emptyDetail = '';
   try {
@@ -2319,8 +2354,8 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const gltfEnc = new TextEncoder().encode(samples['box.gltf'].text);
   const gl = parseGLTF(gltfEnc.buffer.slice(gltfEnc.byteOffset, gltfEnc.byteOffset + gltfEnc.byteLength), 'box.gltf');
   const glTopo = deriveMeshTopology(gl.mesh);
-  ok('R-MESH GLTF(box.gltf) 派生：边 18 / 特征棱 12 / 面 12',
-    glTopo.edges.length === 18 && glTopo.stats.featureEdgeCount === 12 && glTopo.faces.length === 12,
+  ok('R-MESH GLTF(box.gltf) 派生：边 18 / 特征棱 12 / 面片 6',
+    glTopo.edges.length === 18 && glTopo.stats.featureEdgeCount === 12 && glTopo.faces.length === 6,
     JSON.stringify({ edges: glTopo.edges.length, feature: glTopo.stats.featureEdgeCount, faces: glTopo.faces.length }));
 
   const asciiEnc = new TextEncoder().encode(asciiSTL(box));
@@ -2328,8 +2363,8 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const asciiTopo = deriveMeshTopology({
     positions: asciiMesh.positions, indices: asciiMesh.indices, normals: asciiMesh.normals,
   });
-  ok('R-MESH ASCII STL 派生结果与二进制一致（18 / 12 / 12）',
-    asciiTopo.edges.length === 18 && asciiTopo.stats.featureEdgeCount === 12 && asciiTopo.faces.length === 12,
+  ok('R-MESH ASCII STL 派生结果与二进制一致（18 / 12 / 6）',
+    asciiTopo.edges.length === 18 && asciiTopo.stats.featureEdgeCount === 12 && asciiTopo.faces.length === 6,
     JSON.stringify({ edges: asciiTopo.edges.length, feature: asciiTopo.stats.featureEdgeCount, faces: asciiTopo.faces.length }));
 
   const posCopy = new Float32Array(stlMesh.positions);

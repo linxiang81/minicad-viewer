@@ -14,6 +14,9 @@
 
 const DEFAULT_FEATURE_ANGLE_DEG = 25;
 const DEFAULT_MAX_FACES_FOR_FULL_EDGES = 50000;
+// 面片聚合的共面容差：法线夹角（度）。1° 足够容纳同一平面内三角化产生的数值噪声，
+// 又不至于把相邻的折面并成一片。
+const DEFAULT_FACE_PATCH_ANGLE_DEG = 1;
 
 function toFloat32(x) {
   if (x instanceof Float32Array) return x;
@@ -28,10 +31,9 @@ function toIndexArray(x) {
   return new Uint32Array(0);
 }
 
-// 焊接容差：'auto' ⇒ 包围盒对角线 × 1e-5（随模型大小缩放）；
-// 下限 1e-9 防止退化模型（对角线 0）除零。
-function resolveQuant(pos, tolerance) {
-  if (typeof tolerance === 'number' && isFinite(tolerance) && tolerance > 0) return tolerance;
+// 模型包围盒与尺度：共面判定的距离容差、焊接容差都按模型大小缩放
+// （固定绝对值对毫米级和米级模型会一个太松一个太严）。
+function modelBounds(pos) {
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = 0; i < pos.length; i += 3) {
@@ -40,19 +42,29 @@ function resolveQuant(pos, tolerance) {
     if (y < minY) minY = y; if (y > maxY) maxY = y;
     if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
   }
-  if (!isFinite(minX)) return 1e-6;
-  const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
-  return Math.max(diag > 0 ? diag * 1e-5 : 1e-6, 1e-9);
+  if (!isFinite(minX)) { minX = minY = minZ = 0; maxX = maxY = maxZ = 0; }
+  return {
+    min: [minX, minY, minZ],
+    max: [maxX, maxY, maxZ],
+    diag: Math.hypot(maxX - minX, maxY - minY, maxZ - minZ),
+  };
+}
+
+// 焊接容差：'auto' ⇒ 包围盒对角线 × 1e-5（随模型大小缩放）；
+// 下限 1e-9 防止退化模型（对角线 0）除零。
+function resolveQuant(bounds, tolerance) {
+  if (typeof tolerance === 'number' && isFinite(tolerance) && tolerance > 0) return tolerance;
+  return Math.max(bounds.diag > 0 ? bounds.diag * 1e-5 : 1e-6, 1e-9);
 }
 
 // 焊接顶点：把位级相同（或量化后相同）的顶点合并成一个。
 // 两级键：先精确键（float32 位模式），未命中再落量化键 —— STL 每 facet 存 3 个独立顶点，
 // 跨 facet 共享的顶点坐标通常位级相同 ⇒ 精确键命中率高；部分导出器带微小噪声 ⇒ 量化键兜底。
-function weldVertices(positions, options) {
+function weldVertices(positions, options, bounds) {
   const opts = options || {};
   const pos = toFloat32(positions);
   const n = Math.floor(pos.length / 3);
-  const quant = resolveQuant(pos, opts.weldTolerance);
+  const quant = resolveQuant(bounds || modelBounds(pos), opts.weldTolerance);
   const invQuant = 1 / quant;
   const bits = new Int32Array(pos.buffer, pos.byteOffset, pos.length);
   const weldOf = new Int32Array(n);
@@ -88,54 +100,112 @@ function faceNormalMode(normals, triCount) {
   return 'cross';
 }
 
-function crossNormal(px, py, pz, ax, ay, az, bx, by, bz, out, off) {
-  const ux = ax - px, uy = ay - py, uz = az - pz;
-  const vx = bx - px, vy = by - py, vz = bz - pz;
-  const nx = uy * vz - uz * vy;
-  const ny = uz * vx - ux * vz;
-  const nz = ux * vy - uy * vx;
-  const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-  if (!(len > 0)) { out[off] = 0; out[off + 1] = 0; out[off + 2] = 0; return 0; }
-  out[off] = nx / len; out[off + 1] = ny / len; out[off + 2] = nz / len;
-  return len / 2; // 面积 = |cross| / 2
-}
-
-function buildMeshFaces(pos, indices, triCount, normals, weldOf) {
-  const faces = [];
+// 每个三角形的法线与面积。
+// 法线优先取输入 normals：STL 的法线是 per-facet 展开到 3 个顶点（长度 = 面数 × 9），
+// 本身就是面法线；GLTF 是 per-vertex（长度 = 顶点数），不能当面法线用，改走几何叉积。
+function computeFaceNormals(pos, indices, triCount, normals) {
   const mode = faceNormalMode(normals, triCount);
   const fn = new Float32Array(triCount * 3);
+  const areas = new Float32Array(triCount);
   for (let t = 0; t < triCount; t++) {
     const i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
     const p0 = i0 * 3, p1 = i1 * 3, p2 = i2 * 3;
-    let area = 0;
+    const ux = pos[p1] - pos[p0], uy = pos[p1 + 1] - pos[p0 + 1], uz = pos[p1 + 2] - pos[p0 + 2];
+    const vx = pos[p2] - pos[p0], vy = pos[p2 + 1] - pos[p0 + 1], vz = pos[p2 + 2] - pos[p0 + 2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    const len = Math.sqrt(cx * cx + cy * cy + cz * cz);
+    areas[t] = len / 2;
+    let nx = 0, ny = 0, nz = 0, ok = false;
     if (mode === 'perFacet9') {
       const o = t * 9;
-      const nx = normals[o], ny = normals[o + 1], nz = normals[o + 2];
-      const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (l > 0) { fn[t * 3] = nx / l; fn[t * 3 + 1] = ny / l; fn[t * 3 + 2] = nz / l; }
-      else { area = crossNormal(pos[p0], pos[p0 + 1], pos[p0 + 2], pos[p1], pos[p1 + 1], pos[p1 + 2], pos[p2], pos[p2 + 1], pos[p2 + 2], fn, t * 3); }
-      if (!area) {
-        // 法线可用但面积仍需几何算
-        const ux = pos[p1] - pos[p0], uy = pos[p1 + 1] - pos[p0 + 1], uz = pos[p1 + 2] - pos[p0 + 2];
-        const vx = pos[p2] - pos[p0], vy = pos[p2 + 1] - pos[p0 + 1], vz = pos[p2 + 2] - pos[p0 + 2];
-        const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
-        area = Math.sqrt(cx * cx + cy * cy + cz * cz) / 2;
-      }
-    } else {
-      area = crossNormal(pos[p0], pos[p0 + 1], pos[p0 + 2], pos[p1], pos[p1 + 1], pos[p1 + 2], pos[p2], pos[p2 + 1], pos[p2 + 2], fn, t * 3);
+      const sx = normals[o], sy = normals[o + 1], sz = normals[o + 2];
+      const sl = Math.sqrt(sx * sx + sy * sy + sz * sz);
+      if (sl > 0) { nx = sx / sl; ny = sy / sl; nz = sz / sl; ok = true; }
     }
-    const w0 = weldOf[i0], w1 = weldOf[i1], w2 = weldOf[i2];
-    faces.push({
-      index: t,
-      id: t,
-      area: area,
-      surfaceType: 'triangle',
-      hash: w0 + '-' + w1 + '-' + w2,
-      triStart: t * 3,
-      triCount: 3,
-    });
+    if (!ok && len > 0) { nx = cx / len; ny = cy / len; nz = cz / len; }
+    fn[t * 3] = nx; fn[t * 3 + 1] = ny; fn[t * 3 + 2] = nz;
   }
-  return { faces, faceNormals: fn };
+  return { faceNormals: fn, faceAreas: areas };
+}
+
+// 面片聚合：把**索引数组中连续**、共面且共享边的三角形并成一个面片。
+// ① 连续：渲染层 faceOfTriangle 用区间匹配（triStart <= idx < triStart + triCount），
+//    面片里的三角形若不连续，这个区间会把别的三角形也吞进来（高亮与面积都会错）。
+//    STL/GLTF 的三角形通常按面连续输出，实践上正好满足。
+// ② 共面：CAD 的「面」是共面区域。用参考平面 + 距离容差判定 —— 只比法线夹角会把
+//    平行但不重合的两个平面误并成一片。
+// ③ 共享边：保证是同一块连通区域，而不是模型上离得很远的两片。
+function buildMeshFaces(pos, indices, triCount, normals, weld, options, bounds) {
+  const opts = options || {};
+  const angleDeg = typeof opts.facePatchAngleDeg === 'number' ? opts.facePatchAngleDeg : DEFAULT_FACE_PATCH_ANGLE_DEG;
+  const cosTol = Math.cos(Math.max(0, Math.min(90, angleDeg)) * Math.PI / 180);
+  let distTol = opts.facePatchDistTol;
+  if (typeof distTol !== 'number' || !(distTol > 0)) {
+    const d = (bounds && bounds.diag > 0) ? bounds.diag : 1;
+    distTol = Math.max(d * 1e-5, 1e-9);
+  }
+  const { faceNormals, faceAreas } = computeFaceNormals(pos, indices, triCount, normals);
+  const W = weld.weldedCount;
+  const edgeKey = (a, b) => (a < b ? a * W + b : b * W + a);
+
+  const faces = [];
+  let cur = null;
+  const flush = () => {
+    if (!cur) return;
+    faces.push({
+      index: faces.length,
+      id: faces.length,
+      area: cur.area,
+      // 面片按定义共面 ⇒ 语义是平面；零面积退化片没有面语义，标「其它」
+      surfaceType: cur.degenerate ? 'other' : 'plane',
+      hash: 'p' + cur.startTri + '-' + cur.nTris + '-' + cur.area.toFixed(6),
+      triStart: cur.startTri * 3,
+      triCount: cur.nTris * 3,
+    });
+    cur = null;
+  };
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
+    const w0 = weld.weldOf[i0], w1 = weld.weldOf[i1], w2 = weld.weldOf[i2];
+    const nx = faceNormals[t * 3], ny = faceNormals[t * 3 + 1], nz = faceNormals[t * 3 + 2];
+    const area = faceAreas[t];
+    const e0 = edgeKey(w0, w1), e1 = edgeKey(w1, w2), e2 = edgeKey(w2, w0);
+
+    let merged = false;
+    if (cur && !cur.degenerate && area > 0) {
+      // 法线比轴向：相邻三角形绕向可能相反，几何上仍共面
+      const dot = Math.abs(cur.nx * nx + cur.ny * ny + cur.nz * nz);
+      if (dot >= cosTol) {
+        // 三个顶点到参考平面的有符号距离
+        const d0 = (pos[i0 * 3] - cur.px) * cur.nx + (pos[i0 * 3 + 1] - cur.py) * cur.ny + (pos[i0 * 3 + 2] - cur.pz) * cur.nz;
+        const d1 = (pos[i1 * 3] - cur.px) * cur.nx + (pos[i1 * 3 + 1] - cur.py) * cur.ny + (pos[i1 * 3 + 2] - cur.pz) * cur.nz;
+        const d2 = (pos[i2 * 3] - cur.px) * cur.nx + (pos[i2 * 3 + 1] - cur.py) * cur.ny + (pos[i2 * 3 + 2] - cur.pz) * cur.nz;
+        if (Math.max(Math.abs(d0), Math.abs(d1), Math.abs(d2)) <= distTol) {
+          // 连通：与面片共享一条边
+          merged = cur.edges.has(e0) || cur.edges.has(e1) || cur.edges.has(e2);
+        }
+      }
+    }
+
+    if (merged) {
+      cur.nTris++;
+      cur.area += area;
+      cur.edges.set(e0, 1); cur.edges.set(e1, 1); cur.edges.set(e2, 1);
+    } else {
+      flush();
+      cur = {
+        startTri: t, nTris: 1, area: area,
+        nx: nx, ny: ny, nz: nz,
+        px: pos[i0 * 3], py: pos[i0 * 3 + 1], pz: pos[i0 * 3 + 2],
+        edges: new Map(),
+        degenerate: !(area > 0),
+      };
+      cur.edges.set(e0, 1); cur.edges.set(e1, 1); cur.edges.set(e2, 1);
+    }
+  }
+  flush();
+  return { faces: faces, faceNormals: faceNormals, faceAreas: faceAreas };
 }
 
 function buildMeshEdges(pos, indices, triCount, faceNormals, weld, options) {
@@ -213,8 +283,9 @@ function deriveMeshTopology(mesh, options) {
   const triCount = Math.floor(idx.length / 3);
   if (triCount <= 0) return empty;
 
-  const weld = weldVertices(pos, opts);
-  const { faces, faceNormals } = buildMeshFaces(pos, idx, triCount, normals, weld.weldOf);
+  const bounds = modelBounds(pos);
+  const weld = weldVertices(pos, opts, bounds);
+  const { faces, faceNormals } = buildMeshFaces(pos, idx, triCount, normals, weld, opts, bounds);
   const built = buildMeshEdges(pos, idx, triCount, faceNormals, weld, opts);
 
   // 超大网格降级：只保留特征棱（数量通常小一个量级），否则选边的线性扫描会到百毫秒级
@@ -257,7 +328,8 @@ function deriveMeshTopology(mesh, options) {
     edgeGroups: edgeGroups,
     faces: faces,
     stats: {
-      faceCount: triCount,
+      triangleCount: triCount,   // 三角形数
+      faceCount: faces.length,   // 面片数（聚合后的 CAD 面，与三角形数不是一回事）
       edgeCount: edges.length,
       featureEdgeCount: built.featureEdgeCount,
       weldedVertexCount: weld.weldedCount,
@@ -273,4 +345,5 @@ module.exports = {
   buildMeshFaces: buildMeshFaces,
   DEFAULT_FEATURE_ANGLE_DEG: DEFAULT_FEATURE_ANGLE_DEG,
   DEFAULT_MAX_FACES_FOR_FULL_EDGES: DEFAULT_MAX_FACES_FOR_FULL_EDGES,
+  DEFAULT_FACE_PATCH_ANGLE_DEG: DEFAULT_FACE_PATCH_ANGLE_DEG,
 };
