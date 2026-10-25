@@ -351,47 +351,22 @@ App({
     }
   },
 
-  // 确保 pkg-dev（开发自测分包）已下载。
+  // 进入开发自测分包（pkg-dev）的入口说明。
   //
-  // 与 ensurePkgStep / ensurePkgDwg 不同：pkg-dev **不含 wasm**，只是普通 JS 分包
-  // （测试页 + 测试项注册表 + 测试样本），所以 wx.loadSubpackage 成功即可用，
-  // 不需要「导航到占位页激活」那一套兜底。
+  // ⚠️ 这里**没有** ensurePkgDev()：小程序里**不存在** wx.loadSubpackage 这个 API。
+  // 实测（DevTools 模拟器，2026-10-25）：wx 的 594 个 API 里没有 loadSubpackage，
+  // wx.canIUse('loadSubpackage') === false。
+  // —— wx.loadSubpackage 是**小游戏**的 API（官方路径 minigame/dev/api/subpackages/），
+  // 小程序侧只有 wx.preDownloadSubpackage，而官方明确说它
+  // 「目前只开放了下载 worker 分包的能力，还不支持下载普通类型的分包」。
+  //
+  // 小程序进入普通分包的正确做法就是**直接导航**：框架会自行下载分包并跳转
+  // （实测：navigateTo 到 /pkg-dev/pages/test/index，800ms 内进入，页面正常渲染，
+  //  18 个测试项全部注册）。所以这里不需要任何预下载逻辑。
   //
   // 为什么不进 preloadRule：约束 #9 —— 同一 preloadRule 的分包总和 ≤ 2MB，
   // 而 pkg-cad 自己就 1790KB，再加 pkg-dev 会超限、工具打包时直接报错。
   // dev 入口本来就低频，按需下载即可。
-  ensurePkgDev() {
-    if (this.globalData._pkgDevReady) return this.globalData._pkgDevReady;
-    const self = this;
-    const p = new Promise((resolve, reject) => {
-      if (typeof wx.loadSubpackage !== 'function') {
-        reject(new Error('当前环境不支持分包加载'));
-        return;
-      }
-      let settled = false;
-      const ok = (tag) => {
-        if (settled) return;
-        settled = true;
-        self.globalData._pkgDevReady = null; // 允许下次重试（成功也不缓存，避免脏状态）
-        resolve(tag);
-      };
-      try {
-        wx.loadSubpackage({
-          name: 'pkg-dev',
-          success: () => ok('loaded'),
-          fail: (e) => {
-            if (settled) return;
-            settled = true;
-            self.globalData._pkgDevReady = null;
-            reject(new Error('加载 pkg-dev 失败：' + (e && e.errMsg)));
-          },
-        });
-        setTimeout(() => ok('timeout-fallback'), 15000); // 真机兜底
-      } catch (e) {
-        if (!settled) { settled = true; reject(e); }
-      }
-    });
-    this.globalData._pkgDevReady = p;
-    return p;
-  },
+  // 说明：app.js 里 ensurePkgStep / ensurePkgCad 仍在用 wx.loadSubpackage，
+  // 那是既有代码（它们带导航兜底，所以功能不坏，只是「不跳页」这一级从未真正生效）。
 });

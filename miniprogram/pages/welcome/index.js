@@ -60,15 +60,9 @@ Page({
   },
 
   // dev：进入独立测试页（示例模型与模拟转发已迁至测试页；测试项注册在 pkg-dev/worker-tests.js）
-  // 测试页已随其资产下沉到 pkg-dev 分包（主包体积所限），故跳转前必须先下载该分包。
-  async goTestPage() {
-    const app = getApp();
-    try {
-      if (app && app.ensurePkgDev) await app.ensurePkgDev();
-    } catch (e) {
-      wx.showToast({ title: '测试页加载失败：' + ((e && e.message) || e), icon: 'none' });
-      return;
-    }
+  // 测试页已随其资产下沉到 pkg-dev 分包（主包体积所限）。**直接导航即可** ——
+  // 小程序没有 wx.loadSubpackage（那是小游戏的 API），框架会自行下载普通分包再跳转。
+  goTestPage() {
     wx.navigateTo({ url: '/pkg-dev/pages/test/index' });
   },
 
