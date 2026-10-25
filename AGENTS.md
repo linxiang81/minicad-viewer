@@ -41,6 +41,7 @@
 > 以下 13 条全部经真机实测，**违反任一条都会导致真机崩溃或功能不可用**。
 > 第 14 条（worker 独立分包）来自**官方文档**，尚未经真机实测 —— 见该条与 `doc/wasm-rebuild.md` §2。
 > 第 15 条（小程序没有 `wx.loadSubpackage`）是 **2026-10-25 模拟器实测**结论 —— 它比真机更可靠，因为该 API 的存在与否是**基础库版本**问题，与设备无关。
+> 第 16 条（worker 分包不减小上传整包）是 **2026-10-25 DevTools 读数交叉验证**结论 —— 别被「主包 1.09MB」迷惑。
 
 | # | 约束 | 必须这样做 |
 |---|---|---|
@@ -59,6 +60,7 @@
 | 13 | 分包下载/激活的 success **不代表** Worker 内 `WXWebAssembly.instantiate` 读得到分包 wasm | 真机实测仍会 `load wasm failed`，需导航到分包占位页激活。**任何自己 `createBridge()` 的地方（测试页/诊断入口）都必须走三级兜底**，照抄 `viewer._createReadyBridge` |
 | 14 | **worker 代码已打成独立分包**（`app.json` 的 `workers.isSubpackage: true`）：创建 Worker 前**必须**先 `wx.preDownloadSubpackage({packageType:"workers"})`（基础库 2.27.3+），否则 `createWorker` 直接报错 | 门控单源实现见 `core/worker-pkg.js`（OCCT 桥与 DWG 桥共用，进程内只下载一次）。⚠️ `isSubpackage` 是**静态配置、无降级路径** —— 基础库 < 2.27.3 的设备上 Worker 不可用（已核实 2.x 系列 2023-06 封版，活跃用户远高于此）。守卫在 `tools/unit-test.cjs` 的 `R-WPKG` 组 |
 | 15 | 🚨 **小程序里没有 `wx.loadSubpackage`** —— 它是**小游戏**的 API（官方路径 `minigame/dev/api/subpackages/`）。小程序侧只有 `wx.preDownloadSubpackage`，而官方明确说它「只开放了下载 worker 分包的能力，还不支持下载普通类型的分包」 | 2026-10-25 实测：DevTools 模拟器 App 上下文里 `wx` 共 594 个 API，可枚举属性与原型属性**都没有** `loadSubpackage`，`wx.canIUse('loadSubpackage') === false`。**进入普通分包的正确方式就是直接 `navigateTo`**，框架会自行下载分包再跳转（实测 800ms 内进入）。守卫在 `unit-test.cjs` 的 `R-LOAD` 组；`app.js` 里 `ensurePkgStep`/`ensurePkgCad` 仍在用它（历史遗留，带导航兜底故不影响功能，但「不跳页」那一级从未真正生效） |
+| 16 | ⚠️ **worker 分包不减小「上传整包」总量，只改变下载时机** —— DevTools 的「代码依赖分析」图里 worker 分包单独成块、**不计入**它显示的「主包 1.09MB」；但「代码质量 → 主包大小（应小于 1.5M）」判的是**上传整包**（主包 + worker 分包 + `project*.config.json`） | 所以会同时看到「主包 1.09MB」和「主包大小未通过」—— **不是数据矛盾，是两个口径**。实测：上传整包 1532.8KB / 1536KB = **99.8%**，余量仅 3.2KB。真正减小上传包的只有：① 把内容压小（gzip/裁剪）；② 挪进**普通分包**（普通分包才是真正的独立下载单元，worker 分包不是）。守卫见 `tools/product-size.mjs`（同时输出「主包(业务)」与「上传整包」两个口径） |
 
 > 11/12/13 的数据与来源见 `doc/ios-phase1-verdict.md`。13 的回归守卫在 `tools/unit-test.cjs`（`R-PKG` 组：替身让前两次实例化失败才走兜底分支——**模拟器里分包在本地磁盘，第一级必然成功，兜底路径在模拟器上零覆盖**）。
 > 症状速查表见 [`doc/troubleshooting.md`](doc/troubleshooting.md)。

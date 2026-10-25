@@ -1,12 +1,24 @@
 // product-size.mjs — 产品分包体积守卫
-//   主包 ≤ 1536KB；各分包 ≤ 2048KB（微信「单个代码包 2M」硬限）；
-//   preloadRule 每条规则内的分包总和 ≤ 2048KB（约束 #9）。
+//   ① 主包(业务文件) ≤ 1536 KB —— 仓库内部红线
+//   ② **上传整包**(主包 + worker 分包 + project*.config.json) ≤ 1.5 MiB
+//      —— 这是 DevTools「代码质量 → 主包大小」那条检查的真实口径
+//   ③ 各分包 ≤ 2048 KB（微信「单个代码包 2M」硬限）
+//   ④ 同一 preloadRule 的分包总和 ≤ 2048 KB（约束 #9）
 //
-// 口径说明（重要，勿混淆）：
-//   本工具统计的是**磁盘原始字节**。微信限制的是**编译压缩后**的上传代码包，
-//   两者不是一回事 —— 主包原始 1791KB，gzip 后只有约 498KB。
-//   1536KB 是**仓库内部自设的红线**（比平台硬限更严），用来防止主包无节制膨胀；
-//   不是在逼近微信的物理上限。工具同时打印 gzip 后字节数，让两个口径都可见。
+// ⚠️ 为什么必须有口径②（2026-10-25 踩过的坑）：
+//   worker 代码配成独立分包后（app.json 的 workers.isSubpackage），
+//   DevTools 的「代码依赖分析」图里 workers 单独成块、**不计入**它显示的
+//   「主包 1.09MB」；但「代码质量 → 主包大小（应小于 1.5M）」那条检查
+//   判的是**上传时的整包** —— 含 worker 分包。两者口径不同，所以会同时看到
+//   「主包 1.09MB」和「主包大小未通过」—— 不是数据矛盾，是两个口径。
+//   证据：DevTools 的数字口径 = 字节 ÷ 1048576（用「代码包总体积 5.05MB」
+//   与实际 5,298,223 B 交叉验证得到：5,298,223/1048576 = 5.05）。
+//
+//   ⚠️ worker 分包**不减小上传包总量**，只改变下载时机
+//   （主包+workers 的字节数与 workers 留在主包时完全相同）。
+//   所以「为了主包好看把 worker 挪进分包」对上传体积毫无帮助 ——
+//   真正减小上传包的只有：去内容（gzip/裁剪）、或把东西挪进**普通分包**
+//   （普通分包才是真正的独立下载单元）。
 //
 // 用法: node tools/product-size.mjs
 import { readdirSync, statSync, readFileSync } from 'node:fs';
@@ -15,7 +27,8 @@ import { gzipSync } from 'node:zlib';
 
 const ROOT = resolve(process.cwd(), 'miniprogram');
 
-const MAIN_LIMIT = 1536 * 1024;  // 仓库内部红线
+const MAIN_LIMIT = 1536 * 1024;  // 仓库内部红线（主包业务文件）
+const UPLOAD_LIMIT = 1.5 * 1024 * 1024; // DevTools「主包大小」判的整包口径
 const PKG_LIMIT = 2048 * 1024;   // 微信「单个代码包 2M」硬限
 
 function walk(dir, out = []) {
@@ -32,65 +45,66 @@ function walk(dir, out = []) {
 //
 // ⚠️ worker 分包不在 subpackages 里，而是单独的 workers 字段：
 //   "workers": {"path":"workers","isSubpackage":true}
-//   ⇒ workers 目录整个打成 worker 分包，**不占主包**。这里必须一并读出来，
-//   否则主包统计会把它算进去（2026-10-25 实测：漏读导致主包虚高 5.4KB，
-//   且 workers/lib/occt-wasm.js 明明已不在主包却仍出现在明细里）。
-function readPkgRoots() {
+//   ⇒ workers 目录整个打成 worker 分包。**不占主包，但计入上传整包**。
+//   这里必须一并读出来，否则主包统计会把它算进去（2026-10-25 漏读导致
+//   主包虚高 5.4KB，且 workers/lib/occt-wasm.js 明明已不在主包却仍出现在明细里）。
+function readPkgInfo() {
   try {
     const app = JSON.parse(readFileSync(join(ROOT, 'app.json'), 'utf8'));
     const list = app.subPackages || app.subpackages || [];
     const roots = list.map((p) => p.root).filter(Boolean);
-    // worker 分包：workers 字段是对象形态且 isSubpackage 为 true 时，其 path 目录独立成包
     const w = app.workers;
-    if (w && typeof w === 'object' && w.isSubpackage === true && w.path) {
-      roots.push(w.path);
-    }
-    return roots;
+    const workerRoot = (w && typeof w === 'object' && w.isSubpackage === true) ? w.path : null;
+    return { app, roots, workerRoot };
   } catch (e) {
     console.log('✗ 读取 app.json 失败:', e.message);
-    return [];
+    return { app: {}, roots: [], workerRoot: null };
   }
 }
 
 const all = walk(ROOT);
 const rel = (f) => relative(ROOT, f.path).replace(/\\/g, '/');
-const pkgRoots = readPkgRoots();
+const { app, roots, workerRoot } = readPkgInfo();
 const inPkg = (f, root) => rel(f).startsWith(root + '/');
 
 const sum = (arr) => arr.reduce((s, f) => s + f.size, 0);
 // gzip 后字节数 ≈ 实际上传代码包大小（近似：忽略微信自己的打包格式差异）
 const gzipSize = (arr) => gzipSync(Buffer.concat(arr.map((f) => readFileSync(f.path)))).length;
 
-const main = all.filter((f) => !pkgRoots.some((r) => inPkg(f, r)));
-const pkgs = pkgRoots.map((root) => ({
-  root,
-  files: all.filter((f) => inPkg(f, root)),
-}));
+const main = all.filter((f) => !roots.some((r) => inPkg(f, r)) && !(workerRoot && inPkg(f, workerRoot)));
+const pkgs = roots.map((root) => ({ root, files: all.filter((f) => inPkg(f, root)) }));
+const workerFiles = workerRoot ? all.filter((f) => inPkg(f, workerRoot)) : [];
+// project*.config.json 会被打进代码包（不是源码，但确实占上传体积）
+const cfgFiles = all.filter((f) => /^project\.[^/]*\.json$/.test(rel(f)));
+// 上传整包：主包 + worker 分包 + config（普通分包是独立下载单元，不在此列）
+const uploadFiles = main.concat(workerFiles, cfgFiles);
 
 const kb = (n) => (n / 1024).toFixed(1) + ' KB';
+const mib = (n) => (n / 1024 / 1024).toFixed(3) + ' MiB';
 const pct = (n, limit) => ((n / limit) * 100).toFixed(1) + '%';
 
 let pass = true;
 const report = (label, bytes, limit) => {
   const ok = bytes <= limit;
   if (!ok) pass = false;
-  const limitKb = limit / 1024;
-  console.log(`${label.padEnd(12)} ${kb(bytes).padStart(10)}  / ${limitKb} KB  (${pct(bytes, limit)})  ${ok ? 'OK' : 'OVER!'}`);
+  console.log(`${label.padEnd(14)} ${kb(bytes).padStart(10)}  / ${kb(limit).padStart(9)}  (${pct(bytes, limit)})  ${ok ? 'OK' : 'OVER!'}`);
 };
 
 console.log('=== 数模快读 分包体积 ===');
-console.log(`主包上限 ${MAIN_LIMIT / 1024} KB（仓库内部红线）；分包上限 ${PKG_LIMIT / 1024} KB（微信单包硬限）`);
-report('主包', sum(main), MAIN_LIMIT);
+console.log(`主包(业务)上限 ${kb(MAIN_LIMIT)}（仓库内部红线）；上传整包上限 ${mib(UPLOAD_LIMIT)}（DevTools「主包大小」口径）；分包上限 ${kb(PKG_LIMIT)}（微信单包硬限）`);
+report('主包(业务)', sum(main), MAIN_LIMIT);
+report('上传整包', sum(uploadFiles), UPLOAD_LIMIT);
 for (const p of pkgs) report(p.root, sum(p.files), PKG_LIMIT);
+if (workerRoot) report('worker分包', sum(workerFiles), PKG_LIMIT);
 
 // 实际可下载体积（gzip 后 ≈ 上传代码包）—— 与上面的原始字节口径并列展示，避免误读
-const mainGz = gzipSize(main);
-console.log(`主包 gzip 后  ${kb(mainGz).padStart(10)}  （≈实际上传包；微信硬限 ${PKG_LIMIT / 1024} KB）`);
+const uploadGz = gzipSize(uploadFiles);
+console.log(`上传整包 gzip  ${kb(uploadGz).padStart(10)}  （≈实际上传包；微信硬限 ${kb(PKG_LIMIT)}）`);
+console.log(`  构成：主包 ${kb(sum(main))} + worker分包 ${kb(sum(workerFiles))} + project*.config.json ${kb(sum(cfgFiles))}`);
 
 // 约束 #9：同一 preloadRule 的所有分包总和 ≤ 2MB，工具打包时校验。
 // 这里主动算一遍，免得等打包报错才发现。
 try {
-  const app = JSON.parse(readFileSync(join(ROOT, 'app.json'), 'utf8'));
   const rules = app.preloadRule || {};
   for (const [page, rule] of Object.entries(rules)) {
     const names = (rule && rule.packages) || [];
@@ -98,7 +112,7 @@ try {
     const total = names.reduce((s, n) => s + (byName.has(n) ? sum(byName.get(n).files) : 0), 0);
     const ok = total <= PKG_LIMIT;
     if (!ok) pass = false;
-    console.log(`preloadRule[${page}] ${names.join(',') || '(无)'} = ${kb(total)} / ${PKG_LIMIT / 1024} KB  ${ok ? 'OK' : 'OVER!'}`);
+    console.log(`preloadRule[${page}] ${names.join(',') || '(无)'} = ${kb(total)} / ${kb(PKG_LIMIT)}  ${ok ? 'OK' : 'OVER!'}`);
   }
 } catch (e) {
   pass = false;
@@ -112,7 +126,7 @@ if (dwg) {
     const cap = 1.9 * 1024 * 1024;
     const ok = f.size <= cap;
     if (!ok) pass = false;
-    console.log(`${'pkg-dwg wasm'.padEnd(12)} ${kb(f.size).padStart(10)}  / 1945 KB  (${pct(f.size, cap)})  ${ok ? 'OK' : 'OVER!'}`);
+    console.log(`${'pkg-dwg wasm'.padEnd(14)} ${kb(f.size).padStart(10)}  / 1945 KB  (${pct(f.size, cap)})  ${ok ? 'OK' : 'OVER!'}`);
   }
 }
 
