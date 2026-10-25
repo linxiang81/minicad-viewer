@@ -94,6 +94,7 @@
     <!-- 二级面板改为单击循环切换（样板同 cycleUnit）：模式 着色→线框→混合→透明、
          视图 等轴→前视→左视→后视→右视→上视→下视（适配不进循环，独立按钮）、
          测量 选边→选面→测距。
+         投影 透视⇄平行（独立开关按钮，放在「网格」前面）。
          选边支持穿透/遮挡切换（默认遮挡剔除），见 data.ignoreOcclusion 与 toggleOcclusion -->
     <view class="trow">
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn" bindtap="cycleMode">
@@ -103,6 +104,12 @@
         {{viewDir==='front'?'前视':viewDir==='left'?'左视':viewDir==='back'?'后视':viewDir==='right'?'右视':viewDir==='top'?'上视':viewDir==='bottom'?'下视':'等轴'}}
       </view>
       <view class="tbtn" bindtap="fitView">适配</view>
+      <!-- 投影方式：透视 / 平行（正交）。按需求放在「网格」按钮前面。
+           按钮文案显示**当前**模式（两字：透视/平行），与其它单态按钮一致。
+           DXF（2D）无投影概念 ⇒ 不显示。 -->
+      <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{projection==='orthographic'?'on':''}}" bindtap="toggleProjection">
+        {{projection==='orthographic'?'平行':'透视'}}
+      </view>
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
       <view class="tbtn" bindtap="feedback">反馈</view>
     </view>
@@ -135,6 +142,7 @@
       <view class="grow">· 「适配」缩放到全窗口，「测量」按钮循环选边 / 选面 / 测距</view>
       <view class="grow">· 「信息」查看体积 / 表面积 / 外形尺寸</view>
       <view class="grow">· 「网格 / 单位 / 适配」按需切换</view>
+      <view class="grow">· 「透视 / 平行」切换投影方式（工程图常用的平行投影）</view>
       <view class="tbtn gok" bindtap="dismissGuide">知道了</view>
     </view>
   </view>

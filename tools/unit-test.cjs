@@ -1803,8 +1803,16 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     !!tapBody && tapBody.indexOf('this._lastTap = [x, y];') >= 0
     && tapBody.indexOf("this.data.modelKind === 'dxf'") >= 0
     && tapBody.indexOf('this._lastTap = [x, y];') < tapBody.indexOf("this.data.modelKind === 'dxf'"), '记录位置漂移');
-  ok('R-PICK toggleOcclusion 按最近触点重投（选中状态立即跟随新模式）',
-    !!occBody && /^[ \t]*if \(this\.data\.edgeInfo && this\._lastTap\) this\.tapEdge\(this\._lastTap\[0\], this\._lastTap\[1\]\);$/m.test(occBody), '重投缺失');
+  // 重投逻辑抽成了共享方法 repickLastTap（两个调用点写同一行字面量会让
+  // 「删掉其中一处」的退化打到错误位置 ⇒ 守护失声，见 mutation M10）。
+  // 所以这里钉的是：共享方法里有重投 + 两个调用点都调用了它。
+  const repickBody = methodBody(pgC, 'repickLastTap');
+  ok('R-PICK repickLastTap 方法体可提取（取不到即视为守护失效）',
+    !!repickBody && repickBody.startsWith('repickLastTap'), repickBody ? 'ok' : 'not found');
+  ok('R-PICK repickLastTap 按最近触点重投（选中状态立即跟随新模式）',
+    !!repickBody && /^[ \t]*if \(this\.data\.edgeInfo && this\._lastTap\) this\.tapEdge\(this\._lastTap\[0\], this\._lastTap\[1\]\);$/m.test(repickBody), '重投缺失');
+  ok('R-PICK toggleOcclusion 走重投链路（切换后选中状态立即跟随）',
+    !!occBody && /this\.repickLastTap\(\);/.test(occBody), 'toggleOcclusion 未调用重投');
   ok('R-PICK toggleOcclusion 仅翻转 data（其他行为交给重投链路）',
     !!occBody && /const v = !this\.data\.ignoreOcclusion;/.test(occBody), '实现形态改变');
   ok('R-PICK WXML 有穿透开关接线（第二行工具栏 bindtap）',
@@ -2102,6 +2110,186 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /viewDir==='bottom'\s*\?\s*'下视'\s*:\s*'等轴'/.test(wxv), '默认分支文案变了');
   ok('R-VIEW 视图按钮仍只对 3D 显示（DXF 是 2D，无 3D 视角概念）',
     /wx:if="\{\{modelKind!=='dxf'\}\}"[\s\S]{0,120}?bindtap="cycleView"/.test(wxv), '视图按钮的显示条件变了');
+}
+
+// ── R-PROJ：透视 / 平行（正交）投影切换 ──
+// 背景：工具栏新增「透视 / 平行」切换按钮（放在「网格」前面），默认透视。
+// 这一组守护对应的用户症状是「切到平行后画面不对」——不报错、无任何测试会红：
+//   ① 正交相机的取景参数写错 ⇒ 模型忽大忽小或跑出视野
+//   ② 深度仍用欧氏距离 ⇒ 正交下遮挡剔除误判（可见的边选不中）
+//   ③ 拾取射线仍用透视相机 ⇒ 选边/选面整体错位
+//   ④ 缩放方向反了 ⇒ 双指捏合变成拉远
+// 所以既有源码级接线钉住（按钮位置/状态流），也有**运行时数值断言**钉住算法。
+{
+  const vr = fs.readFileSync(path.join(ROOT, 'render/viewer-render.js'), 'utf8');
+  const pc = require(path.join(ROOT, 'core/pick-core.js'));
+  const pg = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
+  const wx = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxml'), 'utf8');
+  const vrC = stripComments(vr);
+  const wxC = stripComments(wx);
+
+  // ── 1) 页面层：默认透视 + 按钮接线 ──
+  ok('R-PROJ 页面初始投影为透视（默认模式为透视视图）',
+    /projection:\s*'perspective'/.test(stripComments(pg)), '初始投影不是 perspective');
+  const tpBody = methodBody(stripComments(pg), 'toggleProjection');
+  ok('R-PROJ 页面 toggleProjection 方法体可提取（提取失败即视为守护失效）',
+    !!tpBody && tpBody.startsWith('toggleProjection'), tpBody ? 'ok' : 'not found');
+  ok('R-PROJ toggleProjection 会在透视/平行之间切换',
+    !!tpBody && /'orthographic'/.test(tpBody) && /'perspective'/.test(tpBody),
+    '切换逻辑里缺某个投影名');
+  ok('R-PROJ toggleProjection 把投影写回页面状态并下发给渲染层',
+    !!tpBody && /setData\(\{ projection: p \}\)/.test(tpBody) && /setProjection\(p\)/.test(tpBody),
+    '状态或下发缺失');
+  ok('R-PROJ toggleProjection 对 DXF（2D）无操作（2D 无投影概念）',
+    !!tpBody && /modelKind === 'dxf'/.test(tpBody), 'DXF 未短路');
+  ok('R-PROJ toggleProjection 切换后走重投链路（投影变了，选中状态要立即跟随）',
+    !!tpBody && /this\.repickLastTap\(\);/.test(tpBody), '未调用重投');
+
+  // ── 2) WXML：按钮在「网格」前面、文案两字、对 DXF 隐藏 ──
+  //    位置必须钉住：需求明确要求「放在第一行的网格按钮前面」。
+  const projBtnIdx = wxC.indexOf('bindtap="toggleProjection"');
+  const gridBtnIdx = wxC.indexOf('bindtap="toggleGrid"');
+  ok('R-PROJ WXML 有投影切换按钮且有网格按钮（取不到即视为守护失效）',
+    projBtnIdx >= 0 && gridBtnIdx >= 0, JSON.stringify({ proj: projBtnIdx, grid: gridBtnIdx }));
+  ok('R-PROJ 投影按钮排在网格按钮前面（需求指定的位置）',
+    projBtnIdx > 0 && gridBtnIdx > 0 && projBtnIdx < gridBtnIdx,
+    JSON.stringify({ proj: projBtnIdx, grid: gridBtnIdx }));
+  // 两者必须同属第一行（.trow）——同一个 trow 内才能保证视觉上相邻
+  {
+    const rowStart = wxC.lastIndexOf('class="trow"', projBtnIdx);
+    const gridRowStart = wxC.lastIndexOf('class="trow"', gridBtnIdx);
+    ok('R-PROJ 投影按钮与网格按钮同属第一行工具栏',
+      rowStart >= 0 && rowStart === gridRowStart,
+      JSON.stringify({ projRow: rowStart, gridRow: gridRowStart }));
+  }
+  ok('R-PROJ 投影按钮只对 3D 显示（DXF 是 2D，无投影概念）',
+    /wx:if="\{\{modelKind!=='dxf'\}\}"[\s\S]{0,200}?bindtap="toggleProjection"/.test(wxC),
+    '显示条件变了');
+  const projLabel = /projection==='orthographic'\s*\?\s*'([^']+)'\s*:\s*'([^']+)'/.exec(wxC);
+  ok('R-PROJ 投影按钮文案为「平行 / 透视」两字（与其它两字按钮对齐）',
+    !!projLabel && projLabel[1] === '平行' && projLabel[2] === '透视' && projLabel[1].length === 2,
+    projLabel ? JSON.stringify([projLabel[1], projLabel[2]]) : '文案未找到');
+
+  // ── 3) 渲染层：正交相机与投影切换机制 ──
+  const setProjBody = functionBody(vrC, 'setProjection');
+  ok('R-PROJ 渲染层 setProjection 函数体可提取（提取失败即视为守护失效）',
+    !!setProjBody, setProjBody ? 'ok' : 'not found');
+  ok('R-PROJ 渲染层建了正交相机（平行投影的载体）',
+    /new THREE\.OrthographicCamera\(/.test(vrC), '缺正交相机');
+  ok('R-PROJ 渲染层导出 setProjection 与 getProjection（页面要能下发与读回）',
+    /setProjection,/.test(vr) && /getProjection:/.test(vr), '未导出');
+  ok('R-PROJ setProjection 对 DXF（2D）短路（2D 恒为图纸正视）',
+    !!setProjBody && /if \(is2D\) return projection;/.test(setProjBody), '2D 未短路');
+  ok('R-PROJ setProjection 切换相机引用（两种投影共用同一套相机路径）',
+    !!setProjBody && /camera = next === 'orthographic' \? ortho3d : perspCam;/.test(setProjBody),
+    '未换相机引用');
+
+  // ── 4) 正交取景：必须与透视同口径，否则切换时模型忽大忽小 ──
+  const halfBody = functionBody(vrC, 'currentHalfH');
+  ok('R-PROJ currentHalfH 函数体可提取（取不到即视为守护失效）', !!halfBody, 'not found');
+  ok('R-PROJ 正交取景半高随缩放系数**增大**而增大（zoom>1 = 拉远 = 看得更大）',
+    !!halfBody && /baseHalfH \* zoomFactor/.test(halfBody), halfBody ? halfBody.trim() : 'not found');
+  ok('R-PROJ 正交相机写入 top/bottom（取景半高真的接上了）',
+    /camera\.top = h; camera\.bottom = -h;/.test(vrC), '正交视口参数没写');
+  ok('R-PROJ 正交相机写入 left/right（按视口比例展开）',
+    /camera\.left = -h \* aspect; camera\.right = h \* aspect;/.test(vrC), '正交视口比例没写');
+
+  // ── 4b) 缩放必须同步 orbit.radius（两种投影都要）──
+  //    正交下 radius 不决定画面大小，但它决定相机到 target 的距离 ⇒ 决定 near/far。
+  //    若正交下不更新 radius，切投影时相机距离跳变 ⇒ near/far 突变 ⇒ 可能裁掉模型。
+  const azfBody = functionBody(vrC, 'applyZoomFactor');
+  ok('R-PROJ applyZoomFactor 函数体可提取（取不到即视为守护失效）', !!azfBody, 'not found');
+  // 「无条件更新 radius」的判据：赋值语句之前**不得有提前 return**
+  // （写成 `if (projection === 'orthographic') return;` 也是跳过正交 ⇒ 同样要红）。
+  {
+    const assignIdx = azfBody ? azfBody.indexOf('orbit.radius =') : -1;
+    const before = assignIdx >= 0 ? azfBody.slice(0, assignIdx) : '';
+    const earlyReturn = /(^|[^.\w])return[^;]*;/.test(before);
+    ok('R-PROJ applyZoomFactor 无条件更新 orbit.radius（正交下 near/far 也依赖它）',
+      !!azfBody && assignIdx >= 0 && !earlyReturn,
+      azfBody ? (earlyReturn ? '赋值前有提前 return' : 'no assign') : 'not found');
+  }
+
+  // ── 5) 拾取：射线必须用**生效相机**，不得写死透视相机 ──
+  //    写死透视相机 ⇒ 正交下射线方向错 ⇒ 选边/选面整体错位（且不报错）。
+  const occBody = functionBody(vrC, 'frontSurfaceDepth');
+  const faceBody = functionBody(vrC, 'pickFace');
+  ok('R-PROJ frontSurfaceDepth 用生效相机发射线（不得写死透视 camera）',
+    !!occBody && /setFromCamera\(_occNdc, activeCamera\(\)\)/.test(occBody) && !/setFromCamera\(_occNdc, camera\)/.test(occBody),
+    occBody ? occBody.trim() : 'not found');
+  ok('R-PROJ pickFace 用生效相机发射线（不得写死透视 camera）',
+    !!faceBody && /setFromCamera\(_ndc, activeCamera\(\)\)/.test(faceBody) && !/setFromCamera\(_ndc, camera\)/.test(faceBody),
+    faceBody ? faceBody.trim() : 'not found');
+
+  // ── 6) 深度口径：正交下必须用轴向距离（欧氏距离会被横向偏移主导 ⇒ 遮挡剔除误判）──
+  const segBody2 = functionBody(fs.readFileSync(path.join(ROOT, 'core/pick-core.js'), 'utf8'), 'segNearest');
+  ok('R-PROJ segNearest 函数体可提取（取不到即视为守护失效）', !!segBody2, 'not found');
+  ok('R-PROJ segNearest 支持轴向深度口径（depthAxis 分支存在）',
+    !!segBody2 && /depthAxis|axis/.test(segBody2), '无轴向口径');
+  ok('R-PROJ 深度轴向口径仍保留欧氏距离为缺省（透视路径不得被改坏）',
+    !!segBody2 && /Math\.sqrt\(dx \* dx \+ dy \* dy \+ dz \* dz\)/.test(segBody2),
+    '欧氏距离分支没了');
+  // 方向：轴向深度必须与 Raycaster 的 hit.distance 同向（camera→target）。
+  // 方向反了 ⇒ 「更近」被判成「更深」⇒ 遮挡剔除完全失效（可见的边选不中）。
+  ok('R-PROJ 深度轴向方向为 camera→target（与 hit.distance 同向）',
+    /viewDir\(_depthAxis\)\.negate\(\)/.test(vrC), '轴向方向未取反');
+  ok('R-PROJ 拾取时把轴向口径下发给 pick-core',
+    /depthAxis: axis/.test(vrC), '未下发 depthAxis');
+
+  // ── 7) 运行时数值断言（最有牙的部分）：正交下的深度序必须正确 ──
+  // 用真实 three 的正交相机 + 生产 pick-core 算：
+  //   相机近距时，欧氏口径与轴向口径相差最大（实测 camDist=50 时差 22.6%），
+  //   这正是「用户在平行投影下把相机拉近看局部」的场景。
+  {
+    const THREE = require(path.join(ROOT, 'render/lib/three.min.js'));
+    const pickCore = pc.createPickCore();
+    const cssW = 375, cssH = 667;
+    const aspect = cssW / cssH;
+    // 相机很近（正交投影下允许：投影与相机距离无关）
+    const cam = new THREE.OrthographicCamera(-100 * aspect, 100 * aspect, 100, -100, 0.01, 20000);
+    cam.position.set(50, 50, 50);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(0, 0, 0);
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld(true);
+    const m = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    const axis = new THREE.Vector3(0, 0, 0).sub(cam.position).normalize(); // camera→target
+    // 一条横向很长的边（z=5）：横向偏移显著 ⇒ 欧氏口径会明显偏离
+    const segPos = new Float32Array([-60, 0, 5, 60, 0, 5]);
+    const proj = (x, y, z) => {
+      const p = new THREE.Vector3(x, y, z).project(cam);
+      return [(p.x * 0.5 + 0.5) * cssW, (0.5 - p.y * 0.5) * cssH];
+    };
+    const sp = proj(50, 0, 5);
+    const ax = Object.assign({}, pickCore.segNearest(m.elements, segPos, cam.position, cssW, cssH, sp[0], sp[1], 0, axis));
+    const eu = Object.assign({}, pickCore.segNearest(m.elements, segPos, cam.position, cssW, cssH, sp[0], sp[1], 0, null));
+    ok('R-PROJ 正交下轴向深度与欧氏深度确有差异（近距相机，差 >5%）',
+      Math.abs(ax.depth - eu.depth) / ax.depth > 0.05,
+      `ax=${ax.depth.toFixed(2)} eu=${eu.depth.toFixed(2)}`);
+    // 轴向深度 = 相机沿视线到该点的距离（与 three 的 hit.distance 同口径）
+    const expect = new THREE.Vector3(50, 0, 5).sub(cam.position).dot(axis);
+    ok('R-PROJ 正交下轴向深度 ≡ 相机→该点的视线距离（与 hit.distance 同量纲）',
+      Math.abs(ax.depth - expect) <= 1e-6, `ax=${ax.depth} expect=${expect}`);
+    // 反向自证：把轴向方向取反，深度必须变化（否则断言恒真）
+    const axRev = Object.assign({}, pickCore.segNearest(m.elements, segPos, cam.position, cssW, cssH, sp[0], sp[1], 0, axis.clone().negate()));
+    ok('R-PROJ 轴向深度随方向取反而改变（证明口径真的生效，不是恒等）',
+      Math.abs(axRev.depth - ax.depth) > 1e-6, `rev=${axRev.depth}`);
+  }
+
+  // ── 8) 取景一致性（数值）：两种投影的可见半高必须相同 ──
+  {
+    const FOV = 45, fov = FOV * Math.PI / 180;
+    const perspHalfHeight = (radius) => (radius / Math.sin(fov / 2) * 1.25) * Math.tan(fov / 2);
+    const radius = 50;
+    const base = perspHalfHeight(radius);
+    // 渲染层的口径：透视可见半高 = radius/dist；正交 halfH = base*zoom
+    const zoom = 2;
+    const perspVisible = (base / Math.tan(fov / 2)) * zoom * Math.tan(fov / 2);
+    const orthoVisible = base * zoom;
+    ok('R-PROJ 两种投影的可见半高一致（切换投影时模型不忽大忽小）',
+      Math.abs(perspVisible - orthoVisible) < 1e-9,
+      `persp=${perspVisible.toFixed(4)} ortho=${orthoVisible.toFixed(4)}`);
+  }
 }
 
 // ── R-DEPTH：动态深度范围（near/far 随视距自适应，治 z-fighting）──

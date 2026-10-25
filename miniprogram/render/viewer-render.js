@@ -28,7 +28,19 @@ function createViewer(canvas, opts) {
     depthBits = gl.getParameter(gl.DEPTH_BITS) || 0;
   } catch (e) {}
 
-  const camera = new THREE.PerspectiveCamera(45, cssW / cssH, 0.01, 1e7);
+  // 透视相机的 fov 是常量：取景计算（fitView / 平移）与当前生效哪台相机无关，
+  // 所以不读 camera.fov —— 正交相机没有 fov。
+  const FOV = 45;
+  // 透视相机实例（projection==='perspective' 时生效）
+  const perspCam = new THREE.PerspectiveCamera(FOV, cssW / cssH, 0.01, 1e7);
+  // 3D 平行（正交）投影相机：与 DXF 的 2D 正交相机（下面的 ortho）是两回事，
+  // 单独一个实例 —— 2D 那台是「图纸正视」语义，3D 这台是「同一模型换投影方式」。
+  const ortho3d = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 1e7);
+  // 当前生效的 3D 相机：投影方式切换时整体换引用，
+  // 于是 applyCamera / 拾取 / 射线等所有路径共用同一套代码，不存在「一半路径还用旧相机」。
+  let camera = perspCam;
+  // 投影方式：'perspective' 透视（默认）| 'orthographic' 平行
+  let projection = 'perspective';
   // 轨道状态（球坐标，围绕 target）
   // up：本次视图的 up 覆盖（Vector3 或 null）。上/下视图中视线与世界 up(0,1,0) 平行，
   // three 的 lookAt 只能靠 1e-4 扰动兜底 ⇒ 朝向不可预期，所以这两个视图必须显式给 up。
@@ -48,7 +60,20 @@ function createViewer(canvas, opts) {
   const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -1e6, 1e6);
   let is2D = false;
   const view2d = { cx: 0, cy: 0, halfH: 100 };
+  // 3D 视图当前生效的相机：DXF 用 2D 正交（ortho）；3D 用 camera（随投影方式切换引用）
   function activeCamera() { return is2D ? ortho : camera; }
+  // 3D 视图的深度度量方向（正交口径用）：视线单位向量，方向为 **camera→target**。
+  // 缺省（null）= 欧氏距离（透视口径）。见 core/pick-core.js 的 segNearest 说明。
+  // ⚠️ 方向必须是 camera→target（不是 viewDir 的 target→camera）：
+  //    Raycaster 的 hit.distance 是沿射线方向（camera→target）量起，
+  //    而正交相机的射线原点恒在相机位置 ⇒ 轴向深度必须同向才能与之直接比较。
+  //    方向反了会把「更近」判成「更深」⇒ 遮挡剔除完全失效。
+  // 用专属 scratch 向量：_axis 被 transportUp 占用，不能借用。
+  const _depthAxis = new THREE.Vector3();
+  function depthAxis() {
+    if (is2D || projection !== 'orthographic') return null;
+    return viewDir(_depthAxis).negate();
+  }
   function updateOrtho() {
     const aspect = cssW / cssH;
     const h = Math.max(1e-6, view2d.halfH);
@@ -160,6 +185,16 @@ function createViewer(canvas, opts) {
     const dr = computeDepthRange({ dist: radius, R: modelR, target, gridExtent });
     camera.near = dr.near;
     camera.far = dr.far;
+    if (projection === 'orthographic') {
+      // 正交投影：取景由视口半高决定，与相机距离无关 ⇒ 双指缩放改 halfH 而不是 radius。
+      // 视口比例按 cssW/cssH 展开；halfH 由 currentHalfH() 统一维护（与透视同口径）。
+      const aspect = cssW / cssH;
+      const h = currentHalfH();
+      camera.left = -h * aspect; camera.right = h * aspect;
+      camera.top = h; camera.bottom = -h;
+    } else {
+      camera.aspect = cssW / cssH;
+    }
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld(true);
     dirty = true;
@@ -398,6 +433,34 @@ function createViewer(canvas, opts) {
     dirty = true;
   }
 
+  // 取景缩放系数：1 = 刚适配好；>1 = 拉远；<1 = 拉近。
+  // 两种投影共用这一个系数 ⇒ 切换投影时画面大小不变（用户的缩放手感也延续）。
+  // 透视下它体现为 orbit.radius，正交下体现为取景半高 halfH。
+  let zoomFactor = 1;
+  // 基础取景半高（未缩放）：透视可见半高。正交的 halfH = 基础值 * zoomFactor。
+  let baseHalfH = 100;
+
+  // 透视取景下的「可见半高」（世界单位）：相机距离 × tan(fov/2)。
+  // 正交投影的取景半高必须取这个值，两种投影的画面大小才一致（切换时模型不忽大忽小）。
+  function perspHalfHeight(radius) {
+    const fov = FOV * Math.PI / 180;
+    const dist = radius / Math.sin(fov / 2) * 1.25;
+    return dist * Math.tan(fov / 2);
+  }
+  // 当前取景半高（含缩放）：正交相机的 top/bottom 用它
+  // zoomFactor 语义：>1 = 拉远（看得更大范围）⇒ 可见半高**变大**。
+  // 正交下取景半高就是可见半高 ⇒ halfH = base * zoomFactor（不是除）。
+  function currentHalfH() { return Math.max(1e-6, baseHalfH * zoomFactor); }
+  // 设置缩放系数：同步到轨道状态。
+  // orbit.radius 在**两种投影下都要更新**：正交下它不决定画面大小，
+  // 但决定相机到 target 的距离 ⇒ 决定 near/far 与深度范围。
+  // 若正交下不更新，切投影时相机距离会跳变 ⇒ near/far 突变（可能裁掉模型）。
+  function applyZoomFactor() {
+    const fov = FOV * Math.PI / 180;
+    const baseDist = baseHalfH / Math.tan(fov / 2);
+    orbit.radius = baseDist * zoomFactor;
+  }
+
   function fitView(animate) {
     if (is2D) { fit2D(); return; }
     const bbox = lastModel && lastModel.bbox;
@@ -408,8 +471,10 @@ function createViewer(canvas, opts) {
     // 用包围球半径（半对角线）取景，保证任意视角下整体入画并留边距
     const radius = Math.sqrt(dx * dx + dy * dy + dz * dz) / 2 || 1;
     orbit.target.set(cx, cy, cz);
-    const fov = camera.fov * Math.PI / 180;
-    orbit.radius = radius / Math.sin(fov / 2) * 1.25;
+    // 基础取景：透视可见半高。正交取同样的 halfH ⇒ 两种投影画面大小一致。
+    baseHalfH = perspHalfHeight(radius);
+    zoomFactor = 1;   // 适配 = 重置缩放
+    applyZoomFactor(); // 写回轨道状态（radius）
     orbit.az = Math.PI / 4; orbit.el = Math.PI / 3;
     // 适配回等轴视角 ⇒ 清掉上/下视图遗留的 up 覆盖，否则朝向仍是翻转过的
     orbit.up = null;
@@ -531,7 +596,8 @@ function createViewer(canvas, opts) {
   function segNearest(px, py, i) {
     // 视点必须与 _vpM 同源：_vpM 来自 activeCamera()（2D 时为正交相机，视点随平移实时更新），
     // 此处若写死透视 camera.position，2D 下 depth（d² tie-break 与诊断用）会按错误的视点计算。
-    return pickCore.segNearest(_vpM.elements, segPos, activeCamera().position, cssW, cssH, px, py, i);
+    // depthAxis：正交投影下深度必须用轴向距离（否则遮挡剔除误判），见 pick-core 的说明。
+    return pickCore.segNearest(_vpM.elements, segPos, activeCamera().position, cssW, cssH, px, py, i, depthAxis());
   }
 
   // 遮挡面：屏幕点处射线命中的第一个实体面（世界距离）。无命中 null。仅不穿透时算。
@@ -540,7 +606,8 @@ function createViewer(canvas, opts) {
   function frontSurfaceDepth(px, py) {
     if (!solidMesh || !solidMesh.visible) return null;
     _occNdc.set((px / cssW) * 2 - 1, -(py / cssH) * 2 + 1);
-    _occRay.setFromCamera(_occNdc, camera);
+    // 射线必须用**当前生效的相机**：正交投影下用透视相机会得到错误的射线方向
+    _occRay.setFromCamera(_occNdc, activeCamera());
     let hits = [];
     try { hits = _occRay.intersectObject(solidMesh, false); } catch (e) { return null; }
     if (!hits.length) return null;
@@ -581,8 +648,12 @@ function createViewer(canvas, opts) {
     // 穿透模式不做射线求交。
     const front = (!opts.ignoreOcclusion && solidMesh && solidMesh.visible && !is2D)
       ? frontSurfaceDepth(px, py) : null;
+    // 深度口径随投影方式变化：正交下 front（hit.distance）是轴向距离，
+    // 边的深度也必须用轴向距离，否则两者不同量纲 ⇒ 遮挡剔除会误判。
+    const axis = depthAxis();
+    const o2 = axis ? Object.assign({}, opts, { depthAxis: axis }) : opts;
     return pickCore.pickEdgeDetail(_vpM.elements, activeCamera().position, cssW, cssH,
-      segPos, segEdgeId, segCount, px, py, front, orbit.radius, opts);
+      segPos, segEdgeId, segCount, px, py, front, orbit.radius, o2);
   }
 
   function pickEdge(px, py, o) {
@@ -651,7 +722,8 @@ function createViewer(canvas, opts) {
   function pickFace(px, py) {
     if (!solidMesh) return null;
     _ndc.set((px / cssW) * 2 - 1, -(py / cssH) * 2 + 1);
-    _ray.setFromCamera(_ndc, camera);
+    // 射线用当前生效的相机（正交投影下透视相机会给出错误的射线方向）
+    _ray.setFromCamera(_ndc, activeCamera());
     let hits = [];
     try { hits = _ray.intersectObject(solidMesh, false); } catch (e) { hits = []; }
     if (!hits.length) return null;
@@ -685,6 +757,32 @@ function createViewer(canvas, opts) {
     dark: { bg: 0x0b1220, mesh: 0x9fb3c8, edge: 0x7dd3fc, gridMain: 0x2a3a5c, gridSub: 0x16223a },
     light: { bg: 0xf2f5fb, mesh: 0x8ea3bd, edge: 0x1d4ed8, gridMain: 0xb9c6da, gridSub: 0xd9e2f0 },
   };
+
+  // 切换 3D 投影方式：透视 / 平行（正交）。
+  // DXF（2D）没有这个概念 ⇒ 直接忽略（页面也不给 DXF 显示这个按钮）。
+  function setProjection(kind) {
+    if (is2D) return projection;
+    const next = kind === 'orthographic' ? 'orthographic' : 'perspective';
+    if (next === projection) return projection;
+    projection = next;
+    // 换相机引用：两种投影共用同一套相机路径（position/up/lookAt/near/far），
+    // 差别只在投影矩阵参数（fov+aspect vs left/right/top/bottom）。
+    camera = next === 'orthographic' ? ortho3d : perspCam;
+    // 两种投影的取景口径不同（透视靠 fov+视距，正交靠取景半高）⇒ 各自算好再切，
+    // 不能只换相机类型，否则画面会突然变大/变小或跑出视野。
+    // 缩放系数 zoomFactor 跨投影保持 ⇒ 用户的手感与画面大小都延续。
+    const bbox = lastModel && lastModel.bbox;
+    if (bbox) {
+      const min = bbox.min || [0, 0, 0], max = bbox.max || [0, 0, 0];
+      const dx = (max[0] - min[0]) || 1, dy = (max[1] - min[1]) || 1, dz = (max[2] - min[2]) || 1;
+      const radius = Math.sqrt(dx * dx + dy * dy + dz * dz) / 2 || 1;
+      baseHalfH = perspHalfHeight(radius);
+    }
+    applyZoomFactor();
+    applyCamera();
+    dirty = true;
+    return projection;
+  }
 
   function setTheme(t) {
     theme = t === 'light' ? 'light' : 'dark';
@@ -821,7 +919,9 @@ function createViewer(canvas, opts) {
       const dnew = Math.hypot(touches[0].x - touches[1].x, touches[0].y - touches[1].y);
       if (dold > 0) {
         const scale = dold / dnew;
-        orbit.radius = Math.max(orbit.radius * scale, 0.02);
+        // 缩放统一走 zoomFactor（跨投影一致）：透视下它体现为 radius，正交下为 halfH。
+        zoomFactor = Math.max(zoomFactor * scale, 1e-4);
+        applyZoomFactor();
       }
       // 双指中点平移
       const ox = (lastTouches[0].x + lastTouches[1].x) / 2;
@@ -839,9 +939,15 @@ function createViewer(canvas, opts) {
   function panBy(dx, dy) {
     // 在相机平面内平移 target（与相机移动方向相反）
     const dist = orbit.radius;
-    const worldPerPx = 2 * Math.tan(camera.fov * Math.PI / 360) * dist / cssH;
-    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
-    const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+    // 每像素对应的世界长度：
+    //   透视 ⇒ 由 fov 与视距决定（worldPerPx 随距离变化）
+    //   正交 ⇒ 由取景半高决定（与视距无关：正交投影没有近大远小）
+    const worldPerPx = projection === 'orthographic'
+      ? (2 * currentHalfH() / cssH)
+      : (2 * Math.tan(FOV * Math.PI / 360) * dist / cssH);
+    const cam = activeCamera();
+    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
     orbit.target.addScaledVector(right, -dx * worldPerPx);
     orbit.target.addScaledVector(up, dy * worldPerPx);
   }
@@ -851,20 +957,24 @@ function createViewer(canvas, opts) {
     canvas.width = Math.floor(w * dpr);
     canvas.height = Math.floor(h * dpr);
     renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-    if (is2D) updateOrtho(); else applyCamera();
+    if (is2D) { updateOrtho(); }
+    else {
+      applyCamera();   // 视口比例（透视 aspect / 正交 left-right-top-bottom）都在 applyCamera 里
+    }
   }
 
   function getInfo() {
+    // 读**生效相机**的 near/far：正交模式下透视相机的值没有意义（会误导诊断）
+    const cam = activeCamera();
     return {
       triangleCount: lastModel && lastModel.measures ? lastModel.measures.triangleCount : 0,
       positionCount: lastModel && lastModel.measures ? lastModel.measures.positionCount : 0,
       edgeCount: edgeMeta.length,
+      projection,
       depth: Object.assign(
-        { near: camera.near, far: camera.far, bits: depthBits, modelR, gridExtent },
-        camera.near > 0
-          ? { ratio: camera.far / camera.near, dist: orbit.radius }
+        { near: cam.near, far: cam.far, bits: depthBits, modelR, gridExtent },
+        cam.near > 0
+          ? { ratio: cam.far / cam.near, dist: orbit.radius }
           : {}
       ),
     };
@@ -971,9 +1081,10 @@ function createViewer(canvas, opts) {
           info.first9 = Array.prototype.slice.call(arr.slice(0, 9));
         }
       }
-      info.camPos = [camera.position.x, camera.position.y, camera.position.z];
+      info.camPos = (() => { const c = activeCamera().position; return [c.x, c.y, c.z]; })();
       info.camTarget = [orbit.target.x, orbit.target.y, orbit.target.z];
       info.camRadius = orbit.radius;
+      info.projection = projection;
     } catch (e) { info.statsErr = String((e && e.message) || e); }
     return info;
   }
@@ -1010,6 +1121,8 @@ function createViewer(canvas, opts) {
 
   return {
     setModel, setDXF, setMode, setView, fitView, setGrid, setTheme,
+    setProjection,
+    getProjection: () => projection,
     pickEdge, clearPick, pickFace, clearPickFace, edgeMidScreen, setHighlightFace,
     pickEdgeDetail, setPickOptions, getPickOptions, setHighlightEdge,
     edgeRange, edgePointScreen,
@@ -1021,7 +1134,11 @@ function createViewer(canvas, opts) {
 getOrbitRadius() { return orbit.radius; },
     // 按倍数拉远/拉近（自动化多视角量测用；用户侧走双指缩放）
     zoomBy(k) {
-      if (!is2D && k > 0) { orbit.radius = Math.max(orbit.radius * k, 0.02); applyCamera(); }
+      if (!is2D && k > 0) {
+        zoomFactor = Math.max(zoomFactor * k, 1e-4);
+        applyZoomFactor();
+        applyCamera();
+      }
       return orbit.radius;
     },
     // ── 自动化诊断用的只读探针（自动化要复刻「旧实现」做对照，故必须能取到
