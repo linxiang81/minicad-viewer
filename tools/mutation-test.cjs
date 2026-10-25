@@ -355,6 +355,35 @@ const MUTATIONS = [
     to: '    _ray.setFromCamera(_ndc, camera);\n    let hits = [];\n    try { hits = _ray.intersectObject(solidMesh, false); } catch (e) { hits = []; }\n    if (!hits.length) return null;\n    const hit = hits[0];\n    const f = faceOfTriangle(hit.faceIndex);\n    // STL/glTF 无 OCCT 面：合成伪面（无面片可高亮，faceIndex 仍是 -1）',
     expect: ['R-PROJ 全部 setFromCamera 调用点都用生效相机'],
   },
+  {
+    id: 'M41-probe-no-initial-pick',
+    file: 'miniprogram/pages/viewer/index.js',
+    // 回归：进入探选态（就绪）时**不**做初始探选。
+    // 退化后果：按住不动就绪后什么都不发生 —— 屏幕无候选高亮，
+    // _probeLastEdge/_probeLastFace 为空 ⇒ 抬手时回落链只能退到
+    // 「进入探选前已选中的那条」⇒ 用户必须先挪一下手才选得中。
+    from: '      // 就绪瞬间**立刻**做一次探选（不等手指移动）。\n      this._requestInitialProbePick();',
+    to: '      // 就绪瞬间不做初始探选（退化）',
+    expect: ['R-PROBE 就绪（probing）时立刻提交一次探选（不等手指移动）'],
+  },
+  {
+    id: 'M42-probe-initial-pick-uses-start-point',
+    file: 'miniprogram/pages/viewer/index.js',
+    // 初始探选取**按下点**而不是当前手指位置：
+    // 用户在预备期（0.6s 内）手指已经挪开，就绪后探选仍打在原处 ⇒ 候选错位。
+    from: '    const p = this.probe.getLastPoint();\n    const x = p.x, y = p.y;',
+    to: '    const x = this.touchStart ? this.touchStart.x : 0;\n    const y = this.touchStart ? this.touchStart.y : 0;',
+    expect: ['R-PROBE 初始探选取状态机记录的当前手指位置（getLastPoint）'],
+  },
+  {
+    id: 'M43-probe-arming-does-not-track-point',
+    file: 'miniprogram/core/probe-select.js',
+    // 预备期不更新 lastX/lastY ⇒ getLastPoint() 永远给按下点
+    // ⇒ 初始探选落在按下点而不是手指实际位置。
+    from: '      // 预备期也要记住**当前**手指位置（不只是按下点）。\n      // 为什么：就绪瞬间要立刻做一次探选，用的是当时的实际手指位置；\n      // 若这里不更新，getLastPoint() 只会给出按下点 ⇒ 探选打在偏掉的位置上。\n      lastX = x; lastY = y;',
+    to: '      // 预备期不记录当前位置（退化）',
+    expect: ['R-PROBE 预备期移动后 getLastPoint 反映最新手指位置（初始探选才准）'],
+  },
 ];
 
 function sh(cmd, args, cwd) {

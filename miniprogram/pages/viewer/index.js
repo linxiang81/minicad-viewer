@@ -866,7 +866,34 @@ Page({
       // ⚠️ 只关面板，**不动画面上的选中高亮** —— 高亮是「已选中的东西」，
       //    抬手时才决定去留（未命中会清掉，见 _commitProbePick）。
       this.clearPanel();
+      // 就绪瞬间**立刻**做一次探选（不等手指移动）。
+      this._requestInitialProbePick();
     }
+  },
+
+  // 就绪瞬间立刻做一次探选。
+  //
+  // 为什么必须立刻做：
+  //   探选的语义是「手指按住的位置就是当前候选」。若只在 touchmove 位移
+  //   累计超 4px（PICK_STEP）时才触发拾取，那么「按住不动」这个最自然的
+  //   操作在就绪后**什么都不发生**：
+  //     ① 屏幕上没有候选高亮（用户不知道按住之后到底选中了什么）；
+  //     ② 抬手时 _probeLastEdge/_probeLastFace 仍是空的 ⇒ 回落链里没有
+  //        「最近命中的候选」，只能退到「进入探选前已选中的那条」。
+  //   ⇒ 用户必须先挪一下手才选得中（真机反馈）。
+  //
+  // 走渲染层的 requestProbePick（而不是直接拾取）：
+  //   帧节流（每帧至多一次）与「只算不落」的候选高亮逻辑都在渲染层那条
+  //   路径上，走同一条 ⇒ 初始候选与滑动中的候选口径完全一致。
+  _requestInitialProbePick() {
+    if (!this.viewer || !this.data.ready) return;
+    if (!this.viewer.requestProbePick) return;
+    // 用状态机记下的**当前**手指位置（预备期也在更新），不是按下点。
+    const p = this.probe.getLastPoint();
+    const x = p.x, y = p.y;
+    // 环要跟着「实际探选的位置」走，否则环在按下点、候选在手指处，二者对不上。
+    this.setData({ probeX: x, probeY: y });
+    this.viewer.requestProbePick({ x, y, kind: this.data.measureKind });
   },
   _onProbeProgress(p) {
     // 只更新进度字段：整页 setData 会把 canvas 之外的都重算，代价高

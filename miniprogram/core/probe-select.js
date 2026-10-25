@@ -74,6 +74,10 @@ function createProbeSelector(opts) {
         reset();
         return 'aborted';
       }
+      // 预备期也要记住**当前**手指位置（不只是按下点）。
+      // 为什么：就绪瞬间要立刻做一次探选，用的是当时的实际手指位置；
+      // 若这里不更新，getLastPoint() 只会给出按下点 ⇒ 探选打在偏掉的位置上。
+      lastX = x; lastY = y;
       return null;
     }
     // 探选期：增量位移（相对**上一次** move），并把增量累积到 pendingTravel。

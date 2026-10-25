@@ -1827,6 +1827,94 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     'edge/face guard missing');
   ok('R-PROBE 探选不适用于 DXF 与 lite 档',
     !!enabledBody && enabledBody.indexOf("'dxf'") >= 0 && enabledBody.indexOf('liteMode') >= 0, 'missing guards');
+
+  // ── 回归：进入探选态（就绪）后必须**立刻**做一次探选（真机反馈）──
+  // 根因：候选拾取原本只挂在 touchmove 上，且要位移累计超 PICK_STEP(4px)
+  //       才会触发。于是「按住不动 0.6 秒就绪」这个最自然的操作**什么都不发生**：
+  //         ① 屏幕上没有候选高亮；
+  //         ② _probeLastEdge/_probeLastFace 始终为空 ⇒ 抬手时回落链里没有
+  //            「最近命中的候选」，只能退到「进入探选前已选中的那条」。
+  //       ⇒ 用户必须先挪一下手才选得中（真机反馈：选面时手指就在面上，
+  //          松手却没选上）。
+  // 修复：状态机一进入 probing，页面立刻用**当前手指位置**提交一次探选。
+  {
+    // ① 源码结构：_onProbeState 的 probing 分支里必须有初始探选调用
+    const stateBody2 = methodBody(pageSrc, '_onProbeState');
+    const pi2 = stateBody2 ? stateBody2.indexOf("'probing'") : -1;
+    const probingBlk2 = pi2 >= 0 ? blockBody(stateBody2, pi2) : null;
+    ok('R-PROBE _onProbeState 的 probing 分支可提取（判据前提）',
+      !!probingBlk2, 'no probing branch');
+    ok('R-PROBE 就绪（probing）时立刻提交一次探选（不等手指移动）',
+      !!probingBlk2 && /_requestInitialProbePick\s*\(/.test(stripComments(probingBlk2)),
+      'no initial probe pick in probing branch');
+
+    // ② 初始探选取的是**当前**手指位置，不是按下点
+    const initBody = methodBody(pageSrc, '_requestInitialProbePick');
+    ok('R-PROBE _requestInitialProbePick 存在（提取器未失配）',
+      !!initBody && initBody.indexOf('_requestInitialProbePick') === 0,
+      initBody ? 'ok' : 'not found');
+    ok('R-PROBE 初始探选取状态机记录的当前手指位置（getLastPoint）',
+      !!initBody && /getLastPoint\s*\(\s*\)/.test(stripComments(initBody)),
+      'no getLastPoint');
+
+    // ③ 运行时行为：状态机预备期移动后，getLastPoint 必须是**最新**位置
+    //    （否则初始探选会打在按下点上，而不是手指实际所在处）。
+    {
+      const p = createProbeSelector({});
+      p.begin(100, 100, 1000);
+      p.move(103, 107, 1100);          // 预备期内手指挪了（未超抖动预算）
+      const lp = p.getLastPoint();
+      ok('R-PROBE 预备期移动后 getLastPoint 反映最新手指位置（初始探选才准）',
+        lp.x === 103 && lp.y === 107, JSON.stringify(lp));
+      // 超抖动预算会 abort，此时位置应复位（状态机整体回到 idle）
+      const p2 = createProbeSelector({});
+      p2.begin(100, 100, 1000);
+      p2.move(200, 100, 1100);         // 超预算 ⇒ aborted
+      ok('R-PROBE 预备期超抖动预算后状态回到 idle（位置不残留）',
+        p2.getState() === 'idle', p2.getState());
+    }
+
+    // ④ 运行时行为：_requestInitialProbePick 必须真的提交一次探选，
+    //    且用的是当前手指位置。这里把页面方法体编译出来、配替身 viewer，
+    //    直接跑真实场景（比 regex 抗失明）。
+    (function () {
+      if (!initBody) { ok('R-PROBE 初始探选行为验证（取不到方法体）', false, 'no body'); return; }
+      const fnBody = initBody.slice(initBody.indexOf('{') + 1, initBody.lastIndexOf('}'));
+      let initFn;
+      // ⚠️ 形参名不能与函数体里的局部变量重名（方法体里有 const x / const y），
+      //    否则 new Function 直接抛「already been declared」⇒ 断言变成恒红。
+      //    用 __x/__y 这种不可能撞名的名字。
+      try { initFn = new Function('__x', '__y', fnBody); } catch (e) {
+        ok('R-PROBE 初始探选行为验证（方法体可编译）', false, String(e && e.message)); return;
+      }
+      const jobs = [];
+      const ctx = {
+        data: { ready: true, measureKind: 'face' },
+        probe: { getLastPoint: () => ({ x: 42, y: 77 }) },
+        viewer: {
+          requestProbePick: (j) => jobs.push(j),
+        },
+        setData: (d) => { ctx._d = Object.assign(ctx._d || {}, d); },
+      };
+      initFn.call(ctx, 42, 77);
+      ok('R-PROBE 就绪瞬间会提交一次探选任务（不是等 move）',
+        jobs.length === 1, 'jobs=' + jobs.length);
+      ok('R-PROBE 初始探选用的是当前手指位置',
+        jobs.length === 1 && jobs[0].x === 42 && jobs[0].y === 77, JSON.stringify(jobs[0]));
+      ok('R-PROBE 初始探选带上了测量档类型（边/面）',
+        jobs.length === 1 && jobs[0].kind === 'face', JSON.stringify(jobs[0]));
+      // 未就绪（模型还没加载好）时不得提交
+      const jobs2 = [];
+      const ctx2 = {
+        data: { ready: false, measureKind: 'face' },
+        probe: { getLastPoint: () => ({ x: 1, y: 2 }) },
+        viewer: { requestProbePick: (j) => jobs2.push(j) },
+        setData: () => {},
+      };
+      initFn.call(ctx2, 1, 2);
+      ok('R-PROBE 模型未就绪时不提交初始探选', jobs2.length === 0, 'jobs=' + jobs2.length);
+    })();
+  }
 }
 
 // ── R-B8：只跑到 measure 的诊断实验（量化 §1.17 在真实文件上的收益）──
