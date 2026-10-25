@@ -87,3 +87,36 @@
 .gtitle { color: var(--fg); font-size: 34rpx; font-weight: 700; margin-bottom: 6rpx; }
 .grow { color: var(--fg-dim); font-size: 27rpx; line-height: 1.6; }
 .gok { align-self: center; margin-top: 16rpx; background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* 探选预备进度环（按住不动 → 扫选边/面）。
+   叠在 canvas 上、跟随手指位置。
+   ⚠️ pointer-events:none 是硬要求：环若接收触摸事件，会把 canvas 的
+      touchstart/touchmove 吃掉，探选与旋转就全废了。 */
+.probe-ring {
+  position: absolute; z-index: 16;
+  width: 88rpx; height: 88rpx;
+  margin-left: -44rpx; margin-top: -44rpx;   /* 居中到手指点 */
+  pointer-events: none;
+}
+.probe-ring-track {
+  position: absolute; inset: 0; border-radius: 50%;
+  border: 4rpx solid var(--border);
+}
+/* 进度弧：只有两片 border（top/right）可见，旋转即成进度指示。
+   刻意不用 canvas 二次绘制 —— 会与 WebGL canvas 争 GPU。 */
+.probe-ring-arc {
+  position: absolute; inset: 0; border-radius: 50%;
+  border: 4rpx solid transparent;
+  border-top-color: var(--accent);
+  border-right-color: var(--accent);
+  transition: transform 0.06s linear;
+}
+.probe-ring-dot {
+  position: absolute; left: 50%; top: 50%;
+  width: 12rpx; height: 12rpx; margin-left: -6rpx; margin-top: -6rpx;
+  border-radius: 50%; background: var(--accent);
+  opacity: 0.55;
+}
+/* 就绪（600ms 走满）：环变实、圆点更显眼 —— 告诉用户「现在可以动了」 */
+.probe-ring.ready .probe-ring-arc { border-top-color: var(--accent); border-right-color: var(--accent); }
+.probe-ring.ready .probe-ring-dot { opacity: 1; width: 16rpx; height: 16rpx; margin-left: -8rpx; margin-top: -8rpx; }

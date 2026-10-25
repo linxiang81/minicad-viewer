@@ -22,6 +22,16 @@
     <view wx:if="{{verBadge}}" class="verbadge {{verBadge.tone}}">{{verBadge.text}}</view>
   </view>
 
+  <!-- 探选预备进度：手指位置的环形指示。
+       pointer-events:none（wxss 里设）⇒ 不挡 canvas 的触摸。
+       进度随 600ms 走满；就绪后 probeReady=true ⇒ 环常亮。 -->
+  <view wx:if="{{probeActive}}" class="probe-ring {{probeReady ? 'ready' : ''}}"
+        style="left:{{probeX}}px; top:{{probeY}}px;">
+    <view class="probe-ring-track"></view>
+    <view class="probe-ring-arc" style="transform: rotate({{probeProgress * 360}}deg);"></view>
+    <view class="probe-ring-dot"></view>
+  </view>
+
   <!-- 加载/进度 -->
   <view wx:if="{{loading}}" class="overlay">
     <view class="spin"></view>
@@ -133,6 +143,7 @@
       <view class="grow">· 单指拖动旋转，双指捏合缩放 / 平移</view>
       <view class="grow">· 底部「着色」「前视」等按钮单击循环切换</view>
       <view class="grow">· 「适配」缩放到全窗口，「测量」按钮循环选边 / 选面 / 测距</view>
+      <view class="grow">· 选边 / 选面时，按住不动 0.6 秒后可滑动扫选，抬手确认</view>
       <view class="grow">· 「信息」查看体积 / 表面积 / 外形尺寸</view>
       <view class="grow">· 「网格 / 单位 / 适配」按需切换</view>
       <view class="tbtn gok" bindtap="dismissGuide">知道了</view>

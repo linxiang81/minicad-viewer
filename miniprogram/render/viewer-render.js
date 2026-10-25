@@ -99,6 +99,16 @@ function createViewer(canvas, opts) {
   let selectedFace = -1;
   let faceOverlay = null;
   let faces = [];
+  // ── 探选候选（与「选中」并列的第二套高亮）──
+  // 为什么要两套：探选期显示的是「当前手指下能选中的那个」，抬手后才变成
+  // 真正的选中。两者样式必须一眼可分（候选淡、选中实），否则用户不知道
+  // 「我现在看到的是候选还是已经选中了」。
+  // ⚠️ 候选对象**不得**写 selectedEdge/selectedFace：那会把已选中的样式
+  //    覆盖掉（用户已选的边会突然变成淡色）。
+  let candidateLines = null;
+  let candidateFaceOverlay = null;
+  let candidateEdge = -1;
+  let candidateFace = -1;
   let dirty = true;
   let lastModel = null;
   let lastMode = 'shaded';
@@ -315,6 +325,127 @@ function createViewer(canvas, opts) {
     dirty = true;
   }
 
+  // ── 探选候选高亮（淡色，与「选中」并列）──
+  // 边：主题色 + 半透明。刻意用「主题色 + 半透明」而不是「红色 + 调暗」
+  // 来区分：选中是醒目红，候选是模型本色系的淡影，扫过时能看清是哪条边
+  // 又不会盖住模型。
+  function buildCandidateLines() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: THEMES[theme].edge, depthTest: false, transparent: true, opacity: 0.55,
+    });
+    const lines = new THREE.LineSegments(g, mat);
+    // renderOrder 落在「选中高亮(999)」与「选中面片(998)」之下
+    lines.renderOrder = 997;
+    lines.visible = false;
+    lines.frustumCulled = false;
+    meshGroup.add(lines);
+    return lines;
+  }
+
+  // 候选边：写法与 setHighlightEdge 一致（容量缓冲 + drawRange），但用**自己**
+  // 的 BufferAttribute —— 与选中高亮抢同一个 attribute 会互相覆盖。
+  function setCandidateEdge(edgeIndex) {
+    candidateEdge = edgeIndex;
+    if (!candidateLines) {
+      if (edgeIndex < 0) return;
+      candidateLines = buildCandidateLines();
+    }
+    if (edgeIndex < 0 || !entRange || !segPos || edgeIndex * 2 + 1 >= entRange.length) {
+      candidateLines.visible = false;
+      if (candidateLines.geometry.setDrawRange) candidateLines.geometry.setDrawRange(0, 0);
+      dirty = true;
+      return;
+    }
+    if (!edgeLines) ensureEdgeLines(); // 候选边同样需要边数据
+    const start = entRange[edgeIndex * 2];
+    const count = entRange[edgeIndex * 2 + 1];
+    if (count <= 0) {
+      candidateLines.visible = false;
+      if (candidateLines.geometry.setDrawRange) candidateLines.geometry.setDrawRange(0, 0);
+      dirty = true;
+      return;
+    }
+    const need = count * 6;
+    let attr = candidateLines.geometry.getAttribute('position');
+    if (!attr || attr.array.length < need) {
+      const cap = Math.max(need, Math.ceil(need * 1.5 / 6) * 6);
+      attr = new THREE.BufferAttribute(new Float32Array(cap), 3);
+      attr.usage = THREE.DynamicDrawUsage;
+      candidateLines.geometry.setAttribute('position', attr);
+    }
+    const arr = attr.array;
+    for (let j = 0; j < count; j++) {
+      const s = (start + j) * 6;
+      arr[j * 6 + 0] = segPos[s]; arr[j * 6 + 1] = segPos[s + 1]; arr[j * 6 + 2] = segPos[s + 2];
+      arr[j * 6 + 3] = segPos[s + 3]; arr[j * 6 + 4] = segPos[s + 4]; arr[j * 6 + 5] = segPos[s + 5];
+    }
+    attr.needsUpdate = true;
+    if (candidateLines.geometry.setDrawRange) candidateLines.geometry.setDrawRange(0, count * 2);
+    else candidateLines.geometry.setAttribute('position', new THREE.BufferAttribute(arr.slice(0, need), 3));
+    candidateLines.visible = true;
+    dirty = true;
+  }
+
+  // 候选面：与 setHighlightFace 同样式但更淡（0.28 vs 0.55），且**同面不重建**
+  // —— 探选期每帧都可能拾取到同一个面，每次重建 BufferGeometry 会造成 GC 压力。
+  function setCandidateFace(faceIndex) {
+    if (faceIndex === candidateFace && faceIndex >= 0) { dirty = true; return; }
+    candidateFace = faceIndex;
+    if (!solidMesh || !lastModel) return;
+    const f = faces[faceIndex];
+    if (!f || f.triCount <= 0) {
+      if (candidateFaceOverlay) candidateFaceOverlay.visible = false;
+      dirty = true;
+      return;
+    }
+    const src = solidMesh.geometry;
+    const posAttr = src.getAttribute('position');
+    const idxAttr = src.getIndex();
+    const triCount = f.triCount / 3;
+    const pos = new Float32Array(triCount * 9);
+    const ind = new Uint32Array(triCount * 3);
+    for (let t = 0; t < triCount; t++) {
+      for (let k = 0; k < 3; k++) {
+        const gi = idxAttr.getX(f.triStart + t * 3 + k);
+        pos[(t * 3 + k) * 3 + 0] = posAttr.getX(gi);
+        pos[(t * 3 + k) * 3 + 1] = posAttr.getY(gi);
+        pos[(t * 3 + k) * 3 + 2] = posAttr.getZ(gi);
+        ind[t * 3 + k] = t * 3 + k;
+      }
+    }
+    if (!candidateFaceOverlay) {
+      const g = new THREE.BufferGeometry();
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffb020, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthTest: true,
+      });
+      candidateFaceOverlay = new THREE.Mesh(g, mat);
+      candidateFaceOverlay.renderOrder = 997;
+      meshGroup.add(candidateFaceOverlay);
+    }
+    candidateFaceOverlay.geometry.dispose();
+    const ng = new THREE.BufferGeometry();
+    ng.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    ng.setIndex(new THREE.BufferAttribute(ind, 1));
+    ng.computeVertexNormals();
+    candidateFaceOverlay.geometry = ng;
+    candidateFaceOverlay.visible = true;
+    dirty = true;
+  }
+
+  // 清除候选（抬手 / 退出探选 / 模型重载）
+  function clearCandidate() {
+    candidateEdge = -1;
+    candidateFace = -1;
+    if (candidateLines) {
+      candidateLines.visible = false;
+      if (candidateLines.geometry.setDrawRange) candidateLines.geometry.setDrawRange(0, 0);
+    }
+    if (candidateFaceOverlay) candidateFaceOverlay.visible = false;
+    dirty = true;
+  }
+
   function setModel(parsed) {
     lastModel = parsed;
     is2D = false;
@@ -328,6 +459,8 @@ function createViewer(canvas, opts) {
     selectedEdge = -1;
     selectedFace = -1;
     setHighlightEdge(-1);
+    // 模型重载 ⇒ 旧的候选边/面已无意义（索引指向旧几何）
+    clearCandidate();
 
     solidMesh = buildSolid(parsed.mesh);
     edgeMeta = parsed.edges || [];
@@ -353,6 +486,9 @@ function createViewer(canvas, opts) {
     if (faceOverlay) { meshGroup.remove(faceOverlay); faceOverlay.geometry.dispose(); faceOverlay.material.dispose(); faceOverlay = null; }
     pendingEdgeData = null;
     segPos = null; segEdgeId = null; segCount = 0; entRange = null;
+    // 3D 资源被清掉 ⇒ 候选面片（挂在 meshGroup 上但引用旧几何）也要清
+    if (candidateFaceOverlay) { candidateFaceOverlay.visible = false; }
+    candidateEdge = -1; candidateFace = -1;
   }
 
   function setDXF(parsed) {
@@ -591,6 +727,16 @@ function createViewer(canvas, opts) {
     setHighlightEdge(r.edgeIndex);
     return r.edgeIndex;
   }
+
+  // 探选用：**只算不落高亮**的边拾取。
+  // 为什么不能直接用 pickEdge：它内部会调 setHighlightEdge，把结果写进
+  // 「选中高亮」那套对象 —— 探选期会覆盖用户已选中的边的样式（会突然变淡）。
+  function pickEdgeAt(px, py, o) {
+    const r = pickEdgeDetail(px, py, o);
+    if (!r) return -1;
+    return r.edgeIndex;
+  }
+
   function clearPick() { selectedEdge = -1; setHighlightEdge(-1); clearPickFace(); }
 
   // ── 面拾取（射线 → 三角面 → OCCT 面）──
@@ -676,6 +822,34 @@ function createViewer(canvas, opts) {
     };
   }
 
+  // 探选用：**只算不落高亮**的面拾取。
+  // 与 pickEdgeAt 同理：pickFace 内部会 setHighlightFace，会覆盖已选中的面片。
+  function pickFaceAt(px, py) {
+    if (!solidMesh) return null;
+    _ndc.set((px / cssW) * 2 - 1, -(py / cssH) * 2 + 1);
+    _ray.setFromCamera(_ndc, camera);
+    let hits = [];
+    try { hits = _ray.intersectObject(solidMesh, false); } catch (e) { hits = []; }
+    if (!hits.length) return null;
+    const hit = hits[0];
+    const f = faceOfTriangle(hit.faceIndex);
+    // STL/glTF 无 OCCT 面：合成伪面（无面片可高亮，faceIndex 仍是 -1）
+    if (!f) {
+      return {
+        faceIndex: -1,
+        point: [hit.point.x, hit.point.y, hit.point.z],
+        distance: hit.distance,
+        face: { index: -1, area: null, surfaceType: 'triangle', triStart: hit.faceIndex * 3, triCount: 3 },
+      };
+    }
+    return {
+      faceIndex: f.index,
+      point: [hit.point.x, hit.point.y, hit.point.z],
+      distance: hit.distance,
+      face: f,
+    };
+  }
+
   // ── 两点测距可视化（连线 + 端点标记）──
   let measureLine = null;
   let measureMarkers = null;
@@ -693,6 +867,7 @@ function createViewer(canvas, opts) {
     scene.background = new THREE.Color(c.bg);
     if (solidMesh) solidMesh.material.color.setHex(c.mesh);
     if (edgeLines) edgeLines.material.color.setHex(c.edge);
+    if (candidateLines) candidateLines.material.color.setHex(c.edge);
     // GridHelper 颜色烘焙在顶点色里 → 重建
     if (grid) {
       scene.remove(grid);
@@ -836,6 +1011,31 @@ function createViewer(canvas, opts) {
   function touchEnd(touches) {
     lastTouches = touches && touches.length ? touches.map((t) => ({ x: t.x, y: t.y })) : null;
   }
+  // 重置手势锚点：探选态下我们**不**把 touchMove 转发进来（否则会旋转），
+  // 于是 lastTouches 会停留在按下时刻。等探选结束、用户下一次拖动时，
+  // 第一帧的 dx/dy 会是「按下点 → 当前点」的巨大差值 ⇒ 画面猛地跳一下。
+  // 进入探选态时调用一次即可把锚点对齐到当前手指位置。
+  function resetTouchAnchor(touches) {
+    if (touches && touches.length) lastTouches = touches.map((t) => ({ x: t.x, y: t.y }));
+    else lastTouches = null;
+  }
+
+  // ── 探选拾取：帧节流钩子 ──
+  // 边拾取是 O(N) 全量扫描（7.5 万线段单次 ~60ms，见 tools/pick-node-test.mjs），
+  // 绝不能每个 touchmove 都跑。这里做「覆盖式队列 + 每帧至多一次」：
+  //   requestProbePick → 覆盖 pending（只留最新位置）
+  //   frame() 里取出并调用 handler（每帧最多 1 次）
+  // 页面层再叠加「4px 位移阈值 + 同位置缓存」，三重限流。
+  let probePickPending = null;
+  let probePickHandler = null;
+  function requestProbePick(job) {
+    // 覆盖式：只保留最新一次，避免积压导致高亮滞后越久越久
+    probePickPending = job;
+  }
+  function setProbePickHandler(fn) {
+    probePickHandler = typeof fn === 'function' ? fn : null;
+    if (!fn) probePickPending = null;
+  }
   function panBy(dx, dy) {
     // 在相机平面内平移 target（与相机移动方向相反）
     const dist = orbit.radius;
@@ -887,6 +1087,15 @@ function createViewer(canvas, opts) {
   }
   function frame() {
     if (disposed) return;
+    // 探选拾取：每帧至多执行一次，且放在 render 之前 —— 拾取结果会置脏
+    // （setCandidateEdge/Face 里 dirty=true），这样同一帧就能把新候选画出来，
+    // 不会晚一帧。
+    if (probePickPending && probePickHandler) {
+      const job = probePickPending;
+      probePickPending = null;
+      try { probePickHandler(job); }
+      catch (e) { renderErr = renderErr || String((e && e.message) || e); }
+    }
     if (dirty) {
       try { renderer.render(scene, activeCamera()); }
       catch (e) { renderErr = renderErr || String((e && e.message) || e); }
@@ -991,7 +1200,9 @@ function createViewer(canvas, opts) {
     release(solidMesh, meshGroup); solidMesh = null;
     release(edgeLines, meshGroup); edgeLines = null;
     release(highlightLines, meshGroup); highlightLines = null;
+    release(candidateLines, meshGroup); candidateLines = null;
     release(faceOverlay, meshGroup); faceOverlay = null;
+    release(candidateFaceOverlay, meshGroup); candidateFaceOverlay = null;
     release(measureLine, meshGroup); measureLine = null;
     release(measureMarkers, meshGroup); measureMarkers = null;
     release(grid, scene); grid = null;
@@ -1006,6 +1217,10 @@ function createViewer(canvas, opts) {
     gridExtent = null;
     is2D = false;
     faces = [];
+    candidateEdge = -1; candidateFace = -1;
+    // 释放探选拾取钩子：页面若已卸载，handler 里的 setData 会打到已销毁的页面
+    probePickHandler = null;
+    probePickPending = null;
   }
 
   return {
@@ -1013,6 +1228,10 @@ function createViewer(canvas, opts) {
     pickEdge, clearPick, pickFace, clearPickFace, edgeMidScreen, setHighlightFace,
     pickEdgeDetail, setPickOptions, getPickOptions, setHighlightEdge,
     edgeRange, edgePointScreen,
+    // ── 探选：只算不落的拾取 + 淡色候选高亮 + 帧节流钩子 ──
+    pickEdgeAt, pickFaceAt,
+    setCandidateEdge, setCandidateFace, clearCandidate,
+    requestProbePick, setProbePickHandler, resetTouchAnchor,
     // 诊断：某个屏幕点的射线是否命中实体面、命中深度是多少（无命中返回 null）
     frontSurfaceProbe(px, py) {
       const d = frontSurfaceDepth(px, py);

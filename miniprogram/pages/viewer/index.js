@@ -3,6 +3,7 @@ const { createViewer } = require('../../render/viewer-render');
 const { createBridge } = require('../../core/worker-bridge');
 const { createReadyBridge } = require('../../core/bridge-factory');
 const { createDwgBridge } = require('../../core/dwg-bridge');
+const { createProbeSelector, PICK_TOLERANCE } = require('../../core/probe-select');
 const { loadModel, normalizeResult } = require('../../core/model');
 const { classify, unsupportedFormat } = require('../../core/errors');
 const { detectFormat, saveToUserData, readStepText } = require('../../core/file-intake');
@@ -101,6 +102,9 @@ Page({
     // 一个图标，肉眼分不出打开的是体验版还是正式版 —— 而从聊天打开**直进本页**，
     // 根本看不到首页水印，所以这里必须也标一份。
     verBadge: null,
+    // 探选（按住不动 → 实时扫选边/面）：手指位置的环形进度指示。
+    // probeProgress：0..1 随 600ms 走满；就绪后固定为 1（环常亮）。
+    probeActive: false, probeX: 0, probeY: 0, probeProgress: 0, probeReady: false,
   },
 
   onLoad(options) {
@@ -113,6 +117,16 @@ Page({
     this.touchStart = null;
     this.measurePts = [];
     this.raw = { edge: null, face: null, distance: null, line: null };
+    // ── 探选状态 ──
+    // 状态机在 core/probe-select.js（纯逻辑）；页面层只做宿主：
+    // 定时器驱动 tick、帧内拾取、环形进度 UI、选中提交。
+    this.probe = createProbeSelector({
+      onStateChange: (s) => this._onProbeState(s),
+      onArmProgress: (p) => this._onProbeProgress(p),
+    });
+    this.probeArmTimer = null;        // 60ms 间隔驱动 tick
+    this._lastProbePickX = null;       // 同位置缓存（避免重复拾取）
+    this._lastProbePickY = null;
     // 加载代次 + 销毁标记：卸载/重载后旧异步任务必须失效，不能再 setData 或建资源
     this.loadGen = 0;
     this.destroyed = false;
@@ -222,6 +236,11 @@ Page({
     try { if (this._onThemeChange) wx.offThemeChange(this._onThemeChange); } catch (e) {}
     // 定时器必须在卸载时清掉：否则 5 秒后 setData 打到已销毁的页面
     if (this._edgeTipTimer) { clearTimeout(this._edgeTipTimer); this._edgeTipTimer = null; }
+    // 探选：定时器 + 帧拾取钩子必须一起撤掉
+    // （帧拾取 handler 里会 setData/写候选，页面没了还调就是往销毁的页面打数据）
+    this._stopProbeTimer();
+    if (this.probe) this.probe.abort();
+    if (this.viewer && this.viewer.setProbePickHandler) this.viewer.setProbePickHandler(null);
     this.cleanup();
   },
   // 自定义导航栏返回：页面栈>1 时 navigateBack，否则（从聊天素材直接进入）reLaunch 回首页
@@ -484,8 +503,31 @@ Page({
       positionCount: ms.positionCount || 0,
       faceCount: faces,
     });
+    // 注册探选的帧内拾取处理：渲染层每帧最多调一次（帧节流）。
+    this._registerProbePickHandler();
     stg.end('ok');
     markRunEnd();
+  },
+
+  // 探选的帧内拾取：渲染层每帧最多调一次，这里做「同位置缓存 + 落候选高亮」。
+  // 抬手时的最终拾取**不走这里**（见 onTouchEnd → _commitProbePick），
+  // 因为高亮允许滞后一两帧，但选中的必须精确。
+  _registerProbePickHandler() {
+    if (!this.viewer || !this.viewer.setProbePickHandler) return;
+    this.viewer.setProbePickHandler((job) => {
+      if (!this.viewer || !this.data.ready) return;
+      if (job.x === this._lastProbePickX && job.y === this._lastProbePickY) return;
+      this._lastProbePickX = job.x; this._lastProbePickY = job.y;
+      if (job.kind === 'edge') {
+        const idx = this.viewer.pickEdgeAt(job.x, job.y, {
+          ignoreOcclusion: this.data.ignoreOcclusion, tolerance: PICK_TOLERANCE,
+        });
+        this.viewer.setCandidateEdge(idx);
+      } else {
+        const r = this.viewer.pickFaceAt(job.x, job.y);
+        this.viewer.setCandidateFace(r ? r.faceIndex : -1);
+      }
+    });
   },
 
   _onLoadError(err, alive, stg) {
@@ -602,6 +644,9 @@ Page({
     // 先失效所有在途异步任务，再释放资源；重复调用安全
     this.destroyed = true;
     this.loadGen++;
+    // 探选：定时器与状态机也要在此收尾（cleanup 可能在 onUnload 之外被调用）
+    this._stopProbeTimer();
+    if (this.probe) this.probe.reset();
     try { if (this.viewer) { this.viewer.dispose(); this.viewer = null; } } catch (e) {}
     this._closeBridge();
     try { if (this.dwgBridge) { this.dwgBridge.dispose(); this.dwgBridge = null; } } catch (e) {}
@@ -628,19 +673,144 @@ Page({
     const ts = this.relTouches(e);
     this.touchStart = { x: ts[0] ? ts[0].x : 0, y: ts[0] ? ts[0].y : 0, t: Date.now() };
     this.viewer && this.viewer.touchStart(ts);
+    // 双指出现 ⇒ 取消单指预备态（双指永远是缩放/平移）
+    if (ts.length >= 2) { this._stopProbeTimer(); this.probe.abort(); this._hideProbeRing(); return; }
+    // 单指且探选适用 ⇒ 进入预备态（按住不动 600ms 后就绪）
+    if (ts.length === 1 && this._probeEnabled()) {
+      this.probe.begin(ts[0].x, ts[0].y, Date.now());
+      this._startProbeTimer();
+      this.setData({ probeActive: true, probeX: ts[0].x, probeY: ts[0].y, probeProgress: 0, probeReady: false });
+    } else {
+      this.probe.abort();
+    }
   },
-  onTouchMove(e) { this.viewer && this.viewer.touchMove(this.relTouches(e)); },
+  onTouchMove(e) {
+    const ts = this.relTouches(e);
+    if (this.probe.isProbing()) {
+      // 探选态：移动**不**转发给 viewer（否则会旋转视角）。
+      // 只更新候选：位移超阈值时提交一次帧内拾取任务。
+      const r = this.probe.move(ts[0] ? ts[0].x : 0, ts[0] ? ts[0].y : 0, Date.now());
+      if (r === 'probing-dirty') {
+        this.setData({ probeX: ts[0] ? ts[0].x : 0, probeY: ts[0] ? ts[0].y : 0 });
+        this.viewer && this.viewer.requestProbePick({
+          x: ts[0] ? ts[0].x : 0, y: ts[0] ? ts[0].y : 0, kind: this.data.measureKind,
+        });
+      }
+      return;
+    }
+    // 预备态：转发给 viewer（想旋转的人立刻能转），probe.move 会在移动
+    // 超抖动预算时自行放弃预备态。
+    this.viewer && this.viewer.touchMove(ts);
+    if (this.probe.isArming()) {
+      const t0 = this.touchStart;
+      if (t0) this.probe.move(ts[0] ? ts[0].x : t0.x, ts[0] ? ts[0].y : t0.y, Date.now());
+      if (!this.probe.isArming()) this._hideProbeRing();
+    }
+  },
   onTouchEnd(e) {
     const ts = this.relTouches(e);
+    const wasProbing = this.probe.isProbing();
+    const wasArming = this.probe.isArming();
+    // 抬手位置（用 changedTouches，ts 此时通常已空）
+    const ct = e.changedTouches && e.changedTouches[0];
+    const ex = ct ? ct.clientX - this.rect.left : (ts[0] ? ts[0].x : 0);
+    const ey = ct ? ct.clientY - this.rect.top : (ts[0] ? ts[0].y : 0);
     this.viewer && this.viewer.touchEnd(ts);
-    if (this.touchStart && ts.length === 0 && e.changedTouches && e.changedTouches[0]) {
-      const moved = Math.hypot(
-        (e.changedTouches[0].clientX - this.rect.left) - this.touchStart.x,
-        (e.changedTouches[0].clientY - this.rect.top) - this.touchStart.y);
+
+    if (wasProbing) {
+      // 探选态抬手：在**抬手位置**做一次精确拾取（不复用帧内缓存），
+      // 命中则选中并弹信息窗，未命中则清空（与单击未命中一致）。
+      this._stopProbeTimer();
+      this.probe.reset();
+      this._hideProbeRing();
+      this.viewer && this.viewer.clearCandidate();
+      this._lastProbePickX = null; this._lastProbePickY = null;
+      this._commitProbePick(ex, ey);
+      this.touchStart = null;
+      return;
+    }
+    if (wasArming) {
+      // 600ms 未到就抬手 ⇒ 交回既有单击规则（moved<10 && dt<300 才是单击）
+      this._stopProbeTimer();
+      this.probe.reset();
+      this._hideProbeRing();
+    }
+
+    if (this.touchStart && ts.length === 0 && ct) {
+      const moved = Math.hypot(ex - this.touchStart.x, ey - this.touchStart.y);
       const dt = Date.now() - this.touchStart.t;
       if (moved < 10 && dt < 300) this.handleTap(this.touchStart.x, this.touchStart.y);
     }
     this.touchStart = null;
+  },
+
+  // ── 探选：适用性 / 定时器 / UI ──
+  // 只有「测量：选边 / 选面」档才启用探选：
+  //   - 测距档不启用：测距的语义是点两个固定位置，与「持续扫过候选」冲突，
+  //     且测距的单击本身要采点，混在一起会采错点。
+  //   - 非测量档不启用：纯浏览时用户几乎不点选，隐式触发只会让「想旋转的人」
+  //     莫名其妙进入探选态。
+  //   - lite 档没有边/面几何；DXF 是 2D 图元（无边/面概念）⇒ 都不启用。
+  _probeEnabled() {
+    if (!this.viewer || !this.data.ready) return false;
+    if (this.data.modelKind === 'dxf') return false;
+    if (this.data.liteMode) return false;
+    if (!this.data.measureMode) return false;
+    const kind = this.data.measureKind;
+    if (kind !== 'edge' && kind !== 'face') return false;
+    const hasEdges = !!(this.parsed && this.parsed.edges && this.parsed.edges.length);
+    const hasFaces = !!(this.parsed && this.parsed.faces && this.parsed.faces.length);
+    return kind === 'edge' ? hasEdges : hasFaces;
+  },
+  _startProbeTimer() {
+    this._stopProbeTimer();
+    // 60ms 间隔：足够让进度环看起来连续，又不至于每秒 setData 16 次以上
+    this.probeArmTimer = setInterval(() => {
+      const r = this.probe.tick(Date.now());
+      if (r.state === 'probing') this._stopProbeTimer();
+    }, 60);
+  },
+  _stopProbeTimer() {
+    if (this.probeArmTimer) { clearInterval(this.probeArmTimer); this.probeArmTimer = null; }
+  },
+  _onProbeState(s) {
+    if (s === 'probing') {
+      // 就绪：环常亮，并把手指锚点对齐到当前位置 —— 探选期我们不把 touchMove
+      // 转发给 viewer，lastTouches 会停在按下时刻，下次拖动会猛跳一下。
+      this._stopProbeTimer();
+      this.setData({ probeProgress: 1, probeReady: true });
+      const ts = this.touchStart ? [this.touchStart] : null;
+      this.viewer && this.viewer.resetTouchAnchor(ts);
+    }
+  },
+  _onProbeProgress(p) {
+    // 只更新进度字段：整页 setData 会把 canvas 之外的都重算，代价高
+    this.setData({ probeProgress: p });
+  },
+  _hideProbeRing() {
+    this.setData({ probeActive: false, probeProgress: 0, probeReady: false });
+  },
+  // 探选抬手的最终提交：在抬手位置精确拾取 → 选中 / 清空
+  _commitProbePick(x, y) {
+    if (!this.viewer || !this.data.ready) return;
+    const kind = this.data.measureKind;
+    if (kind === 'edge') {
+      const idx = this.viewer.pickEdgeAt(x, y, {
+        ignoreOcclusion: this.data.ignoreOcclusion, tolerance: PICK_TOLERANCE,
+      });
+      if (idx < 0) { this.clearPanel(); return; }
+      const edge = this.parsed && this.parsed.edges ? this.parsed.edges[idx] : null;
+      if (!edge) { this.clearPanel(); return; }
+      this.clearPanel();
+      this.raw.edge = { edge, idx };
+      this.refreshMeasurement();
+    } else {
+      const r = this.viewer.pickFaceAt(x, y);
+      if (!r) { this.clearPanel(); return; }
+      this.clearPanel();
+      this.raw.face = r;
+      this.refreshMeasurement();
+    }
   },
 
   handleTap(x, y) {
@@ -785,6 +955,12 @@ Page({
   chooseMeasureKind(e) { this.applyMeasureKind(e.currentTarget.dataset.kind); },
   applyMeasureKind(kind) {
     if (kind !== 'edge') this.hideEdgeTip();
+    // 切换测量档 ⇒ 探选对象（边↔面）变了，本次探选必须中止，
+    // 且残留的候选高亮要清掉（否则旧候选会一直挂在屏幕上）。
+    this._stopProbeTimer();
+    if (this.probe) this.probe.reset();
+    if (this.viewer && this.viewer.clearCandidate) this.viewer.clearCandidate();
+    this._hideProbeRing();
     this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
     this.measurePts = [];
     this.clearPanel();

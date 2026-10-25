@@ -1272,6 +1272,177 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /hasVol:/.test(vjs) && /hasArea:/.test(vjs) && /hasLength:/.test(vjs), 'missing flags');
 }
 
+// ── R-PROBE：探选（按住不动 → 实时扫选边/面）──
+// 探选是隐式模式（无入口按钮），一旦接线断了用户只会看到「按住没反应」，
+// 单元测试是唯一的自动化守护。
+{
+  const PS = require(path.join(ROOT, 'core/probe-select.js'));
+  const { createProbeSelector, HOLD_MS, JITTER_BUDGET, PICK_STEP, PICK_TOLERANCE } = PS;
+
+  // ── 状态机行为 ──
+  {
+    const p = createProbeSelector({});
+    p.begin(100, 100, 1000);
+    ok('R-PROBE 按下后进入预备态', p.isArming() && !p.isProbing(), p.getState());
+    p.tick(1000 + HOLD_MS - 1);
+    ok('R-PROBE 599ms 仍未就绪（未满 HOLD_MS）', p.isArming(), p.getState());
+    p.tick(1000 + HOLD_MS);
+    ok('R-PROBE 满 600ms 就绪进入探选态', p.isProbing(), p.getState());
+  }
+  {
+    // 预备期移动超抖动预算 ⇒ 放弃探选（用户其实想旋转）
+    const p = createProbeSelector({});
+    p.begin(100, 100, 1000);
+    const r = p.move(100 + JITTER_BUDGET + 1, 100, 1010);
+    ok('R-PROBE 预备期移动超抖动预算即放弃（转旋转，不进探选）',
+      r === 'aborted' && !p.isActive(), r + '/' + p.getState());
+  }
+  {
+    // 预备期手抖不超预算 ⇒ 仍然预备（人手按住必有微抖）
+    const p = createProbeSelector({});
+    p.begin(100, 100, 1000);
+    p.move(100 + JITTER_BUDGET - 2, 100, 1010);
+    ok('R-PROBE 预备期手抖不超预算仍保持预备态', p.isArming(), p.getState());
+  }
+  {
+    // 探选期：位移超阈值才置脏
+    const p = createProbeSelector({});
+    p.begin(100, 100, 1000);
+    p.tick(1000 + HOLD_MS);
+    const r1 = p.move(100 + PICK_STEP - 1, 100, 1600);
+    const r2 = p.move(100 + PICK_STEP + 1, 100, 1601);
+    ok('R-PROBE 探选期位移未超阈值不置脏', r1 === null, String(r1));
+    ok('R-PROBE 探选期位移超阈值才置脏（帧内拾取）', r2 === 'probing-dirty', String(r2));
+  }
+  {
+    // 抬手：probing ⇒ 要求精确拾取；arming ⇒ 交回宿主判单击
+    const p = createProbeSelector({});
+    p.begin(100, 100, 1000);
+    p.tick(1000 + HOLD_MS);
+    const e1 = p.end(150, 160, 1700);
+    ok('R-PROBE 探选态抬手返回 probing（宿主须做精确拾取，不复用缓存）',
+      e1.mode === 'probing' && e1.x === 150 && e1.y === 160, JSON.stringify(e1));
+    const p2 = createProbeSelector({});
+    p2.begin(100, 100, 1000);
+    const e2 = p2.end(150, 160, 1100);
+    ok('R-PROBE 预备态抬手返回 arming（交回宿主按既有单击规则处理）',
+      e2.mode === 'arming', JSON.stringify(e2));
+  }
+  {
+    // 进度单调 0→1
+    const prog = [];
+    const p = createProbeSelector({ onArmProgress: (v) => prog.push(v) });
+    p.begin(100, 100, 1000);
+    p.tick(1100); p.tick(1300); p.tick(1600);
+    ok('R-PROBE 预备进度单调递增且不越界',
+      prog.length > 0 && prog.every((v, i) => v >= 0 && v <= 1 && (i === 0 || v >= prog[i - 1])),
+      JSON.stringify(prog));
+  }
+  {
+    // 双指 ⇒ abort ⇒ 不再是探选态
+    const p = createProbeSelector({});
+    p.begin(100, 100, 1000);
+    p.tick(1000 + HOLD_MS);
+    p.abort();
+    ok('R-PROBE abort 后不再是探选态（双指出现即取消单指预备态）',
+      !p.isProbing() && !p.isArming(), p.getState());
+  }
+  {
+    // 阈值常量必须与设计一致（改动阈值等于改了交互语义，需显式改测试）
+    ok('R-PROBE 阈值常量符合设计（HOLD=600 / 抖动=8 / 步进=4 / 容差=12）',
+      HOLD_MS === 600 && JITTER_BUDGET === 8 && PICK_STEP === 4 && PICK_TOLERANCE === 12,
+      [HOLD_MS, JITTER_BUDGET, PICK_STEP, PICK_TOLERANCE].join('/'));
+  }
+
+  // ── 源码级断言（防止「接上了但没生效」）──
+  const pageSrc = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
+  const renderSrc = stripComments(fs.readFileSync(path.join(ROOT, 'render/viewer-render.js'), 'utf8'));
+  const wxmlP = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxml'), 'utf8');
+  const wxssP = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxss'), 'utf8');
+
+  // 探选态下不得把 touchMove 转发给 viewer（否则会旋转视角，探选就废了）
+  const moveBody = methodBody(pageSrc, 'onTouchMove');
+  ok('R-PROBE onTouchMove 存在（提取器未失配）', !!moveBody && moveBody.indexOf('onTouchMove') === 0,
+    moveBody ? 'ok' : 'not found');
+  const probingBranch = moveBody ? (function () {
+    const i = moveBody.indexOf('isProbing()');
+    if (i < 0) return null;
+    // 取 isProbing() 之后到下一个顶层分支之前的片段
+    return moveBody.slice(i, i + 400);
+  })() : null;
+  ok('R-PROBE 探选分支存在', !!probingBranch, 'no probing branch');
+  ok('R-PROBE 探选态不转发 touchMove 给 viewer（转发就会旋转视角）',
+    !!probingBranch && probingBranch.indexOf('this.viewer.touchMove') < 0,
+    probingBranch ? 'found touchMove in probing branch' : 'n/a');
+  ok('R-PROBE 探选态会提交帧内拾取任务（requestProbePick）',
+    !!probingBranch && probingBranch.indexOf('requestProbePick') >= 0, 'missing requestProbePick');
+
+  // 探选态抬手：必须做精确拾取，且不得再走 handleTap（会重复选中）
+  const endBody = methodBody(pageSrc, 'onTouchEnd');
+  ok('R-PROBE onTouchEnd 存在（提取器未失配）', !!endBody && endBody.indexOf('onTouchEnd') === 0,
+    endBody ? 'ok' : 'not found');
+  ok('R-PROBE 探选抬手做精确拾取（pickEdgeAt/pickFaceAt）',
+    !!endBody && (endBody.indexOf('pickEdgeAt') >= 0 || endBody.indexOf('pickFaceAt') >= 0
+      || endBody.indexOf('_commitProbePick') >= 0), 'no exact pick');
+  ok('R-PROBE 探选提交由 _commitProbePick 负责（精确拾取，不复用帧内缓存）',
+    !!endBody && endBody.indexOf('_commitProbePick') >= 0, 'missing _commitProbePick');
+
+  // 卸载必须撤掉定时器与帧拾取钩子（否则 setData 打到已销毁的页面）
+  const unloadBody = methodBody(pageSrc, 'onUnload');
+  ok('R-PROBE onUnload 清掉探选定时器', !!unloadBody && unloadBody.indexOf('_stopProbeTimer') >= 0, 'missing timer cleanup');
+  ok('R-PROBE onUnload 撤掉帧拾取钩子（否则 setData 打到已销毁的页面）',
+    !!unloadBody && unloadBody.indexOf('setProbePickHandler(null)') >= 0, 'missing handler cleanup');
+
+  // 渲染层必须提供「只算不落」的拾取与候选高亮
+  ok('R-PROBE 渲染层导出 pickEdgeAt（只算不落的边拾取）', /pickEdgeAt/.test(renderSrc), 'missing');
+  ok('R-PROBE 渲染层导出 pickFaceAt（只算不落的面拾取）', /pickFaceAt/.test(renderSrc), 'missing');
+  ok('R-PROBE 渲染层导出 setCandidateEdge / setCandidateFace / clearCandidate',
+    /setCandidateEdge/.test(renderSrc) && /setCandidateFace/.test(renderSrc) && /clearCandidate/.test(renderSrc), 'missing');
+  ok('R-PROBE 渲染层导出 requestProbePick / setProbePickHandler / resetTouchAnchor',
+    /requestProbePick/.test(renderSrc) && /setProbePickHandler/.test(renderSrc) && /resetTouchAnchor/.test(renderSrc), 'missing');
+
+  // 候选高亮**不得**写 selectedEdge/selectedFace（会把已选中的样式覆盖掉）
+  const candEdgeBody = functionBody(renderSrc, 'setCandidateEdge');
+  const candFaceBody = functionBody(renderSrc, 'setCandidateFace');
+  ok('R-PROBE setCandidateEdge 不写 selectedEdge（否则覆盖已选中的样式）',
+    !!candEdgeBody && candEdgeBody.indexOf('selectedEdge') < 0, 'writes selectedEdge');
+  ok('R-PROBE setCandidateFace 不写 selectedFace（否则覆盖已选中的样式）',
+    !!candFaceBody && candFaceBody.indexOf('selectedFace') < 0, 'writes selectedFace');
+
+  // 帧节流：frame() 里每帧至多调一次拾取处理。
+  // ⚠️ 判据必须锚在**条件表达式**上，不能只查「函数体内出现过 probePickHandler」：
+  //    把 `if (probePickPending && probePickHandler)` 换成 `if (false)` 后，
+  //    函数体里的 `probePickHandler(job)` 仍在 ⇒ 粗判据会假绿。
+  const frameBody = functionBody(renderSrc, 'frame');
+  ok('R-PROBE frame() 内的帧节流条件存在（每帧至多拾取一次）',
+    !!frameBody && /if\s*\(\s*probePickPending\s*&&\s*probePickHandler\s*\)/.test(frameBody),
+    frameBody ? 'no throttle condition' : 'frame body not found');
+
+  // 探选环 UI：存在、且不挡触摸
+  ok('R-PROBE WXML 渲染探选环元素', /probe-ring/.test(wxmlP), 'missing probe-ring');
+  // ⚠️ 必须**按标签**判定，不能用 `probe-ring[^>]*bindtap`：
+  //    bindtap 写在 class 之前（`<view bindtap="x" class="probe-ring">`）时，
+  //    那种正则会漏掉 —— 而那正是会抢 canvas 触摸的写法。
+  const probeTags = wxmlP.match(/<view[^>]*probe-ring[^>]*>/g) || [];
+  ok('R-PROBE 探选环不绑定任何触摸事件（不能抢 canvas 的触摸）',
+    probeTags.length > 0 && !probeTags.some((t) => /bind(?:tap|longpress|touchstart|touchmove|touchend)\s*=/.test(t)),
+    'probe-ring tag binds touch');
+  ok('R-PROBE 探选环样式 pointer-events:none（不挡 canvas 触摸）',
+    /\.probe-ring\s*\{[^}]*pointer-events:\s*none/.test(wxssP), 'missing pointer-events:none');
+  ok('R-PROBE 引导文案含「按住不动」（用户才知道有这个模式）',
+    /按住不动/.test(wxmlP), 'missing guide text');
+
+  // 探选只在「测量：选边/选面」档启用
+  const enabledBody = methodBody(pageSrc, '_probeEnabled');
+  ok('R-PROBE _probeEnabled 存在（提取器未失配）', !!enabledBody && enabledBody.indexOf('_probeEnabled') === 0,
+    enabledBody ? 'ok' : 'not found');
+  ok('R-PROBE 探选仅在 edge/face 档启用（测距档不启用）',
+    !!enabledBody && /kind\s*!==\s*'edge'/.test(enabledBody) && /kind\s*!==\s*'face'/.test(enabledBody),
+    'edge/face guard missing');
+  ok('R-PROBE 探选不适用于 DXF 与 lite 档',
+    !!enabledBody && enabledBody.indexOf("'dxf'") >= 0 && enabledBody.indexOf('liteMode') >= 0, 'missing guards');
+}
+
 // ── R-B8：只跑到 measure 的诊断实验（量化 §1.17 在真实文件上的收益）──
 // B2 只跑 import，产不出 measure；B3 要连跑四段且在 iOS 上两次没写出回执。
 // B8 只跑两段，且必须排在 B3 之前 —— 排在后面的东西，进程一死就拿不到。
