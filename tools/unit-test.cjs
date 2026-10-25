@@ -713,7 +713,13 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
     };
     return w;
   };
-  global.wx = { createWorker: () => { created++; return makeFailingWorker(2); } };
+  // worker 分包：app.json 把 workers 配成独立分包后，createWorker 前必须先
+  // wx.preDownloadSubpackage({packageType:'workers'})（官方要求，基础库 2.27.3+）。
+  // 替身按「已就绪」处理：success 立刻回调。
+  global.wx = {
+    createWorker: () => { created++; return makeFailingWorker(2); },
+    preDownloadSubpackage: (o) => { if (o && o.success) o.success({}); },
+  };
   global.getApp = () => ({
     ensurePkgStep: async () => { pkgStep++; },
     warmupPkgStepByNavigation: async () => { warmed++; },
@@ -726,6 +732,110 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   ok('R-PKG 每级失败都重建 Worker（共 3 次），不留悬挂实例', created === 3, created);
   delete global.getApp;
   delete global.wx;
+}
+
+// ── R-WPKG：worker 代码已打包为独立分包（app.json 的 workers.isSubpackage）──
+//
+// 背景（2026-10-25 主包瘦身）：app.json 改成
+//   "workers": {"path":"workers","isSubpackage":true}
+// 后，官方明确要求**先下载 worker 分包，再 createWorker**：
+//   「从基础库 v2.27.3 开始，如果 worker 代码配置为了分包，则需要先通过
+//     wx.preDownloadSubpackage 接口下载好 worker 代码，再初始化 Worker」
+//   「如果 worker 分包没下载完就调 createWorker 的话将报错」
+//
+// 这组守的是**顺序**与**失败语义**，两条都是「错了不会立刻报错、而是随机失败」
+// 的那类缺陷：
+//   ① 顺序错（先 createWorker 后下载）⇒ 首次必失败，看起来像「Worker 坏了」；
+//   ② 失败被吞（下载失败仍继续 createWorker）⇒ 变成幽灵故障：
+//      看起来能跑、实际时好时坏，最难查。
+{
+  const WPKG = path.join(ROOT, 'core/worker-pkg.js');
+  const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'));
+  ok('R-WPKG app.json 把 workers 配成独立分包（isSubpackage:true）',
+    appJson.workers && appJson.workers.isSubpackage === true && appJson.workers.path === 'workers',
+    appJson.workers);
+
+  // ① 顺序：createWorker 之前必须已经 preDownloadSubpackage 成功
+  {
+    const WP = path.join(ROOT, 'core/worker-pkg.js');
+    delete require.cache[require.resolve(WP)];
+    const wp = require(WP);
+    wp.__reset();
+    const order = [];
+    global.wx = {
+      preDownloadSubpackage: (o) => { order.push('preDownload'); o.success({}); },
+    };
+    await wp.ensureWorkerPackage();
+    order.push('afterPre');
+    ok('R-WPKG ensureWorkerPackage 调用 wx.preDownloadSubpackage 且 packageType=workers',
+      order[0] === 'preDownload', order);
+    // 再调一次不应重复下载（模块级缓存 ⇒ 两个桥共用同一个分包，只下载一遍）
+    let called2 = 0;
+    global.wx = { preDownloadSubpackage: (o) => { called2++; o.success({}); } };
+    await wp.ensureWorkerPackage();
+    ok('R-WPKG 同一 worker 分包只下载一次（两个桥共用，避免重复下载被误读成性能退化）',
+      called2 === 0, { called2 });
+    delete global.wx;
+  }
+
+  // ② 失败语义：API 不存在 ⇒ 明确报错，不静默继续
+  {
+    const WP = path.join(ROOT, 'core/worker-pkg.js');
+    delete require.cache[require.resolve(WP)];
+    const wp = require(WP);
+    wp.__reset();
+    global.wx = {}; // 基础库 < 2.27.3：没有 preDownloadSubpackage
+    let threw = null;
+    try { await wp.ensureWorkerPackage(); } catch (e) { threw = e; }
+    ok('R-WPKG 缺少 preDownloadSubpackage 时明确报错（不静默吞掉）',
+      !!(threw && /2\.27\.3/.test(threw.message)), threw && threw.message);
+    // 失败后允许重试（一次网络抖动不能永久不可用）
+    let called = 0;
+    global.wx = { preDownloadSubpackage: (o) => { called++; o.success({}); } };
+    await wp.ensureWorkerPackage();
+    ok('R-WPKG 下载失败后允许重试（缓存被清掉）', called === 1, { called });
+    delete global.wx;
+  }
+
+  // ③ 失败语义：下载失败 ⇒ reject（而不是 resolve 后继续 createWorker）
+  {
+    const WP = path.join(ROOT, 'core/worker-pkg.js');
+    delete require.cache[require.resolve(WP)];
+    const wp = require(WP);
+    wp.__reset();
+    global.wx = { preDownloadSubpackage: (o) => o.fail({ errMsg: 'network down' }) };
+    let threw = null;
+    try { await wp.ensureWorkerPackage(); } catch (e) { threw = e; }
+    ok('R-WPKG worker 分包下载失败时 reject（不吞成幽灵故障）',
+      !!(threw && /worker 分包下载失败/.test(threw.message)), threw && threw.message);
+    delete global.wx;
+  }
+
+  // ④ 桥侧：createWorker 必须发生在预下载之后（源码级，剥注释后比对调用顺序）
+  {
+    const WB = path.join(ROOT, 'core/worker-bridge.js');
+    const wbLive = stripComments(fs.readFileSync(WB, 'utf8'));
+    // 注意要取**调用点**（worker = createWorkerCompat(）而不是函数定义处 ——
+    // 定义在文件前部，用 indexOf 会先撞上定义，顺序断言就失去意义了。
+    const preIdx = wbLive.indexOf('ensureWorkerPackage()');
+    const createIdx = wbLive.indexOf('worker = createWorkerCompat(');
+    ok('R-WPKG OCCT 桥：预下载在 createWorker 之前',
+      preIdx >= 0 && createIdx >= 0 && preIdx < createIdx, { preIdx, createIdx });
+    ok('R-WPKG OCCT 桥：ensureWorker 是 async（等得到预下载）',
+      /async function ensureWorker\(\)/.test(wbLive));
+    // 更严的一层：预下载与 createWorker 之间**不许夹别的 await** ——
+    // 只比「谁在前」的话，中间插一个 await Promise.resolve() 就能让断言照样绿，
+    // 而真实后果是 createWorker 可能在分包就绪前就跑（官方：会报错）。
+    const between = wbLive.slice(preIdx, createIdx);
+    ok('R-WPKG OCCT 桥：预下载与 createWorker 之间无其他 await（不会被插队）',
+      between.indexOf('await') === -1, between.slice(0, 80));
+    const DB = path.join(ROOT, 'core/dwg-bridge.js');
+    const dbLive = stripComments(fs.readFileSync(DB, 'utf8'));
+    const dPre = dbLive.indexOf('ensureWorkerPackage()');
+    const dCreate = dbLive.indexOf('worker = wx.createWorker(');
+    ok('R-WPKG DWG 桥：预下载在 createWorker 之前',
+      dPre >= 0 && dCreate >= 0 && dPre < dCreate, { dPre, dCreate });
+  }
 }
 
 // ── R-CAD：冷启动/非首页入口必须先确保 pkg-cad（primary wasm）再实例化 ──
@@ -762,7 +872,10 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
     };
     return w;
   };
-  global.wx = { createWorker: () => { created++; return makeFailingWorker(1); } };
+  global.wx = {
+    createWorker: () => { created++; return makeFailingWorker(1); },
+    preDownloadSubpackage: (o) => { if (o && o.success) o.success({}); },
+  };
   global.getApp = () => ({
     ensurePkgCad: async () => { pkgCad++; },
     ensurePkgStep: async () => { pkgStep++; },
@@ -1973,6 +2086,14 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-FORENSIC 指纹范围覆盖「测试项做什么 + 结果怎么报 + 驱动本身」',
     !!bfL && needIn.every((f) => bfL[1].indexOf(f) >= 0),
     bfL ? needIn.filter((f) => bfL[1].indexOf(f) < 0).join(',') || 'all present' : 'not found');
+  // worker 独立分包（2026-10-25）：app.json 的 workers.isSubpackage 决定 Worker
+  // 能否创建，core/worker-pkg.js 是预下载门控 —— 这两处任一改动都改变真机行为，
+  // 却都不在 worker-bridge.js 里 ⇒ 不入指纹的话，改了它们账本照样「有效」，
+  // 于是拿一份旧实现的结果去给新实现背书。
+  const pkgGateIn = ['miniprogram/app.json', 'miniprogram/core/worker-pkg.js'];
+  ok('R-FORENSIC 指纹范围含 worker 分包开关与预下载门控（否则改了它们账本不作废）',
+    !!bfL && pkgGateIn.every((f) => bfL[1].indexOf(f) >= 0),
+    bfL ? pkgGateIn.filter((f) => bfL[1].indexOf(f) < 0).join(',') || 'all present' : 'not found');
   ok('R-FORENSIC 指纹范围**不**含与测试无关的页面（否则改文案就作废整份账本）',
     !!bfL && bfL[1].indexOf('pages/welcome/index.js') < 0 && bfL[1].indexOf('pages/viewer') < 0,
     '范围过宽');

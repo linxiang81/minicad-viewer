@@ -58,6 +58,19 @@ wsl -d Ubuntu -- bash -l tools/dwg-wasm/build-fixture.sh                   # 重
 
 > `split-named-product.sh` 把产物直接发布到 `miniprogram/workers/lib/`；`pkg-cad/` 与 `pkg-step/` 下的 `.wasm.br` 由该脚本的产物拷贝而来，**两者必须同批替换**（ABI 不匹配会在启动期炸 placeholder 递归，见 `AGENTS.md` §3.2）。
 
+> ⚠️ **worker 代码已是独立分包**（2026-10-25，主包瘦身）：`app.json` 里
+> `"workers": {"path":"workers","isSubpackage":true}` ⇒ `miniprogram/workers/`
+> 整个目录不占主包，而是 worker 分包。**目录位置没变**，所以上面的发布路径
+> 与 `mvp/tools/patch-glue.mjs` 的默认目标都不受本次改动影响。
+>
+> 两条随之而来的约束（改动加载路径时必须一起看）：
+> ① 主线程创建 Worker 前**必须**先 `wx.preDownloadSubpackage({packageType:"workers"})`
+>    （基础库 2.27.3+；官方：不先下载就 createWorker 会报错）——
+>    门控实现在 `miniprogram/core/worker-pkg.js`，两个桥共用；
+> ② `isSubpackage` 是**静态配置，没有降级路径** —— 基础库 < 2.27.3 的设备上
+>    Worker 不可用。已核实基础库 2.x 系列在 2023-06 封版（v2.33.0），当前活跃
+>    用户远高于 2.27.3；真机实测读到过 SDKVersion 3.17.4。
+
 ---
 
 ## 3. WASM 相关的回归验证命令

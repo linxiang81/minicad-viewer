@@ -7,6 +7,7 @@
 // 确认 ArrayBuffer 是否可用，不可用则退回 base64 字符串（字符串通道最稳）。
 const registry = require('./worker-registry');
 const { TYPE, WIRE, detectWire } = require('./protocol');
+const { ensureWorkerPackage } = require('./worker-pkg');
 
 const WORKER_PATH = 'workers/dwg-worker.js';
 const INIT_TIMEOUT = 60000;    // 含分包首次下载触发
@@ -40,8 +41,11 @@ function createDwgBridge() {
   const pending = new Map();
   const progressCbs = new Set();
 
-  function ensureWorker() {
+  // worker 分包（packageType:"workers"）必须先下载完才能 createWorker（官方要求）。
+  // 与 OCCT 桥共用 core/worker-pkg.js 的门控 ⇒ 同一个分包只下载一次。
+  async function ensureWorker() {
     if (worker) return;
+    await ensureWorkerPackage();
     worker = wx.createWorker(WORKER_PATH);
     worker.onMessage(onMessage);
     // 与 OCCT 桥共用登记：内存告警时两类 Worker 都要释放，否则会留下 wasm 堆
@@ -132,8 +136,9 @@ function createDwgBridge() {
   function ensureReady() {
     if (ready) return Promise.resolve(0);
     if (readyPromise) return readyPromise;
-    ensureWorker();
-    readyPromise = new Promise((resolve, reject) => {
+    // ensureWorker 现在是异步的（要先下载 worker 分包）⇒ ready handlers 与 INIT
+    // 消息必须等它完成后才挂，否则 Worker 还没建好就 postMessage 会抛。
+    readyPromise = ensureWorker().then(() => new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (readyPromise) {
           readyPromise = null;
@@ -145,7 +150,9 @@ function createDwgBridge() {
       worker._rejectReady = (e) => { clearTimeout(timer); readyPromise = null; reject(e); };
       lastStage = null; lastError = null; lastFatal = null;
       worker.postMessage({ type: TYPE.INIT });
-    });
+    }));
+    // worker 分包下载失败 ⇒ 状态回退（下次可重试），错误走既有中文文案路径
+    readyPromise.catch(() => { readyPromise = null; });
     return readyPromise;
   }
 

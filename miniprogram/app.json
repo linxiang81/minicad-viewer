@@ -47,7 +47,10 @@
       ]
     }
   },
-  "workers": "workers",
+  "workers": {
+    "path": "workers",
+    "isSubpackage": true
+  },
   "darkmode": true,
   "themeLocation": "theme.json",
   "window": {

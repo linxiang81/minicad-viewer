@@ -39,6 +39,7 @@
 ## 2. 平台约束（改动代码前必读）
 
 > 以下 13 条全部经真机实测，**违反任一条都会导致真机崩溃或功能不可用**。
+> 第 14 条（worker 独立分包）来自**官方文档**，尚未经真机实测 —— 见该条与 `doc/wasm-rebuild.md` §2。
 
 | # | 约束 | 必须这样做 |
 |---|---|---|
@@ -55,6 +56,7 @@
 | 11 | 🚨 **iOS 上必须开 `useExperimentalWorker`**，否则 wasm 计算慢几十倍、大文件直接打不开 | `core/worker-bridge.js` 的 `createWorkerCompat()` 按 **iOS + 基础库 ≥2.13.0 + 实现提供 `onProcessKilled`** 三条件门控（能力探测而非写死；**没有 `onProcessKilled` 不开**——否则回收完全不可见，在飞任务会挂到预算超时；只对 iOS 开）。实测 experimental 下 iOS `getVolume` **1803** ops/s（> PC/JIT 的 1576），GL13035 从「死在 39 s」→ **1848 ms**。⚠️ **「iOS 比 Android 慢 39×」是标准 worker 下的误测，已作废**；**先确认 workerMode 再解读任何 iOS 性能数字**。详见 `doc/ios-phase1-verdict.md` §1.28–§1.30 |
 | 12 | **小程序最多只能创建 1 个 Worker**（建下一个前必须 `terminate()`）；Worker 内无 `wx` API；Worker 之间不能互发消息 | 不能用线程池/多 Worker 分摊；所有分片、让出、降级都必须在**单个** Worker 内部完成 |
 | 13 | `wx.loadSubpackage` 报 success **不代表** Worker 内 `WXWebAssembly.instantiate` 读得到分包 wasm | 真机实测仍会 `load wasm failed`，需导航到分包占位页激活。**任何自己 `createBridge()` 的地方（测试页/诊断入口）都必须走三级兜底**，照抄 `viewer._createReadyBridge` |
+| 14 | **worker 代码已打成独立分包**（`app.json` 的 `workers.isSubpackage: true`）：创建 Worker 前**必须**先 `wx.preDownloadSubpackage({packageType:"workers"})`（基础库 2.27.3+），否则 `createWorker` 直接报错 | 门控单源实现见 `core/worker-pkg.js`（OCCT 桥与 DWG 桥共用，进程内只下载一次）。⚠️ `isSubpackage` 是**静态配置、无降级路径** —— 基础库 < 2.27.3 的设备上 Worker 不可用（已核实 2.x 系列 2023-06 封版，活跃用户远高于此）。守卫在 `tools/unit-test.cjs` 的 `R-WPKG` 组 |
 
 > 11/12/13 的数据与来源见 `doc/ios-phase1-verdict.md`。13 的回归守卫在 `tools/unit-test.cjs`（`R-PKG` 组：替身让前两次实例化失败才走兜底分支——**模拟器里分包在本地磁盘，第一级必然成功，兜底路径在模拟器上零覆盖**）。
 > 症状速查表见 [`doc/troubleshooting.md`](doc/troubleshooting.md)。

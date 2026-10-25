@@ -47,6 +47,9 @@
 | 判别实验只跑了「一次成功」的路径就以为兜底被覆盖 | 模拟器里分包/资源在本地磁盘上，第一级必然成功 | 兜底分支的回归守卫必须用**让第一级失败**的替身（见 `unit-test.cjs` 的 `R-PKG` 组） |
 | **拖动绕工件查阅时，拖到一定角度就拖不动了**（画面停住，甚至莫名自转） | 轨道姿态用 `(az, el)` 球坐标，且俯仰角被**硬钳制**在 `[0.05, PI-0.05]`（`EPS=0.05` ⇒ 视线距极点仅 2.86°）⇒ 拖到那儿 `el` 被钉住、画面不再变化；且该处 `up` 与视线几乎平行，three 的 `lookAt` 正交化方向对微小变化极敏感 ⇒ 画面出现自转 | 2026-10-25 起姿态改为「视线 `dir` + 屏幕上方 `up`」的**刚体帧**（`render/orbit.js`）：俯仰是 `dir` 的自然结果 ⇒ 无死区、可连续越过极点绕到工件下方；`up` 恒 ⟂ `dir` ⇒ `lookAt` 永不退化。守护见 `unit-test.cjs` 的 `R-ORBIT` 组（运行时数值断言）+ `R-VIEW` 组（接线）。⚠️ 手感等价性用 `tools/orbit-equivalence-check.mjs` 实证（新旧在旧版可工作区间逐步一致，误差 <1e-9） |
 | 改写数值算法后单测全绿，但真机手感变了（画面歪 / 方向反了） | 数值断言只覆盖了「结果对不对」，没覆盖「过程等价」；方向与符号靠读代码推理容易搞反 | 用真实 three.js 投影做**逐帧对照**（`tools/orbit-*.mjs` 系列），量「模型上方向在屏幕上的角度漂移」与「极点处的有效性」；断言要同时钉住**不变量**（如 `dir·up ≈ 0`）与**旧版等价性** |
+| 真机打开 STEP/BREP 报「Worker 创建失败」或直接无响应，而模拟器正常 | `app.json` 已把 worker 代码配成独立分包（`workers.isSubpackage: true`），此时 `createWorker` **必须**在 `wx.preDownloadSubpackage({packageType:"workers"})` 成功之后调用，否则平台直接报错 | 门控单源实现见 `core/worker-pkg.js`（两个桥共用）。⚠️ 基础库 < 2.27.3 没有这个 API ⇒ Worker 不可用，而 `isSubpackage` 是静态配置、**无降级路径**。已核实 2.x 系列 2023-06 封版、活跃用户远高于 2.27.3；真机实测读到过 SDKVersion 3.17.4。**尚未经本项目真机验证**（2026-10-25 引入，待扫码验证） |
+| worker 分包下载失败后一直失败，重试也没用 | `core/worker-pkg.js` 的模块级缓存只在**成功**时保留；失败会清空以便重试 | 若反复失败先看 `wx.preDownloadSubpackage` 的 `fail` 原因（多为网络）。⚠️ 别把失败吞成 `resolve` —— 那会变成「看起来能跑、实际时好时坏」的幽灵故障 |
+| `tools/product-size.mjs` 报主包体积虚高，且明细里仍出现 `workers/lib/occt-wasm.js` | 守卫从 `app.json` 的 `subpackages` 读分包根目录，但 **worker 分包不在 `subpackages` 里**（是单独的 `workers` 字段） | 守卫必须一并读 `app.json.workers`（对象形态且 `isSubpackage:true` 时，其 `path` 目录独立成包）。2026-10-25 漏读导致主包虚高 5.4KB |
 
 ---
 

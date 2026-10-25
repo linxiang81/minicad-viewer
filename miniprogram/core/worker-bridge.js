@@ -7,6 +7,7 @@
 const { classify } = require('./errors');
 const { persistTrail, safeDevice } = require('./diag');
 const { TYPE, STAGE, PREFIX, WIRE, detectWire } = require('./protocol');
+const { ensureWorkerPackage } = require('./worker-pkg');
 
 const WORKER_PATH = 'workers/parse-worker.js';
 const INIT_TIMEOUT_MS = 60000;   // 与既有行为一致，首轮不以延长等待掩盖故障
@@ -167,8 +168,12 @@ function createBridge() {
     close({ force: true });
   }
 
-  function ensureWorker() {
+  // worker 分包（packageType:"workers"）必须先下载完才能 createWorker（官方要求）。
+  // 见 core/worker-pkg.js 的说明：app.json 里 workers 是静态的 isSubpackage 配置，
+  // 没有「主包模式」可退回，所以这里失败就如实失败，不静默吞掉。
+  async function ensureWorker() {
     if (worker) return;
+    await ensureWorkerPackage();
     worker = createWorkerCompat(() => { workerMode = 'experimental'; });
     worker.onMessage(onMessage);
     // 只有开启了实验 Worker 才需要监听回收事件（标准 Worker 没这个事件）
@@ -385,8 +390,10 @@ function createBridge() {
     if (readyPromise) return readyPromise;
     if (state === 'closing') return Promise.reject(new Error('桥接层正在关闭'));
     state = 'initializing';
-    ensureWorker();
-    readyPromise = new Promise((resolve, reject) => {
+    // ensureWorker 现在是异步的（要先下载 worker 分包）⇒ ready handlers 与 INIT
+    // 消息必须等它完成后才挂，否则 Worker 还没建好就 postMessage 会抛。
+    readyPromise = ensureWorker().then(() => new Promise((resolve, reject) => {
+      if (state === 'closed') { reject(new Error('桥接层已关闭，不能复用')); return; }
       const timer = setTimeout(() => {
         if (state === 'closed') return;
         clearReadyHandlers();
@@ -398,6 +405,12 @@ function createBridge() {
       worker._rejectReady = (e) => { clearTimeout(timer); readyPromise = null; reject(e); };
       lastStage = null; lastError = null; lastFatal = null;
       worker.postMessage({ type: TYPE.INIT });
+    }));
+    // worker 分包下载失败 ⇒ 直接 reject，状态回退到 idle（不能停在 initializing，
+    // 否则后续重试会被 state 判定挡住）。错误走既有路径 ⇒ 用户看到中文文案。
+    readyPromise.catch(() => {
+      if (state === 'initializing') state = 'idle';
+      readyPromise = null;
     });
     return readyPromise;
   }

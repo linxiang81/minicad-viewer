@@ -29,11 +29,23 @@ function walk(dir, out = []) {
 }
 
 // 从 app.json 读分包根目录 —— 不硬编码，避免新增分包时忘了把它移出主包统计。
+//
+// ⚠️ worker 分包不在 subpackages 里，而是单独的 workers 字段：
+//   "workers": {"path":"workers","isSubpackage":true}
+//   ⇒ workers 目录整个打成 worker 分包，**不占主包**。这里必须一并读出来，
+//   否则主包统计会把它算进去（2026-10-25 实测：漏读导致主包虚高 5.4KB，
+//   且 workers/lib/occt-wasm.js 明明已不在主包却仍出现在明细里）。
 function readPkgRoots() {
   try {
     const app = JSON.parse(readFileSync(join(ROOT, 'app.json'), 'utf8'));
     const list = app.subPackages || app.subpackages || [];
-    return list.map((p) => p.root).filter(Boolean);
+    const roots = list.map((p) => p.root).filter(Boolean);
+    // worker 分包：workers 字段是对象形态且 isSubpackage 为 true 时，其 path 目录独立成包
+    const w = app.workers;
+    if (w && typeof w === 'object' && w.isSubpackage === true && w.path) {
+      roots.push(w.path);
+    }
+    return roots;
   } catch (e) {
     console.log('✗ 读取 app.json 失败:', e.message);
     return [];

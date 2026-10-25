@@ -130,6 +130,12 @@ const BUILD_FILES = [
   'miniprogram/pkg-dev/worker-tests.js',        // 测试项做什么（注册表与实现）
   'miniprogram/core/bridge-factory.js',      // 桥就绪与分包兜底路径
   'miniprogram/core/worker-bridge.js',       // 测试项经它驱动内核
+  // ↓ worker 独立分包的开关与门控（2026-10-25 加入）：
+  //   app.json 的 workers.isSubpackage 决定 Worker 能否创建，
+  //   core/worker-pkg.js 是预下载门控 —— 这两处任一改动都会改变真机行为，
+  //   却不在 worker-bridge.js 里 ⇒ 必须单独纳入指纹，否则改了账本不作废。
+  'miniprogram/app.json',
+  'miniprogram/core/worker-pkg.js',
   'miniprogram/core/diag.js',                // 取证数据源
   'miniprogram/workers/parse-worker.js',     // 被测的解析实现
   'miniprogram/workers/lib/diag.js',         // 同上（worker 侧副本）
