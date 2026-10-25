@@ -1508,6 +1508,140 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
       const fCall = /if\s*\(\s*r\s*&&\s*r\.faceIndex\s*>=\s*0\s*\)\s*\{[^}]*setCandidateFace/.test(code);
       return eCall && fCall;
     })(), 'candidate cleared on miss');
+
+  // ── 回归：已选中的边 A，进探选后没扫到任何边就退出 ⇒ 应仍是边 A ──
+  // 语义：**统一保留最近一次的候选/选择**。
+  // 之前选中的边 A 是「最近一次的选择」，应当作为探选的**初值**；
+  // 进探选后一个候选都没扫到 ⇒ 退回边 A，而不是清空。
+  // ⚠️ 判据不能只查「出现过 _probeKeepEdge」—— 字段**声明**处就含这名字，
+  //    「完全不记录初值」的退化也会通过 ⇒ 必须查它被**真正使用**的地方。
+  ok('R-PROBE 页面层记录「进入探选前的已选中」作为初值（keepEdge/keepFace）',
+    (function () {
+      const st = methodBody(pageSrc, 'onTouchStart');
+      const end = methodBody(pageSrc, 'onTouchEnd');
+      const cb = methodBody(pageSrc, '_commitProbePick');
+      if (!st || !end || !cb) return false;
+      const sc = stripComments(st), ec = stripComments(end), cc = stripComments(cb);
+      return /_probeKeepEdge\s*=\s*this\.raw\.edge\.idx/.test(sc)
+        && /_probeKeepFace\s*=\s*this\.raw\.face/.test(sc)
+        && /keepEdge:\s*this\._probeKeepEdge/.test(ec)
+        && /c\.keepEdge/.test(cc);
+    })(), 'keep cache not really used');
+  ok('R-PROBE 初值在 onTouchStart 捕获（必须在 clearPanel 之前，否则拿不到）',
+    (function () {
+      const b = methodBody(pageSrc, 'onTouchStart');
+      if (!b) return false;
+      const code = stripComments(b);
+      return /_probeKeepEdge\s*=\s*this\.raw\.edge\.idx/.test(code)
+        && /_probeKeepFace\s*=\s*this\.raw\.face/.test(code);
+    })(), 'keep cache not captured at start');
+  ok('R-PROBE 提交时「没有候选」回落到初值（边 A 不被清空）',
+    (function () {
+      if (!commitBody) return false;
+      const code = stripComments(commitBody);
+      // 边：idx 依次回落到 滑动中候选 → 初值
+      return /idx\s*=\s*c\.edgeIndex\s*>=\s*0\s*\?\s*c\.edgeIndex\s*:\s*c\.keepEdge/.test(code);
+    })(), 'no fallback to keepEdge');
+  ok('R-PROBE 提交时「没有候选」回落到初值（面）',
+    (function () {
+      if (!commitBody) return false;
+      const code = stripComments(commitBody);
+      return /if\s*\(!r\s*&&\s*c\.keepFace\)\s*r\s*=\s*c\.keepFace/.test(code);
+    })(), 'no fallback to keepFace');
+  ok('R-PROBE 抬手把初值一并传给提交函数（keepEdge/keepFace）',
+    (function () {
+      if (!endBody) return false;
+      const code = stripComments(endBody);
+      return /keepEdge:\s*this\._probeKeepEdge/.test(code)
+        && /keepFace:\s*this\._probeKeepFace/.test(code);
+    })(), 'keep not passed to commit');
+
+  // ── 端到端行为验证（不只查源码结构，直接跑提交逻辑）──
+  // 源码级断言只能证明「代码长这样」，证明不了「行为对不对」。
+  // 这里把 _commitProbePick 的函数体编译出来、配上替身 viewer/parsed，
+  // 直接跑真实场景，断言最终选中与画面高亮。
+  (function () {
+    const commitSrc = methodBody(pageSrc, '_commitProbePick');
+    if (!commitSrc) { ok('R-PROBE 端到端行为验证（取不到 _commitProbePick）', false, 'no body'); return; }
+    const fnBody = commitSrc.slice(commitSrc.indexOf('{') + 1, commitSrc.lastIndexOf('}'));
+    // PICK_TOLERANCE 是页面模块级常量，独立函数看不到 ⇒ 注入为形参
+    const commitFn = new Function('PICK_TOLERANCE', 'x', 'y', 'cand', fnBody);
+    const EDGES = [
+      { index: 0, name: 'A', length: 10, vertices: [[0, 0, 0], [1, 0, 0]] },
+      { index: 1, name: 'B', length: 20, vertices: [[1, 0, 0], [2, 0, 0]] },
+      { index: 2, name: 'C', length: 30, vertices: [[2, 0, 0], [3, 0, 0]] },
+    ];
+    const FACES = [{ index: 0, name: 'F1', area: 100, surfaceType: 'plane', triStart: 0, triCount: 3 }];
+    function makeCtx(pickEdgeIdx, faces) {
+      const calls = { hl: [], clearFace: 0, clearPanel: 0, refresh: 0 };
+      const ctx = {
+        data: { ready: true, measureKind: 'edge', unit: 'mm', ignoreOcclusion: false },
+        parsed: { edges: EDGES, faces: faces || [] },
+        raw: { edge: null, face: null, distance: null, line: null },
+        viewer: {
+          pickEdgeAt: () => pickEdgeIdx,
+          pickFaceAt: () => null,
+          setHighlightEdge: (i) => calls.hl.push(i),
+          clearPickFace: () => { calls.clearFace++; },
+          setHighlightFace: () => {},
+        },
+        clearPanel() { calls.clearPanel++; this.raw.edge = this.raw.face = this.raw.distance = this.raw.line = null; },
+        refreshMeasurement() { calls.refresh++; },
+        _c: calls,
+      };
+      return ctx;
+    }
+    const run = (ctx, fallback) => commitFn.call(ctx, 12, 100, 100, fallback);
+
+    // 场景 1：已选边 A，进探选后**一个候选都没扫到**，抬手位置也没命中
+    // ⇒ 期望：仍是边 A，且画面高亮与面板都恢复
+    {
+      const ctx = makeCtx(-1);
+      ctx.raw.edge = { edge: EDGES[0], idx: 0 };
+      run(ctx, { edgeIndex: -1, faceIndex: -1, face: null, keepEdge: 0, keepFace: null });
+      ok('R-PROBE 行为：已选边 A + 没扫到候选 ⇒ 抬手后仍是边 A',
+        !!ctx.raw.edge && ctx.raw.edge.idx === 0, ctx.raw.edge && ctx.raw.edge.idx);
+      ok('R-PROBE 行为：画面高亮重新落回边 A',
+        ctx._c.hl[ctx._c.hl.length - 1] === 0, ctx._c.hl);
+      ok('R-PROBE 行为：信息面板重新弹出（信息没丢）',
+        ctx._c.refresh > 0, ctx._c.refresh);
+    }
+    // 场景 2：已选边 A，扫到边 B ⇒ 选 B（滑动中候选优先于初值）
+    {
+      const ctx = makeCtx(-1);
+      ctx.raw.edge = { edge: EDGES[0], idx: 0 };
+      run(ctx, { edgeIndex: 1, faceIndex: -1, face: null, keepEdge: 0, keepFace: null });
+      ok('R-PROBE 行为：已选 A 但扫到 B ⇒ 选 B',
+        !!ctx.raw.edge && ctx.raw.edge.idx === 1, ctx.raw.edge && ctx.raw.edge.idx);
+    }
+    // 场景 3：什么都没选过，也没扫到 ⇒ 清空
+    {
+      const ctx = makeCtx(-1);
+      run(ctx, { edgeIndex: -1, faceIndex: -1, face: null, keepEdge: -1, keepFace: null });
+      ok('R-PROBE 行为：无初值且无候选 ⇒ 清空选中', !ctx.raw.edge, ctx.raw.edge);
+      ok('R-PROBE 行为：无初值且无候选 ⇒ 画面高亮也清掉',
+        ctx._c.hl[ctx._c.hl.length - 1] === -1, ctx._c.hl);
+    }
+    // 场景 4：抬手位置恰好命中边 C ⇒ 选 C（指哪选哪，最优先）
+    {
+      const ctx = makeCtx(2);
+      ctx.raw.edge = { edge: EDGES[0], idx: 0 };
+      run(ctx, { edgeIndex: -1, faceIndex: -1, face: null, keepEdge: 0, keepFace: null });
+      ok('R-PROBE 行为：抬手位置命中 C ⇒ 选 C（优先于初值 A）',
+        !!ctx.raw.edge && ctx.raw.edge.idx === 2, ctx.raw.edge && ctx.raw.edge.idx);
+    }
+    // 场景 5：面档 —— 已选面 F1，探选没扫到，抬手 ⇒ 仍是 F1
+    {
+      const ctx = makeCtx(-1, FACES);
+      ctx.data.measureKind = 'face';
+      const faceObj = { faceIndex: 0, point: [1, 2, 3], distance: 5, face: FACES[0] };
+      ctx.raw.face = faceObj;
+      run(ctx, { edgeIndex: -1, faceIndex: -1, face: null, keepEdge: -1, keepFace: faceObj });
+      ok('R-PROBE 行为：面档已选 F1 + 没扫到候选 ⇒ 抬手后仍是 F1',
+        !!ctx.raw.face && ctx.raw.face.faceIndex === 0, ctx.raw.face && ctx.raw.face.faceIndex);
+      ok('R-PROBE 行为：面档信息面板重新弹出', ctx._c.refresh > 0, ctx._c.refresh);
+    }
+  })();
   ok('R-PROBE 探选命中后落选中边高亮（否则面板有信息、画面没有红边）',
     !!commitBody && /setHighlightEdge\(\s*idx\s*\)/.test(commitBody), 'missing setHighlightEdge(idx)');
   ok('R-PROBE 探选命中后落选中面高亮（否则面板有信息、画面没有面片）',
