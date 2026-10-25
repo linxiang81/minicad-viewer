@@ -33,10 +33,9 @@ function createProbeSelector(opts) {
   let state = STATE_IDLE;
   let startT = 0;         // 按下时刻
   let startX = 0, startY = 0;
-  let lastX = 0, lastY = 0;
-  let travel = 0;         // 累计位移（预备期看它是否超抖动预算）
-  let pickTravel = 0;     // 累计位移（探选期看它是否超重拾取阈值）
-  let dirty = false;      // 探选期：需要重拾取一次
+  let lastX = 0, lastY = 0;   // 上一次 move 的位置（探选期的增量基准）
+  let travel = 0;         // 预备期累计位移（判定「其实想旋转」）
+  let pendingTravel = 0;  // 探选期：自上次拾取以来的累计位移
   let progress = 0;       // 预备进度 0..1
 
   function setState(s) {
@@ -47,7 +46,7 @@ function createProbeSelector(opts) {
 
   function reset() {
     state = STATE_IDLE;
-    startT = 0; travel = 0; pickTravel = 0; dirty = false; progress = 0;
+    startT = 0; travel = 0; pendingTravel = 0; progress = 0;
     lastX = 0; lastY = 0;
   }
 
@@ -57,20 +56,18 @@ function createProbeSelector(opts) {
     startT = t;
     startX = x; startY = y;
     lastX = x; lastY = y;
-    travel = 0; pickTravel = 0; dirty = false; progress = 0;
+    travel = 0; pendingTravel = 0; progress = 0;
     if (onStateChange) onStateChange(state);
   }
 
   // 手指移动。
-  // 返回 'probing-dirty' 表示「探选态且移动超阈值，需要重拾取」。
+  // 返回 'probing-dirty' 表示「探选态且移动够了，需要重拾取」。
   function move(x, y, t) {
     if (state === STATE_IDLE) return null;
-    const dx = x - startX, dy = y - startY;
-    // 累计位移：预备期用手抖预算判定「其实想旋转」；探选期用重拾取阈值。
-    // 两者都用「相对按下点」而不是「相对上一点」—— 上一点在抖动时会被
-    // 放大成假移动。
-    const fromStart = Math.hypot(dx, dy);
+    // 预备期：用「相对按下点」的距离判定抖动预算 —— 必须相对按下点，
+    // 因为这里要回答的是「用户是不是其实想旋转」。
     if (state === STATE_ARMING) {
+      const fromStart = Math.hypot(x - startX, y - startY);
       travel = fromStart;
       if (travel > JITTER_BUDGET) {
         // 用户想旋转：放弃探选预备，回到普通手势。
@@ -79,12 +76,19 @@ function createProbeSelector(opts) {
       }
       return null;
     }
-    // probing
-    pickTravel = fromStart;
+    // 探选期：增量位移（相对**上一次** move），并把增量累积到 pendingTravel。
+    //
+    // ⚠️ 这里必须用增量，不能用「相对按下点」的距离：
+    //    相对按下点的距离一旦超过 PICK_STEP 就永远超 ⇒ 若再配一个「只触发一次」
+    //    的标志位，候选就只更新一次就永久卡死（真机实测：手指动一次后
+    //    候选再也不动了）。累积消费（触发后清零）则慢速移动也能攒够阈值，
+    //    快速移动则每次都超阈值 —— 后者由宿主的帧节流合并。
+    const step = Math.hypot(x - lastX, y - lastY);
     lastX = x; lastY = y;
-    if (pickTravel > PICK_STEP) {
-      if (!dirty) { dirty = true; return 'probing-dirty'; }
-      return null;
+    pendingTravel += step;
+    if (pendingTravel > PICK_STEP) {
+      pendingTravel = 0;   // 消费：这段位移已计入一次拾取
+      return 'probing-dirty';
     }
     return null;
   }

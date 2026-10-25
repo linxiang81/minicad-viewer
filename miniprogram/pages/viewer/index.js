@@ -774,6 +774,13 @@ Page({
     if (this.probeArmTimer) { clearInterval(this.probeArmTimer); this.probeArmTimer = null; }
   },
   _onProbeState(s) {
+    if (s === 'arming') {
+      // 预备态（手指已按下，还没到 600ms）：此处**故意不做任何清理**。
+      // 为什么不在这时隐藏上一次选择的信息框：预备态抬手仍走**单击**规则，
+      // 而单击会重新弹面板 —— 若在按下就 clearPanel()，每次单击都会
+      // 「面板先消失再出现」，视觉上闪一下。等 600ms 真正就绪再隐藏。
+      return;
+    }
     if (s === 'probing') {
       // 就绪：环常亮，并把手指锚点对齐到当前位置 —— 探选期我们不把 touchMove
       // 转发给 viewer，lastTouches 会停在按下时刻，下次拖动会猛跳一下。
@@ -781,6 +788,17 @@ Page({
       this.setData({ probeProgress: 1, probeReady: true });
       const ts = this.touchStart ? [this.touchStart] : null;
       this.viewer && this.viewer.resetTouchAnchor(ts);
+      // 进入探选（就绪）⇒ 隐藏上一次选择的信息框。
+      // 为什么：探选的目的就是「换一条选」，旧信息框讲的是上一个对象，
+      // 留在屏幕上会让人误以为当前探到的就是它。
+      //
+      // ⚠️ 为什么放在 probing 而不是 arming（按下的那一刻）：
+      //    arming 阶段抬手仍走**单击**规则，而单击会重新弹面板 ——
+      //    若在 arming 就 clearPanel()，每次单击都会「面板先消失再出现」，
+      //    视觉上闪一下。等 600ms 真正就绪才隐藏，单击完全不受影响。
+      // ⚠️ 只关面板，**不动画面上的选中高亮** —— 高亮是「已选中的东西」，
+      //    抬手时才决定去留（未命中会清掉，见 _commitProbePick）。
+      this.clearPanel();
     }
   },
   _onProbeProgress(p) {

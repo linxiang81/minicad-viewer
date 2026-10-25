@@ -22,14 +22,23 @@
     <view wx:if="{{verBadge}}" class="verbadge {{verBadge.tone}}">{{verBadge.text}}</view>
   </view>
 
-  <!-- 探选预备进度：手指位置的环形指示。
-       pointer-events:none（wxss 里设）⇒ 不挡 canvas 的触摸。
-       进度随 600ms 走满；就绪后 probeReady=true ⇒ 环常亮。 -->
+  <!-- 探选预备进度：环形指示。
+       ⚠️ 位置：放在手指点的**正上方**（不是正中心）—— 正中心会被手指
+          本身挡住，用户根本看不到「就绪了没有」（真机实测）。
+       ⚠️ pointer-events:none（wxss 里设）⇒ 不挡 canvas 的触摸。
+       ⚠️ 全部用纯 CSS 画（不用 SVG）：
+          - 底环是 border-radius:50% + border ⇒ **一定是完整圆**。
+          - 进度弧用「两片 border 上色 + 整体旋转」（与项目里加载动画 .spin
+            同构，已在真机验证过），预备期转一圈表示「正在等」，就绪后停下。
+          为什么不用 SVG 的 stroke-dashoffset：小程序对 SVG 属性的动态绑定
+          （stroke-dashoffset / transform）支持不稳，且项目里零 SVG 先例。
+          为什么不能用纯 border 画「连续弧」：border 只能给 4 条边分别上色，
+          要拼连续弧只能拼四分之一段 —— 真机实测显示为半圆/缺角，
+          且旋转它只是旋转那 1/4 段，进度完全不对。 -->
   <view wx:if="{{probeActive}}" class="probe-ring {{probeReady ? 'ready' : ''}}"
         style="left:{{probeX}}px; top:{{probeY}}px;">
-    <view class="probe-ring-track"></view>
-    <view class="probe-ring-arc" style="transform: rotate({{probeProgress * 360}}deg);"></view>
-    <view class="probe-ring-dot"></view>
+    <view class="probe-ring-track" style="opacity:{{0.35 + 0.65 * probeProgress}};"></view>
+    <view class="probe-ring-spin"></view>
   </view>
 
   <!-- 加载/进度 -->

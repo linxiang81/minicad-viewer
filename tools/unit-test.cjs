@@ -1369,6 +1369,42 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
       HOLD_MS === 600 && JITTER_BUDGET === 8 && PICK_STEP === 4 && PICK_TOLERANCE === 12,
       [HOLD_MS, JITTER_BUDGET, PICK_STEP, PICK_TOLERANCE].join('/'));
   }
+  {
+    // ── 回归：候选只更新一次就永久卡死（真机实测：手指动一次后候选再也不动了）──
+    // 根因：旧实现用「相对按下点」的距离判阈值，且用一个**从不被消费**的
+    //       dirty 标志去重 ⇒ 手指一旦移过阈值，dirty 永远为 true，
+    //       第二次起再也不返回 'probing-dirty' ⇒ 候选再也不更新。
+    // 正确语义：探选期用**增量位移**（相对上一次 move），触发后消费掉。
+    const p = createProbeSelector({});
+    p.begin(100, 100, 1000);
+    p.tick(1000 + HOLD_MS);
+    const r1 = p.move(110, 100, 1600);   // 第一次移动 10px ⇒ 触发
+    const r2 = p.move(120, 100, 1610);   // 第二次移动 10px ⇒ 必须再触发
+    const r3 = p.move(130, 100, 1620);   // 第三次 ⇒ 还要再触发
+    ok('R-PROBE 探选期连续移动会连续触发重拾取（回归：候选曾只更新一次就卡死）',
+      r1 === 'probing-dirty' && r2 === 'probing-dirty' && r3 === 'probing-dirty',
+      [r1, r2, r3].join('/'));
+  }
+  {
+    // 慢速移动：增量累加够阈值也应触发（否则小幅慢移永远不更新候选）
+    const p = createProbeSelector({});
+    p.begin(100, 100, 1000);
+    p.tick(1000 + HOLD_MS);
+    const seq = [];
+    for (let i = 1; i <= 6; i++) seq.push(p.move(100 + i * 2, 100, 1600 + i * 10));
+    ok('R-PROBE 慢速小幅移动靠增量累加也能触发（每次 2px，攒够 4px 即触发）',
+      seq.filter((r) => r === 'probing-dirty').length >= 2, JSON.stringify(seq));
+  }
+  {
+    // 微小抖动（未超阈值）不应触发
+    const p = createProbeSelector({});
+    p.begin(100, 100, 1000);
+    p.tick(1000 + HOLD_MS);
+    const seq = [];
+    for (let i = 1; i <= 3; i++) seq.push(p.move(100 + i, 100, 1600 + i * 10));
+    ok('R-PROBE 探选期微小抖动不触发重拾取',
+      seq.every((r) => r === null), JSON.stringify(seq));
+  }
 
   // ── 源码级断言（防止「接上了但没生效」）──
   const pageSrc = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
@@ -1487,6 +1523,84 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /\.probe-ring\s*\{[^}]*pointer-events:\s*none/.test(wxssP), 'missing pointer-events:none');
   ok('R-PROBE 引导文案含「按住不动」（用户才知道有这个模式）',
     /按住不动/.test(wxmlP), 'missing guide text');
+
+  // ── 回归：圆环只画了半圆（真机实测）──
+  // 根因：用 CSS border 拼接「进度弧」——border 只能给 4 条边分别上色，
+  //       要做连续弧只能拼四分之一段 ⇒ 实际只显示 1/4 圆（看着像半圆/缺角），
+  //       且旋转它只是旋转那 1/4 段，进度完全不对。
+  // 现在：底环 = 完整圆（border-radius:50% + 整圈 border）；
+  //       进度 = 一个 1/4 弧**绕圈旋转**（与项目里 .spin 同构，真机已验证），
+  //       底环透明度随进度加深 ⇒ 任何时刻看到的都是完整圆 + 一个旋转弧。
+  const trackRule = (/\.probe-ring-track\s*\{([^}]*)\}/.exec(wxssP) || [])[1] || '';
+  ok('R-PROBE 底环是完整圆（border-radius:50% + 整圈 border）',
+    /border-radius:\s*50%/.test(trackRule) && /border:\s*4rpx solid/.test(trackRule),
+    'track rule: ' + trackRule.trim().slice(0, 120));
+  const spinRule = (/\.probe-ring-spin\s*\{([^}]*)\}/.exec(wxssP) || [])[1] || '';
+  ok('R-PROBE 进度用「旋转弧」表达（不是 border 拼的静态半圆）',
+    spinRule.length > 0 && /animation:\s*probe-spin/.test(spinRule),
+    'spin rule: ' + spinRule.trim().slice(0, 120));
+  ok('R-PROBE 旋转弧有 keyframes（真的会转）',
+    /@keyframes\s+probe-spin/.test(wxssP), 'missing keyframes');
+  ok('R-PROBE 就绪后旋转弧停下（避免一直转让人以为还在等）',
+    /\.probe-ring\.ready\s+\.probe-ring-spin\s*\{[^}]*animation:\s*none/.test(wxssP),
+    'ready does not stop the spin');
+  // 旧实现残留检查：不得再有「用两片 border 上色当静态进度弧」的写法。
+  // ⚠️ 只查 .probe-ring-arc 这条规则：加载 spinner(.spin) 用
+  //    border-top-color 做「旋转一段弧」是**正确**做法，不能误伤。
+  ok('R-PROBE 不再有独立的 probe-ring-arc 规则（旧半圆实现已下线）',
+    !/\.probe-ring-arc\s*\{/.test(wxssP), 'legacy .probe-ring-arc still present');
+  ok('R-PROBE 探选环不用 SVG（小程序对 SVG 动态属性绑定支持不稳）',
+    !/<svg[\s\S]*?probe-ring/.test(wxmlP), 'svg still used');
+
+  // ── 回归：圆环显示在手指区域被手指挡住（真机实测）──
+  // 环心必须在手指点**上方**，不能正中心。
+  const ringRule = (/\.probe-ring\s*\{([^}]*)\}/.exec(wxssP) || [])[1] || '';
+  ok('R-PROBE 探选环不居中于手指点（margin-top 必须是负值把环上移）',
+    /margin-top:\s*-\d+rpx/.test(ringRule), ringRule.trim().slice(0, 120));
+  ok('R-PROBE 探选环上移量 ≥ 环高的一半（确保环在指腹之外）',
+    (function () {
+      const mt = /margin-top:\s*-(\d+)rpx/.exec(ringRule);
+      const h = /height:\s*(\d+)rpx/.exec(ringRule);
+      if (!mt || !h) return false;
+      return Number(mt[1]) >= Number(h[1]);
+    })(), ringRule.trim().slice(0, 120));
+
+  // ── 回归：进入探选后应隐藏上一次选择的信息框（真机反馈）──
+  const stateBody = methodBody(pageSrc, '_onProbeState');
+  ok('R-PROBE _onProbeState 存在（提取器未失配）', !!stateBody && stateBody.indexOf('_onProbeState') === 0,
+    stateBody ? 'ok' : 'not found');
+  // ⚠️ 隐藏必须发生在 **probing**（就绪）而不是 arming（按下）：
+  //    arming 阶段抬手仍走单击规则，单击会重新弹面板；若在 arming 就清，
+  //    每次单击都会「面板先消失再出现」⇒ 视觉上闪一下（回归）。
+  // 判据按**分支块**判定（不能用「字符串位置在 probing 之前」——
+  //    那样判据方向会写反，且分支块里还有注释，位置不可靠）。
+  (function () {
+    if (!stateBody) { ok('R-PROBE 信息框隐藏的分支判定（缺 _onProbeState）', false, 'no body'); return; }
+    const ai = stateBody.indexOf("'arming'");
+    const pi = stateBody.indexOf("'probing'");
+    const armingBlk = ai >= 0 ? blockBody(stateBody, ai) : null;
+    const probingBlk = pi >= 0 ? blockBody(stateBody, pi) : null;
+    // ⚠️ 判据必须对着**剥掉注释**的代码说话：分支里的注释会写
+    //    「若在按下就 clearPanel()」这类说明，字面上就含 clearPanel()，
+    //    不剥注释就会把注释当成代码 ⇒ 判据永远红。
+    const armingCode = armingBlk ? stripComments(armingBlk) : null;
+    const probingCode = probingBlk ? stripComments(probingBlk) : null;
+    // ⚠️ 必须要求 arming 分支**存在**：若源码里根本没有 'arming' 判断，
+    //    armingBlk 为 null ⇒ 「arming 里没有 clearPanel」恒真 ⇒ 判据形同虚设
+    //    （实测：把 clearPanel 挪进新增的 arming 分支，断言依然绿）。
+    ok('R-PROBE _onProbeState 里存在 arming 分支（判据前提，缺失则守护失效）',
+      armingBlk !== null, 'no arming branch');
+    ok('R-PROBE 进入探选（就绪）时隐藏上一次选择的信息框',
+      !!probingCode && /clearPanel\(\)/.test(probingCode), 'not in probing block');
+    // ⚠️ 判据范围要覆盖「arming 分支**及其之前**」：
+    //    实测把 clearPanel() 插在 `if (s === 'arming')` 那一行**之前**时，
+    //    只查 arming 块会漏掉它 ⇒ 判据假绿。
+    const beforeArming = ai >= 0 ? stripComments(stateBody.slice(0, ai)) : null;
+    ok('R-PROBE 信息框不在 arming（按下）时隐藏（否则单击会闪面板）',
+      armingCode !== null && !/clearPanel\(\)/.test(armingCode)
+      && beforeArming !== null && !/clearPanel\(\)/.test(beforeArming),
+      'clearPanel before/in arming block');
+  })();
 
   // 探选只在「测量：选边/选面」档启用
   const enabledBody = methodBody(pageSrc, '_probeEnabled');
