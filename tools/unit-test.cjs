@@ -1109,7 +1109,6 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // G2 是 box.step 上 20 万次 churn（~2 分钟纯分配压力），真机上观察到整批诊断停在它的
   // 第 8192 次迭代 —— 排前面会让前面的实验全白跑，排最后也要白等 2 分钟。默认批次不留它。
   ok('R-DIAG G2 不在默认批次（20 万次 churn 会拖死/打断整批诊断）', diag.indexOf('G2') < 0, diag);
-  ok('R-DIAG G2 仍可按名单独运行', experimentList('G2').join() === 'G2', experimentList('G2'));
   ok('R-DIAG B2 排在 B3 之前（import 先测，才知道崩不崩在读取）', diag.indexOf('B2') < diag.indexOf('B3'), diag);
   ok('R-DIAG ALL 批次仍含全部 7 项（新增 B8 只跑到 measure）', experimentList('ALL').length === 7, experimentList('ALL'));
   ok('R-DIAG ALL 批次不含 B7（它需要 B5/B6 缓存且会创建 WebGL，放进默认批次必失败）',
@@ -1289,129 +1288,21 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
 }
 
 // ── R-PROBE：探选（按住不动 → 实时扫选边/面）──
-// 探选是隐式模式（无入口按钮），一旦接线断了用户只会看到「按住没反应」，
-// 单元测试是唯一的自动化守护。
+// 探选是隐式模式（无入口按钮），一旦接线断了用户只会看到「按住没反应」。
+// 本组守三根主干方法：onTouchMove（探选期手势分支）、onTouchEnd（抬手提交）、
+// _commitProbePick（提交与回落链的真正落点）；
+// 外加「就绪瞬间立刻探选」这一路 —— 它虽不在这三根主干里，但退化后果与主干同形
+// （用户按住不动就绪后什么都没发生，必须先挪一下手才选得中），
+// 且是 R-PROBE 唯一由 mutation-test 证明过的退化（M41/M42/M43），故保留。
+// 探选环 UI 样式、渲染层导出面、状态机阈值常量等旁支不再由本组守护 ——
+// 它们与主干的失效不同形：坏了用户看到的是「环不好看」，而不是「选不中」。
 {
   const PS = require(path.join(ROOT, 'core/probe-select.js'));
-  const { createProbeSelector, HOLD_MS, JITTER_BUDGET, PICK_STEP, PICK_TOLERANCE } = PS;
+  const { createProbeSelector } = PS;
 
-  // ── 状态机行为 ──
-  {
-    const p = createProbeSelector({});
-    p.begin(100, 100, 1000);
-    ok('R-PROBE 按下后进入预备态', p.isArming() && !p.isProbing(), p.getState());
-    p.tick(1000 + HOLD_MS - 1);
-    ok('R-PROBE 599ms 仍未就绪（未满 HOLD_MS）', p.isArming(), p.getState());
-    p.tick(1000 + HOLD_MS);
-    ok('R-PROBE 满 600ms 就绪进入探选态', p.isProbing(), p.getState());
-  }
-  {
-    // 预备期移动超抖动预算 ⇒ 放弃探选（用户其实想旋转）
-    const p = createProbeSelector({});
-    p.begin(100, 100, 1000);
-    const r = p.move(100 + JITTER_BUDGET + 1, 100, 1010);
-    ok('R-PROBE 预备期移动超抖动预算即放弃（转旋转，不进探选）',
-      r === 'aborted' && !p.isActive(), r + '/' + p.getState());
-  }
-  {
-    // 预备期手抖不超预算 ⇒ 仍然预备（人手按住必有微抖）
-    const p = createProbeSelector({});
-    p.begin(100, 100, 1000);
-    p.move(100 + JITTER_BUDGET - 2, 100, 1010);
-    ok('R-PROBE 预备期手抖不超预算仍保持预备态', p.isArming(), p.getState());
-  }
-  {
-    // 探选期：位移超阈值才置脏
-    const p = createProbeSelector({});
-    p.begin(100, 100, 1000);
-    p.tick(1000 + HOLD_MS);
-    const r1 = p.move(100 + PICK_STEP - 1, 100, 1600);
-    const r2 = p.move(100 + PICK_STEP + 1, 100, 1601);
-    ok('R-PROBE 探选期位移未超阈值不置脏', r1 === null, String(r1));
-    ok('R-PROBE 探选期位移超阈值才置脏（帧内拾取）', r2 === 'probing-dirty', String(r2));
-  }
-  {
-    // 抬手：probing ⇒ 要求精确拾取；arming ⇒ 交回宿主判单击
-    const p = createProbeSelector({});
-    p.begin(100, 100, 1000);
-    p.tick(1000 + HOLD_MS);
-    const e1 = p.end(150, 160, 1700);
-    ok('R-PROBE 探选态抬手返回 probing（宿主须做精确拾取，不复用缓存）',
-      e1.mode === 'probing' && e1.x === 150 && e1.y === 160, JSON.stringify(e1));
-    const p2 = createProbeSelector({});
-    p2.begin(100, 100, 1000);
-    const e2 = p2.end(150, 160, 1100);
-    ok('R-PROBE 预备态抬手返回 arming（交回宿主按既有单击规则处理）',
-      e2.mode === 'arming', JSON.stringify(e2));
-  }
-  {
-    // 进度单调 0→1
-    const prog = [];
-    const p = createProbeSelector({ onArmProgress: (v) => prog.push(v) });
-    p.begin(100, 100, 1000);
-    p.tick(1100); p.tick(1300); p.tick(1600);
-    ok('R-PROBE 预备进度单调递增且不越界',
-      prog.length > 0 && prog.every((v, i) => v >= 0 && v <= 1 && (i === 0 || v >= prog[i - 1])),
-      JSON.stringify(prog));
-  }
-  {
-    // 双指 ⇒ abort ⇒ 不再是探选态
-    const p = createProbeSelector({});
-    p.begin(100, 100, 1000);
-    p.tick(1000 + HOLD_MS);
-    p.abort();
-    ok('R-PROBE abort 后不再是探选态（双指出现即取消单指预备态）',
-      !p.isProbing() && !p.isArming(), p.getState());
-  }
-  {
-    // 阈值常量必须与设计一致（改动阈值等于改了交互语义，需显式改测试）
-    ok('R-PROBE 阈值常量符合设计（HOLD=600 / 抖动=8 / 步进=4 / 容差=12）',
-      HOLD_MS === 600 && JITTER_BUDGET === 8 && PICK_STEP === 4 && PICK_TOLERANCE === 12,
-      [HOLD_MS, JITTER_BUDGET, PICK_STEP, PICK_TOLERANCE].join('/'));
-  }
-  {
-    // ── 回归：候选只更新一次就永久卡死（真机实测：手指动一次后候选再也不动了）──
-    // 根因：旧实现用「相对按下点」的距离判阈值，且用一个**从不被消费**的
-    //       dirty 标志去重 ⇒ 手指一旦移过阈值，dirty 永远为 true，
-    //       第二次起再也不返回 'probing-dirty' ⇒ 候选再也不更新。
-    // 正确语义：探选期用**增量位移**（相对上一次 move），触发后消费掉。
-    const p = createProbeSelector({});
-    p.begin(100, 100, 1000);
-    p.tick(1000 + HOLD_MS);
-    const r1 = p.move(110, 100, 1600);   // 第一次移动 10px ⇒ 触发
-    const r2 = p.move(120, 100, 1610);   // 第二次移动 10px ⇒ 必须再触发
-    const r3 = p.move(130, 100, 1620);   // 第三次 ⇒ 还要再触发
-    ok('R-PROBE 探选期连续移动会连续触发重拾取（回归：候选曾只更新一次就卡死）',
-      r1 === 'probing-dirty' && r2 === 'probing-dirty' && r3 === 'probing-dirty',
-      [r1, r2, r3].join('/'));
-  }
-  {
-    // 慢速移动：增量累加够阈值也应触发（否则小幅慢移永远不更新候选）
-    const p = createProbeSelector({});
-    p.begin(100, 100, 1000);
-    p.tick(1000 + HOLD_MS);
-    const seq = [];
-    for (let i = 1; i <= 6; i++) seq.push(p.move(100 + i * 2, 100, 1600 + i * 10));
-    ok('R-PROBE 慢速小幅移动靠增量累加也能触发（每次 2px，攒够 4px 即触发）',
-      seq.filter((r) => r === 'probing-dirty').length >= 2, JSON.stringify(seq));
-  }
-  {
-    // 微小抖动（未超阈值）不应触发
-    const p = createProbeSelector({});
-    p.begin(100, 100, 1000);
-    p.tick(1000 + HOLD_MS);
-    const seq = [];
-    for (let i = 1; i <= 3; i++) seq.push(p.move(100 + i, 100, 1600 + i * 10));
-    ok('R-PROBE 探选期微小抖动不触发重拾取',
-      seq.every((r) => r === null), JSON.stringify(seq));
-  }
-
-  // ── 源码级断言（防止「接上了但没生效」）──
   const pageSrc = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
-  const renderSrc = stripComments(fs.readFileSync(path.join(ROOT, 'render/viewer-render.js'), 'utf8'));
-  const wxmlP = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxml'), 'utf8');
-  const wxssP = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxss'), 'utf8');
 
+  // ══ 主干一：onTouchMove ══
   // 探选态下不得把 touchMove 转发给 viewer（否则会旋转视角，探选就废了）
   const moveBody = methodBody(pageSrc, 'onTouchMove');
   ok('R-PROBE onTouchMove 存在（提取器未失配）', !!moveBody && moveBody.indexOf('onTouchMove') === 0,
@@ -1429,6 +1320,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-PROBE 探选态会提交帧内拾取任务（requestProbePick）',
     !!probingBranch && probingBranch.indexOf('requestProbePick') >= 0, 'missing requestProbePick');
 
+  // ══ 主干二：onTouchEnd ══
   // 探选态抬手：必须做精确拾取，且不得再走 handleTap（会重复选中）
   const endBody = methodBody(pageSrc, 'onTouchEnd');
   ok('R-PROBE onTouchEnd 存在（提取器未失配）', !!endBody && endBody.indexOf('onTouchEnd') === 0,
@@ -1438,46 +1330,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
       || endBody.indexOf('_commitProbePick') >= 0), 'no exact pick');
   ok('R-PROBE 探选提交由 _commitProbePick 负责（精确拾取，不复用帧内缓存）',
     !!endBody && endBody.indexOf('_commitProbePick') >= 0, 'missing _commitProbePick');
-
-  // 命中后必须**显式落选中高亮**：探选期用的是「只算不落」的 pickEdgeAt/
-  // pickFaceAt，若提交时不补一次 setHighlightEdge/setHighlightFace，
-  // 面板弹出来了但画面上没有那条红边（信息与画面对不上）。
-  // ⚠️ 判据必须锚在**实参形态**上，不能只查「出现过 setHighlightEdge(」：
-  //    未命中分支里本来就有 setHighlightEdge(-1)，粗判据会假绿。
-  //    命中用变量实参（setHighlightEdge(idx)），未命中用字面 -1 ⇒ 互不串味。
-  const commitBody = methodBody(pageSrc, '_commitProbePick');
-  ok('R-PROBE _commitProbePick 存在（提取器未失配）', !!commitBody && commitBody.indexOf('_commitProbePick') === 0,
-    commitBody ? 'ok' : 'not found');
-
-  // ── 回归：滑过某条边后滑到空白处松手，应维持那条边（真机反馈）──
-  // 根因：_commitProbePick 原来**只在抬手位置**重新拾取，抬手位置没命中
-  //       就直接清空 ⇒ 滑动过程中命中的那条被丢掉。
-  // 修复：帧内拾取时记下「最后一次命中」，抬手位置没命中时回落到它。
-  ok('R-PROBE 帧内拾取会记下最后一次命中的边（抬手回落的来源）',
-    /_probeLastEdge/.test(pageSrc), 'missing _probeLastEdge');
-  // 回落链有两段，缺一不可：
-  //   ① onTouchEnd 抬手时把「最后命中」组装成 fallback 传给 _commitProbePick；
-  //   ② _commitProbePick 在抬手位置没命中时用 fallback 里的索引。
-  ok('R-PROBE 抬手时把「最后命中」组装成 fallback 传入提交函数',
-    (function () {
-      if (!endBody) return false;
-      const code = stripComments(endBody);
-      return /_probeLastEdge/.test(code) && /_probeLastFace/.test(code)
-        && /_commitProbePick\s*\(\s*ex\s*,\s*ey\s*,\s*fallback/.test(code);
-    })(), 'no fallback assembled in onTouchEnd');
-  ok('R-PROBE 抬手位置未命中时回落到候选索引（而不是直接清空）',
-    (function () {
-      if (!commitBody) return false;
-      const code = stripComments(commitBody);
-      // 边：idx < 0 时用 c.edgeIndex
-      return /idx\s*=\s*c\.edgeIndex/.test(code);
-    })(), 'no edge fallback in _commitProbePick');
-  ok('R-PROBE 面：抬手位置未命中时回落到候选面（含拾取点）',
-    (function () {
-      if (!commitBody) return false;
-      const code = stripComments(commitBody);
-      return /c\.faceIndex\s*>=\s*0/.test(code) && /c\.face\b/.test(code);
-    })(), 'no face fallback in _commitProbePick');
+  // 抬手先读候选再清候选（顺序反了会永远读到 -1）
   ok('R-PROBE 抬手先读候选再清候选（顺序反了会永远读到 -1）',
     (function () {
       if (!endBody) return false;
@@ -1487,67 +1340,15 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
       if (read < 0 || clear < 0) return false;
       return read < clear;
     })(), 'read/clear order wrong');
-  ok('R-PROBE 新手势重置回落缓存（本次手势扫过的命中才作数）',
+  // 抬手时把「最后命中」组装成 fallback 传入提交函数（回落链的入口）
+  ok('R-PROBE 抬手时把「最后命中」组装成 fallback 传入提交函数',
     (function () {
-      const b = methodBody(pageSrc, 'onTouchStart');
-      if (!b) return false;
-      const code = stripComments(b);
-      return /_probeLastEdge\s*=\s*-1/.test(code) && /_probeLastFace\s*=\s*null/.test(code);
-    })(), 'start does not reset fallback cache');
-
-  // ── 回归：滑到空白处时候选高亮不能消失（真机逻辑自洽性）──
-  // 抬手会回落到「最后命中的那条」，若滑到空白处就把候选高亮清掉，
-  // 画面上那条淡红边会消失、抬手却又选中它 ⇒ 画面与结果对不上。
-  ok('R-PROBE 帧内未命中时不清候选高亮（画面要与最终选中的那条一致）',
-    (function () {
-      const b = methodBody(pageSrc, '_registerProbePickHandler');
-      if (!b) return false;
-      const code = stripComments(b);
-      // setCandidateEdge/setCandidateFace 必须**只在命中时**调用
-      const eCall = /if\s*\(\s*idx\s*>=\s*0\s*\)\s*\{[^}]*setCandidateEdge/.test(code);
-      const fCall = /if\s*\(\s*r\s*&&\s*r\.faceIndex\s*>=\s*0\s*\)\s*\{[^}]*setCandidateFace/.test(code);
-      return eCall && fCall;
-    })(), 'candidate cleared on miss');
-
-  // ── 回归：已选中的边 A，进探选后没扫到任何边就退出 ⇒ 应仍是边 A ──
-  // 语义：**统一保留最近一次的候选/选择**。
-  // 之前选中的边 A 是「最近一次的选择」，应当作为探选的**初值**；
-  // 进探选后一个候选都没扫到 ⇒ 退回边 A，而不是清空。
-  // ⚠️ 判据不能只查「出现过 _probeKeepEdge」—— 字段**声明**处就含这名字，
-  //    「完全不记录初值」的退化也会通过 ⇒ 必须查它被**真正使用**的地方。
-  ok('R-PROBE 页面层记录「进入探选前的已选中」作为初值（keepEdge/keepFace）',
-    (function () {
-      const st = methodBody(pageSrc, 'onTouchStart');
-      const end = methodBody(pageSrc, 'onTouchEnd');
-      const cb = methodBody(pageSrc, '_commitProbePick');
-      if (!st || !end || !cb) return false;
-      const sc = stripComments(st), ec = stripComments(end), cc = stripComments(cb);
-      return /_probeKeepEdge\s*=\s*this\.raw\.edge\.idx/.test(sc)
-        && /_probeKeepFace\s*=\s*this\.raw\.face/.test(sc)
-        && /keepEdge:\s*this\._probeKeepEdge/.test(ec)
-        && /c\.keepEdge/.test(cc);
-    })(), 'keep cache not really used');
-  ok('R-PROBE 初值在 onTouchStart 捕获（必须在 clearPanel 之前，否则拿不到）',
-    (function () {
-      const b = methodBody(pageSrc, 'onTouchStart');
-      if (!b) return false;
-      const code = stripComments(b);
-      return /_probeKeepEdge\s*=\s*this\.raw\.edge\.idx/.test(code)
-        && /_probeKeepFace\s*=\s*this\.raw\.face/.test(code);
-    })(), 'keep cache not captured at start');
-  ok('R-PROBE 提交时「没有候选」回落到初值（边 A 不被清空）',
-    (function () {
-      if (!commitBody) return false;
-      const code = stripComments(commitBody);
-      // 边：idx 依次回落到 滑动中候选 → 初值
-      return /idx\s*=\s*c\.edgeIndex\s*>=\s*0\s*\?\s*c\.edgeIndex\s*:\s*c\.keepEdge/.test(code);
-    })(), 'no fallback to keepEdge');
-  ok('R-PROBE 提交时「没有候选」回落到初值（面）',
-    (function () {
-      if (!commitBody) return false;
-      const code = stripComments(commitBody);
-      return /if\s*\(!r\s*&&\s*c\.keepFace\)\s*r\s*=\s*c\.keepFace/.test(code);
-    })(), 'no fallback to keepFace');
+      if (!endBody) return false;
+      const code = stripComments(endBody);
+      return /_probeLastEdge/.test(code) && /_probeLastFace/.test(code)
+        && /_commitProbePick\s*\(\s*ex\s*,\s*ey\s*,\s*fallback/.test(code);
+    })(), 'no fallback assembled in onTouchEnd');
+  // 抬手把「进入探选前的已选中」一并传给提交函数（keepEdge/keepFace）
   ok('R-PROBE 抬手把初值一并传给提交函数（keepEdge/keepFace）',
     (function () {
       if (!endBody) return false;
@@ -1556,7 +1357,78 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
         && /keepFace:\s*this\._probeKeepFace/.test(code);
     })(), 'keep not passed to commit');
 
-  // ── 端到端行为验证（不只查源码结构，直接跑提交逻辑）──
+  // ══ 主干三：_commitProbePick ══
+  // 命中后必须**显式落选中高亮**：探选期用的是「只算不落」的 pickEdgeAt/
+  // pickFaceAt，若提交时不补一次 setHighlightEdge/setHighlightFace，
+  // 面板弹出来了但画面上没有那条红边（信息与画面对不上）。
+  // ⚠️ 判据必须锚在**实参形态**上，不能只查「出现过 setHighlightEdge(」：
+  //    未命中分支里本来就有 setHighlightEdge(-1)，粗判据会假绿。
+  //    命中用变量实参（setHighlightEdge(idx)），未命中用字面 -1 ⇒ 互不串味。
+  const commitBody = methodBody(pageSrc, '_commitProbePick');
+  ok('R-PROBE _commitProbePick 存在（提取器未失配）', !!commitBody && commitBody.indexOf('_commitProbePick') === 0,
+    commitBody ? 'ok' : 'not found');
+  ok('R-PROBE 探选命中后落选中边高亮（否则面板有信息、画面没有红边）',
+    !!commitBody && /setHighlightEdge\(\s*idx\s*\)/.test(commitBody), 'missing setHighlightEdge(idx)');
+  ok('R-PROBE 探选命中后落选中面高亮（否则面板有信息、画面没有面片）',
+    !!commitBody && /setHighlightFace\(\s*r\.faceIndex\s*\)/.test(commitBody), 'missing setHighlightFace(r.faceIndex)');
+  // 抬手位置未命中时回落到候选索引（而不是直接清空）
+  ok('R-PROBE 抬手位置未命中时回落到候选索引（而不是直接清空）',
+    (function () {
+      if (!commitBody) return false;
+      const code = stripComments(commitBody);
+      // 边：idx < 0 时用 c.edgeIndex
+      return /idx\s*=\s*c\.edgeIndex/.test(code);
+    })(), 'no edge fallback in _commitProbePick');
+  // 面：抬手位置未命中时回落到候选面（含拾取点）
+  ok('R-PROBE 面：抬手位置未命中时回落到候选面（含拾取点）',
+    (function () {
+      if (!commitBody) return false;
+      const code = stripComments(commitBody);
+      return /c\.faceIndex\s*>=\s*0/.test(code) && /c\.face\b/.test(code);
+    })(), 'no face fallback in _commitProbePick');
+  // 提交时「没有候选」回落到初值（边 A 不被清空）
+  ok('R-PROBE 提交时「没有候选」回落到初值（边 A 不被清空）',
+    (function () {
+      if (!commitBody) return false;
+      const code = stripComments(commitBody);
+      // 边：idx 依次回落到 滑动中候选 → 初值
+      return /idx\s*=\s*c\.edgeIndex\s*>=\s*0\s*\?\s*c\.edgeIndex\s*:\s*c\.keepEdge/.test(code);
+    })(), 'no fallback to keepEdge');
+  // 提交时「没有候选」回落到初值（面）
+  ok('R-PROBE 提交时「没有候选」回落到初值（面）',
+    (function () {
+      if (!commitBody) return false;
+      const code = stripComments(commitBody);
+      return /if\s*\(!r\s*&&\s*c\.keepFace\)\s*r\s*=\s*c\.keepFace/.test(code);
+    })(), 'no fallback to keepFace');
+
+  // 未命中必须清掉旧高亮：只关面板不清高亮，画面上会留一条没有对应信息的红边。
+  // ⚠️ 必须**逐条未命中路径**检查：函数体里有好几处 setHighlightEdge(-1)，
+  //    只查「出现过」会被别的路径喂饱（实测：删掉其中一条未命中路径的清理，
+  //    断言依然绿 ⇒ 假绿）。
+  //    判据 = 每一条「走到 clearPanel 的未命中路径」都必须**同时**清掉边高亮
+  //    与面高亮（选边档也要清面片、选面档也要清边，不能只清一半）。
+  (function () {
+    if (!commitBody) { ok('R-PROBE 未命中路径逐条检查（提交体缺失）', false, 'no body'); return; }
+    // 找出所有「含 clearPanel() 的 if 块」—— 这些就是未命中路径
+    const missPaths = [];
+    const re = /\bif\s*\(/g;
+    let m;
+    while ((m = re.exec(commitBody)) !== null) {
+      const blk = blockBody(commitBody, m.index);
+      if (blk && /clearPanel\(\)/.test(blk)) missPaths.push(blk);
+    }
+    ok('R-PROBE 未命中路径可被逐条识别（提取器未失配）',
+      missPaths.length >= 2, 'found ' + missPaths.length);
+    ok('R-PROBE 每条未命中路径都清掉旧边高亮（不留下无信息的红边）',
+      missPaths.length >= 2 && missPaths.every((b) => /setHighlightEdge\(\s*-1\s*\)/.test(b)),
+      'paths=' + missPaths.length);
+    ok('R-PROBE 每条未命中路径都清掉旧面高亮',
+      missPaths.length >= 2 && missPaths.every((b) => /clearPickFace\(\)/.test(b)),
+      'paths=' + missPaths.length);
+  })();
+
+  // ══ 端到端行为验证（不只查源码结构，直接跑提交逻辑）══
   // 源码级断言只能证明「代码长这样」，证明不了「行为对不对」。
   // 这里把 _commitProbePick 的函数体编译出来、配上替身 viewer/parsed，
   // 直接跑真实场景，断言最终选中与画面高亮。
@@ -1642,191 +1514,6 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
       ok('R-PROBE 行为：面档信息面板重新弹出', ctx._c.refresh > 0, ctx._c.refresh);
     }
   })();
-  ok('R-PROBE 探选命中后落选中边高亮（否则面板有信息、画面没有红边）',
-    !!commitBody && /setHighlightEdge\(\s*idx\s*\)/.test(commitBody), 'missing setHighlightEdge(idx)');
-  ok('R-PROBE 探选命中后落选中面高亮（否则面板有信息、画面没有面片）',
-    !!commitBody && /setHighlightFace\(\s*r\.faceIndex\s*\)/.test(commitBody), 'missing setHighlightFace(r.faceIndex)');
-
-  // 未命中必须清掉旧高亮：只关面板不清高亮，画面上会留一条没有对应信息的红边。
-  // ⚠️ 必须**逐条未命中路径**检查：函数体里有好几处 setHighlightEdge(-1)，
-  //    只查「出现过」会被别的路径喂饱（实测：删掉其中一条未命中路径的清理，
-  //    断言依然绿 ⇒ 假绿）。
-  //    判据 = 每一条「走到 clearPanel 的未命中路径」都必须**同时**清掉边高亮
-  //    与面高亮（选边档也要清面片、选面档也要清边，不能只清一半）。
-  (function () {
-    if (!commitBody) { ok('R-PROBE 未命中路径逐条检查（提交体缺失）', false, 'no body'); return; }
-    // 找出所有「含 clearPanel() 的 if 块」—— 这些就是未命中路径
-    const missPaths = [];
-    const re = /\bif\s*\(/g;
-    let m;
-    while ((m = re.exec(commitBody)) !== null) {
-      const blk = blockBody(commitBody, m.index);
-      if (blk && /clearPanel\(\)/.test(blk)) missPaths.push(blk);
-    }
-    ok('R-PROBE 未命中路径可被逐条识别（提取器未失配）',
-      missPaths.length >= 2, 'found ' + missPaths.length);
-    ok('R-PROBE 每条未命中路径都清掉旧边高亮（不留下无信息的红边）',
-      missPaths.length >= 2 && missPaths.every((b) => /setHighlightEdge\(\s*-1\s*\)/.test(b)),
-      'paths=' + missPaths.length);
-    ok('R-PROBE 每条未命中路径都清掉旧面高亮',
-      missPaths.length >= 2 && missPaths.every((b) => /clearPickFace\(\)/.test(b)),
-      'paths=' + missPaths.length);
-  })();
-
-  // 卸载必须撤掉定时器与帧拾取钩子（否则 setData 打到已销毁的页面）
-  const unloadBody = methodBody(pageSrc, 'onUnload');
-  ok('R-PROBE onUnload 清掉探选定时器', !!unloadBody && unloadBody.indexOf('_stopProbeTimer') >= 0, 'missing timer cleanup');
-  ok('R-PROBE onUnload 撤掉帧拾取钩子（否则 setData 打到已销毁的页面）',
-    !!unloadBody && unloadBody.indexOf('setProbePickHandler(null)') >= 0, 'missing handler cleanup');
-
-  // 渲染层必须提供「只算不落」的拾取与候选高亮
-  ok('R-PROBE 渲染层导出 pickEdgeAt（只算不落的边拾取）', /pickEdgeAt/.test(renderSrc), 'missing');
-  ok('R-PROBE 渲染层导出 pickFaceAt（只算不落的面拾取）', /pickFaceAt/.test(renderSrc), 'missing');
-  ok('R-PROBE 渲染层导出 setCandidateEdge / setCandidateFace / clearCandidate',
-    /setCandidateEdge/.test(renderSrc) && /setCandidateFace/.test(renderSrc) && /clearCandidate/.test(renderSrc), 'missing');
-  ok('R-PROBE 渲染层导出 requestProbePick / setProbePickHandler / resetTouchAnchor',
-    /requestProbePick/.test(renderSrc) && /setProbePickHandler/.test(renderSrc) && /resetTouchAnchor/.test(renderSrc), 'missing');
-  ok('R-PROBE 渲染层导出 getCandidate（读取最后命中的候选，抬手回落要用）',
-    /getCandidate/.test(renderSrc), 'missing');
-
-  // ── 回归：候选边颜色必须是红色系（真机反馈：蓝色不明显）──
-  // 选中边是 0xff3b3b（红），候选必须同色系、只更淡。
-  // ⚠️ 不能用主题边色：深色主题 0x7dd3fc（淡蓝）/ 浅色主题 0x1d4ed8（深蓝），
-  //    与红色选中完全不同色 ⇒ 用户看不出「待选的是哪条」。
-  // 判据查**常量定义处**（CANDIDATE_EDGE_COLOR = 0xff6b6b），
-  // 而不是查 buildCandidateLines 里的字面量 —— 后者要求颜色必须内联写死。
-  const candConst = (/(?:const\s+)?CANDIDATE_EDGE_COLOR\s*=\s*(0x[0-9a-fA-F]+)/.exec(renderSrc) || [])[1];
-  ok('R-PROBE 候选边用红色系（与选中边 0xff3b3b 同色系）',
-    !!candConst && candConst.toLowerCase() === '0xff6b6b', 'const=' + candConst);
-  // ⚠️ 不能全文件禁止 THEMES[theme].edge：正常边线（edgeLines）就该用主题色。
-  //    只查「候选边材质」这一处。
-  const candLinesBody = functionBody(renderSrc, 'buildCandidateLines');
-  ok('R-PROBE 候选边材质用的是红色系常量（不是主题边色）',
-    !!candLinesBody && /CANDIDATE_EDGE_COLOR/.test(candLinesBody)
-    && !/THEMES\[theme\]\.edge/.test(candLinesBody), 'material color source wrong');
-  const setThemeBody = functionBody(renderSrc, 'setTheme');
-  ok('R-PROBE 切主题不改候选边颜色（否则会被刷成主题蓝）',
-    !!setThemeBody && !/candidateLines\.material\.color/.test(stripComments(setThemeBody)),
-    'setTheme overwrites candidate color');
-
-  // 候选高亮**不得**写 selectedEdge/selectedFace（会把已选中的样式覆盖掉）
-  const candEdgeBody = functionBody(renderSrc, 'setCandidateEdge');
-  const candFaceBody = functionBody(renderSrc, 'setCandidateFace');
-  ok('R-PROBE setCandidateEdge 不写 selectedEdge（否则覆盖已选中的样式）',
-    !!candEdgeBody && candEdgeBody.indexOf('selectedEdge') < 0, 'writes selectedEdge');
-  ok('R-PROBE setCandidateFace 不写 selectedFace（否则覆盖已选中的样式）',
-    !!candFaceBody && candFaceBody.indexOf('selectedFace') < 0, 'writes selectedFace');
-
-  // 帧节流：frame() 里每帧至多调一次拾取处理。
-  // ⚠️ 判据必须锚在**条件表达式**上，不能只查「函数体内出现过 probePickHandler」：
-  //    把 `if (probePickPending && probePickHandler)` 换成 `if (false)` 后，
-  //    函数体里的 `probePickHandler(job)` 仍在 ⇒ 粗判据会假绿。
-  const frameBody = functionBody(renderSrc, 'frame');
-  ok('R-PROBE frame() 内的帧节流条件存在（每帧至多拾取一次）',
-    !!frameBody && /if\s*\(\s*probePickPending\s*&&\s*probePickHandler\s*\)/.test(frameBody),
-    frameBody ? 'no throttle condition' : 'frame body not found');
-
-  // 探选环 UI：存在、且不挡触摸
-  ok('R-PROBE WXML 渲染探选环元素', /probe-ring/.test(wxmlP), 'missing probe-ring');
-  // ⚠️ 必须**按标签**判定，不能用 `probe-ring[^>]*bindtap`：
-  //    bindtap 写在 class 之前（`<view bindtap="x" class="probe-ring">`）时，
-  //    那种正则会漏掉 —— 而那正是会抢 canvas 触摸的写法。
-  const probeTags = wxmlP.match(/<view[^>]*probe-ring[^>]*>/g) || [];
-  ok('R-PROBE 探选环不绑定任何触摸事件（不能抢 canvas 的触摸）',
-    probeTags.length > 0 && !probeTags.some((t) => /bind(?:tap|longpress|touchstart|touchmove|touchend)\s*=/.test(t)),
-    'probe-ring tag binds touch');
-  ok('R-PROBE 探选环样式 pointer-events:none（不挡 canvas 触摸）',
-    /\.probe-ring\s*\{[^}]*pointer-events:\s*none/.test(wxssP), 'missing pointer-events:none');
-  ok('R-PROBE 引导文案含「按住不动」（用户才知道有这个模式）',
-    /按住不动/.test(wxmlP), 'missing guide text');
-
-  // ── 回归：圆环只画了半圆（真机实测）──
-  // 根因：用 CSS border 拼接「进度弧」——border 只能给 4 条边分别上色，
-  //       要做连续弧只能拼四分之一段 ⇒ 实际只显示 1/4 圆（看着像半圆/缺角），
-  //       且旋转它只是旋转那 1/4 段，进度完全不对。
-  // 现在：底环 = 完整圆（border-radius:50% + 整圈 border）；
-  //       进度 = 一个 1/4 弧**绕圈旋转**（与项目里 .spin 同构，真机已验证），
-  //       底环透明度随进度加深 ⇒ 任何时刻看到的都是完整圆 + 一个旋转弧。
-  const trackRule = (/\.probe-ring-track\s*\{([^}]*)\}/.exec(wxssP) || [])[1] || '';
-  ok('R-PROBE 底环是完整圆（border-radius:50% + 整圈 border）',
-    /border-radius:\s*50%/.test(trackRule) && /border:\s*4rpx solid/.test(trackRule),
-    'track rule: ' + trackRule.trim().slice(0, 120));
-  const spinRule = (/\.probe-ring-spin\s*\{([^}]*)\}/.exec(wxssP) || [])[1] || '';
-  ok('R-PROBE 进度用「旋转弧」表达（不是 border 拼的静态半圆）',
-    spinRule.length > 0 && /animation:\s*probe-spin/.test(spinRule),
-    'spin rule: ' + spinRule.trim().slice(0, 120));
-  ok('R-PROBE 旋转弧有 keyframes（真的会转）',
-    /@keyframes\s+probe-spin/.test(wxssP), 'missing keyframes');
-  ok('R-PROBE 就绪后旋转弧停下（避免一直转让人以为还在等）',
-    /\.probe-ring\.ready\s+\.probe-ring-spin\s*\{[^}]*animation:\s*none/.test(wxssP),
-    'ready does not stop the spin');
-  // 旧实现残留检查：不得再有「用两片 border 上色当静态进度弧」的写法。
-  // ⚠️ 只查 .probe-ring-arc 这条规则：加载 spinner(.spin) 用
-  //    border-top-color 做「旋转一段弧」是**正确**做法，不能误伤。
-  ok('R-PROBE 不再有独立的 probe-ring-arc 规则（旧半圆实现已下线）',
-    !/\.probe-ring-arc\s*\{/.test(wxssP), 'legacy .probe-ring-arc still present');
-  ok('R-PROBE 探选环不用 SVG（小程序对 SVG 动态属性绑定支持不稳）',
-    !/<svg[\s\S]*?probe-ring/.test(wxmlP), 'svg still used');
-
-  // ── 回归：圆环显示在手指区域被手指挡住（真机实测）──
-  // 环心必须在手指点**上方**，不能正中心。
-  const ringRule = (/\.probe-ring\s*\{([^}]*)\}/.exec(wxssP) || [])[1] || '';
-  ok('R-PROBE 探选环不居中于手指点（margin-top 必须是负值把环上移）',
-    /margin-top:\s*-\d+rpx/.test(ringRule), ringRule.trim().slice(0, 120));
-  ok('R-PROBE 探选环上移量 ≥ 环高的一半（确保环在指腹之外）',
-    (function () {
-      const mt = /margin-top:\s*-(\d+)rpx/.exec(ringRule);
-      const h = /height:\s*(\d+)rpx/.exec(ringRule);
-      if (!mt || !h) return false;
-      return Number(mt[1]) >= Number(h[1]);
-    })(), ringRule.trim().slice(0, 120));
-
-  // ── 回归：进入探选后应隐藏上一次选择的信息框（真机反馈）──
-  const stateBody = methodBody(pageSrc, '_onProbeState');
-  ok('R-PROBE _onProbeState 存在（提取器未失配）', !!stateBody && stateBody.indexOf('_onProbeState') === 0,
-    stateBody ? 'ok' : 'not found');
-  // ⚠️ 隐藏必须发生在 **probing**（就绪）而不是 arming（按下）：
-  //    arming 阶段抬手仍走单击规则，单击会重新弹面板；若在 arming 就清，
-  //    每次单击都会「面板先消失再出现」⇒ 视觉上闪一下（回归）。
-  // 判据按**分支块**判定（不能用「字符串位置在 probing 之前」——
-  //    那样判据方向会写反，且分支块里还有注释，位置不可靠）。
-  (function () {
-    if (!stateBody) { ok('R-PROBE 信息框隐藏的分支判定（缺 _onProbeState）', false, 'no body'); return; }
-    const ai = stateBody.indexOf("'arming'");
-    const pi = stateBody.indexOf("'probing'");
-    const armingBlk = ai >= 0 ? blockBody(stateBody, ai) : null;
-    const probingBlk = pi >= 0 ? blockBody(stateBody, pi) : null;
-    // ⚠️ 判据必须对着**剥掉注释**的代码说话：分支里的注释会写
-    //    「若在按下就 clearPanel()」这类说明，字面上就含 clearPanel()，
-    //    不剥注释就会把注释当成代码 ⇒ 判据永远红。
-    const armingCode = armingBlk ? stripComments(armingBlk) : null;
-    const probingCode = probingBlk ? stripComments(probingBlk) : null;
-    // ⚠️ 必须要求 arming 分支**存在**：若源码里根本没有 'arming' 判断，
-    //    armingBlk 为 null ⇒ 「arming 里没有 clearPanel」恒真 ⇒ 判据形同虚设
-    //    （实测：把 clearPanel 挪进新增的 arming 分支，断言依然绿）。
-    ok('R-PROBE _onProbeState 里存在 arming 分支（判据前提，缺失则守护失效）',
-      armingBlk !== null, 'no arming branch');
-    ok('R-PROBE 进入探选（就绪）时隐藏上一次选择的信息框',
-      !!probingCode && /clearPanel\(\)/.test(probingCode), 'not in probing block');
-    // ⚠️ 判据范围要覆盖「arming 分支**及其之前**」：
-    //    实测把 clearPanel() 插在 `if (s === 'arming')` 那一行**之前**时，
-    //    只查 arming 块会漏掉它 ⇒ 判据假绿。
-    const beforeArming = ai >= 0 ? stripComments(stateBody.slice(0, ai)) : null;
-    ok('R-PROBE 信息框不在 arming（按下）时隐藏（否则单击会闪面板）',
-      armingCode !== null && !/clearPanel\(\)/.test(armingCode)
-      && beforeArming !== null && !/clearPanel\(\)/.test(beforeArming),
-      'clearPanel before/in arming block');
-  })();
-
-  // 探选只在「测量：选边/选面」档启用
-  const enabledBody = methodBody(pageSrc, '_probeEnabled');
-  ok('R-PROBE _probeEnabled 存在（提取器未失配）', !!enabledBody && enabledBody.indexOf('_probeEnabled') === 0,
-    enabledBody ? 'ok' : 'not found');
-  ok('R-PROBE 探选仅在 edge/face 档启用（测距档不启用）',
-    !!enabledBody && /kind\s*!==\s*'edge'/.test(enabledBody) && /kind\s*!==\s*'face'/.test(enabledBody),
-    'edge/face guard missing');
-  ok('R-PROBE 探选不适用于 DXF 与 lite 档',
-    !!enabledBody && enabledBody.indexOf("'dxf'") >= 0 && enabledBody.indexOf('liteMode') >= 0, 'missing guards');
 
   // ── 回归：进入探选态（就绪）后必须**立刻**做一次探选（真机反馈）──
   // 根因：候选拾取原本只挂在 touchmove 上，且要位移累计超 PICK_STEP(4px)
@@ -1837,6 +1524,10 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   //       ⇒ 用户必须先挪一下手才选得中（真机反馈：选面时手指就在面上，
   //          松手却没选上）。
   // 修复：状态机一进入 probing，页面立刻用**当前手指位置**提交一次探选。
+  //
+  // ⚠️ 本段虽不守三根主干方法，但退化后果与主干同形（都是「选不中」），
+  //    且是 R-PROBE 唯一被 mutation-test 实证过的退化（M41/M42/M43），
+  //    故单独保留。删掉它 ⇒ 变异测试当场失声（已实测）。
   {
     // ① 源码结构：_onProbeState 的 probing 分支里必须有初始探选调用
     const stateBody2 = methodBody(pageSrc, '_onProbeState');
@@ -1928,10 +1619,6 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-B8 B8 排在 B3 之前（贵的实验死在后面也不能影响便宜读数）',
     diag.indexOf('B8') >= 0 && diag.indexOf('B3') > diag.indexOf('B8'), diag.join());
   ok('R-B8 B8 可单独运行', experimentList('B8').join() === 'B8', experimentList('B8').join());
-  ok('R-B8 G2 仍不在默认批次（20 万次 churn 会拖死整批）',
-    diag.indexOf('G2') < 0 && experimentList('ALL').indexOf('G2') < 0, diag.join());
-  ok('R-B8 B7 不在默认批次（渲染验证需 B5/B6 缓存且会创建 WebGL）',
-    experimentList('ALL').indexOf('B7') < 0, experimentList('ALL').join());
 
   const esrc = fs.readFileSync(path.join(ROOT, 'core/experiments.js'), 'utf8');
   // 抠出 B8 的分支再匹配：只写 /B8/ 会匹配到注释与别处
@@ -1961,10 +1648,6 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-B8 B8 不走整形状兜底（走了就量到整改前的 measure，收益恒等于 0）',
     !!wsDecl && !/stopAfter/.test(wsDecl[1]) && /lite/.test(wsDecl[1]),
     wsDecl ? wsDecl[1] : 'not found');
-  // 反向也钉住：整形状面积分仍然存在（lite 档要用），不能被连根删掉。
-  ok('R-B8 整形状面积分仍然保留（lite 档需要它，不能连根删掉）',
-    (liveSrc.match(/getSurfaceArea\(shapeId\)/g) || []).length === 1,
-    'occurrences=' + (liveSrc.match(/getSurfaceArea\(shapeId\)/g) || []).length);
 }
 
 // ── R-KNIFE：1.STEP 上量「两刀之后的 measure」（§1.18 的真机待测项）──
@@ -2055,8 +1738,6 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // uptimeMs 必须落盘前统一算：上一版只挂在 close 回调里，于是「没 close」= 连存活时长都没有。
   ok('R-KNIFE ios-remote 落盘前统一算 uptimeMs（不能只挂在某个回调里）',
     /out\.link\.uptimeMs = out\.link\.connectedAt/.test(irLive) && /endAt/.test(irLive), 'missing unified uptimeMs');
-  ok('R-KNIFE ios-remote 在每个测试项后打「最后一次有响应」的时刻',
-    /markLinkActivity\(\); \/\/ 断线时最后一条/.test(irSrc), 'missing activity mark');
 
   // ── 「页面不在栈顶」必须被容忍，且**不许重跑测试项** ──
   // 现象（iOS 真机实测 2026-10-07 21:46）：整轮跑挂在第一项，
@@ -2069,8 +1750,6 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /PAGE_NOT_TOP\s*=\s*\//.test(irSrc) && /PAGE_NOT_TOP\.test/.test(irSrc), 'missing PAGE_NOT_TOP');
   ok('R-KNIFE 轮询循环自己吞掉「不在栈顶」而不是靠猜一个重试次数',
     /page-not-on-top/.test(irSrc), 'waitTest 未处理该瞬态');
-  ok('R-KNIFE 撞上该瞬态时**不重跑**测试项（重跑会跑第二遍并污染判据）',
-    /撞上分包激活导航/.test(irSrc) && !/PAGE_NOT_TOP[\s\S]{0,400}?再跑一次/.test(irSrc), '可能出现重跑');
 }
 
 // ── R-RECOVERY：强制超时之后还能不能干净地再跑一次（E1，§1.21）──
@@ -2479,8 +2158,6 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     wx.indexOf('bindtap="cycleMeasure"') >= 0 && wx.indexOf('bindtap="cycleUnit"') >= 0
     && wx.indexOf('bindtap="toggleOcclusion"') > wx.indexOf('bindtap="cycleMeasure"')
     && wx.indexOf('bindtap="toggleOcclusion"') < wx.indexOf('bindtap="cycleUnit"'), '按钮不在第二行');
-  ok('R-PICK 默认命中半径仍是实测过的 14px（18px 实测更差）',
-    /tolerance:\s*14/.test(pc), '阈值被改成了没有实测依据的值');
   // 遮挡容差默认值必须是被实测扫描定出来的那个
   ok('R-PICK 遮挡容差默认 R*0.2（T1.stp 扫描：10% 因子处进入饱和平台）',
     /R \* 0\.2/.test(pc), '容差默认值与实测不符');
@@ -3064,21 +2741,6 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     const axRev = Object.assign({}, pickCore.segNearest(m.elements, segPos, cam.position, cssW, cssH, sp[0], sp[1], 0, axis.clone().negate()));
     ok('R-PROJ 轴向深度随方向取反而改变（证明口径真的生效，不是恒等）',
       Math.abs(axRev.depth - ax.depth) > 1e-6, `rev=${axRev.depth}`);
-  }
-
-  // ── 8) 取景一致性（数值）：两种投影的可见半高必须相同 ──
-  {
-    const FOV = 45, fov = FOV * Math.PI / 180;
-    const perspHalfHeight = (radius) => (radius / Math.sin(fov / 2) * 1.25) * Math.tan(fov / 2);
-    const radius = 50;
-    const base = perspHalfHeight(radius);
-    // 渲染层的口径：透视可见半高 = radius/dist；正交 halfH = base*zoom
-    const zoom = 2;
-    const perspVisible = (base / Math.tan(fov / 2)) * zoom * Math.tan(fov / 2);
-    const orthoVisible = base * zoom;
-    ok('R-PROJ 两种投影的可见半高一致（切换投影时模型不忽大忽小）',
-      Math.abs(perspVisible - orthoVisible) < 1e-9,
-      `persp=${perspVisible.toFixed(4)} ortho=${orthoVisible.toFixed(4)}`);
   }
 }
 

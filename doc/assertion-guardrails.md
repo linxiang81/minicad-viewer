@@ -56,8 +56,14 @@ node tools\mutation-test.cjs
 | `R-ICP` | 首页备案信息常驻 |
 | `R-DIAG` / `R-DIAGW` | 诊断批次编排；基线里每个诊断方法都搬进了 module 且可调用 |
 | `R-PICK` / `R-VIEW` / `R-DEPTH` / `R-PROJ` | 拾取、7 视图切换与 up 覆盖、深度重建、透视/平行投影切换 |
+| `R-PROBE` | 探选的三根主干方法（`onTouchMove` / `onTouchEnd` / `_commitProbePick`）+ 「就绪瞬间立刻探选」一路 |
 | `R-AREA` / `R-KNIFE` / `R-BENCH` | 面积/长度口径、bench 探针 |
 | `R-EXPWORKER` | iOS 实验 Worker 门控 |
 | `R-RECOVERY` / `R-BIGFILE` / `R-FORENSIC` / `R-PROFILE` / `R-PROGRESS` | 超时恢复、长预算 import、崩溃取证、内存剖面、轮询记账 |
 
 > ⚠️ `R-PKG` 与 `R-CAD` 的**兜底分支在模拟器上是零覆盖**（分包文件在本地磁盘上，第一级必然成功）——它们的回归守卫靠**让第一级失败的替身**才走到兜底分支。见 `doc/troubleshooting.md`。
+
+> ⚠️ **删断言前先看 `tools/mutation-test.cjs` 里有没有引用它**。2026-10-25 精简 `R-PROBE` 时，
+> 把「就绪瞬间立刻探选」那一路的断言当成旁支删掉了，结果 `M41/M42/M43` 三个变异当场失声
+> （退化后果：用户按住不动就绪后什么都不发生，必须先挪一下手才选得中 —— 真机事故）。
+> **断言是否被 mutation-test 引用，是「该不该删」的第一道判据**，比「读起来像不像旁支」可靠。
