@@ -1448,6 +1448,66 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   const commitBody = methodBody(pageSrc, '_commitProbePick');
   ok('R-PROBE _commitProbePick 存在（提取器未失配）', !!commitBody && commitBody.indexOf('_commitProbePick') === 0,
     commitBody ? 'ok' : 'not found');
+
+  // ── 回归：滑过某条边后滑到空白处松手，应维持那条边（真机反馈）──
+  // 根因：_commitProbePick 原来**只在抬手位置**重新拾取，抬手位置没命中
+  //       就直接清空 ⇒ 滑动过程中命中的那条被丢掉。
+  // 修复：帧内拾取时记下「最后一次命中」，抬手位置没命中时回落到它。
+  ok('R-PROBE 帧内拾取会记下最后一次命中的边（抬手回落的来源）',
+    /_probeLastEdge/.test(pageSrc), 'missing _probeLastEdge');
+  // 回落链有两段，缺一不可：
+  //   ① onTouchEnd 抬手时把「最后命中」组装成 fallback 传给 _commitProbePick；
+  //   ② _commitProbePick 在抬手位置没命中时用 fallback 里的索引。
+  ok('R-PROBE 抬手时把「最后命中」组装成 fallback 传入提交函数',
+    (function () {
+      if (!endBody) return false;
+      const code = stripComments(endBody);
+      return /_probeLastEdge/.test(code) && /_probeLastFace/.test(code)
+        && /_commitProbePick\s*\(\s*ex\s*,\s*ey\s*,\s*fallback/.test(code);
+    })(), 'no fallback assembled in onTouchEnd');
+  ok('R-PROBE 抬手位置未命中时回落到候选索引（而不是直接清空）',
+    (function () {
+      if (!commitBody) return false;
+      const code = stripComments(commitBody);
+      // 边：idx < 0 时用 c.edgeIndex
+      return /idx\s*=\s*c\.edgeIndex/.test(code);
+    })(), 'no edge fallback in _commitProbePick');
+  ok('R-PROBE 面：抬手位置未命中时回落到候选面（含拾取点）',
+    (function () {
+      if (!commitBody) return false;
+      const code = stripComments(commitBody);
+      return /c\.faceIndex\s*>=\s*0/.test(code) && /c\.face\b/.test(code);
+    })(), 'no face fallback in _commitProbePick');
+  ok('R-PROBE 抬手先读候选再清候选（顺序反了会永远读到 -1）',
+    (function () {
+      if (!endBody) return false;
+      const code = stripComments(endBody);
+      const read = code.indexOf('getCandidate');
+      const clear = code.indexOf('clearCandidate');
+      if (read < 0 || clear < 0) return false;
+      return read < clear;
+    })(), 'read/clear order wrong');
+  ok('R-PROBE 新手势重置回落缓存（本次手势扫过的命中才作数）',
+    (function () {
+      const b = methodBody(pageSrc, 'onTouchStart');
+      if (!b) return false;
+      const code = stripComments(b);
+      return /_probeLastEdge\s*=\s*-1/.test(code) && /_probeLastFace\s*=\s*null/.test(code);
+    })(), 'start does not reset fallback cache');
+
+  // ── 回归：滑到空白处时候选高亮不能消失（真机逻辑自洽性）──
+  // 抬手会回落到「最后命中的那条」，若滑到空白处就把候选高亮清掉，
+  // 画面上那条淡红边会消失、抬手却又选中它 ⇒ 画面与结果对不上。
+  ok('R-PROBE 帧内未命中时不清候选高亮（画面要与最终选中的那条一致）',
+    (function () {
+      const b = methodBody(pageSrc, '_registerProbePickHandler');
+      if (!b) return false;
+      const code = stripComments(b);
+      // setCandidateEdge/setCandidateFace 必须**只在命中时**调用
+      const eCall = /if\s*\(\s*idx\s*>=\s*0\s*\)\s*\{[^}]*setCandidateEdge/.test(code);
+      const fCall = /if\s*\(\s*r\s*&&\s*r\.faceIndex\s*>=\s*0\s*\)\s*\{[^}]*setCandidateFace/.test(code);
+      return eCall && fCall;
+    })(), 'candidate cleared on miss');
   ok('R-PROBE 探选命中后落选中边高亮（否则面板有信息、画面没有红边）',
     !!commitBody && /setHighlightEdge\(\s*idx\s*\)/.test(commitBody), 'missing setHighlightEdge(idx)');
   ok('R-PROBE 探选命中后落选中面高亮（否则面板有信息、画面没有面片）',
@@ -1492,6 +1552,28 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /setCandidateEdge/.test(renderSrc) && /setCandidateFace/.test(renderSrc) && /clearCandidate/.test(renderSrc), 'missing');
   ok('R-PROBE 渲染层导出 requestProbePick / setProbePickHandler / resetTouchAnchor',
     /requestProbePick/.test(renderSrc) && /setProbePickHandler/.test(renderSrc) && /resetTouchAnchor/.test(renderSrc), 'missing');
+  ok('R-PROBE 渲染层导出 getCandidate（读取最后命中的候选，抬手回落要用）',
+    /getCandidate/.test(renderSrc), 'missing');
+
+  // ── 回归：候选边颜色必须是红色系（真机反馈：蓝色不明显）──
+  // 选中边是 0xff3b3b（红），候选必须同色系、只更淡。
+  // ⚠️ 不能用主题边色：深色主题 0x7dd3fc（淡蓝）/ 浅色主题 0x1d4ed8（深蓝），
+  //    与红色选中完全不同色 ⇒ 用户看不出「待选的是哪条」。
+  // 判据查**常量定义处**（CANDIDATE_EDGE_COLOR = 0xff6b6b），
+  // 而不是查 buildCandidateLines 里的字面量 —— 后者要求颜色必须内联写死。
+  const candConst = (/(?:const\s+)?CANDIDATE_EDGE_COLOR\s*=\s*(0x[0-9a-fA-F]+)/.exec(renderSrc) || [])[1];
+  ok('R-PROBE 候选边用红色系（与选中边 0xff3b3b 同色系）',
+    !!candConst && candConst.toLowerCase() === '0xff6b6b', 'const=' + candConst);
+  // ⚠️ 不能全文件禁止 THEMES[theme].edge：正常边线（edgeLines）就该用主题色。
+  //    只查「候选边材质」这一处。
+  const candLinesBody = functionBody(renderSrc, 'buildCandidateLines');
+  ok('R-PROBE 候选边材质用的是红色系常量（不是主题边色）',
+    !!candLinesBody && /CANDIDATE_EDGE_COLOR/.test(candLinesBody)
+    && !/THEMES\[theme\]\.edge/.test(candLinesBody), 'material color source wrong');
+  const setThemeBody = functionBody(renderSrc, 'setTheme');
+  ok('R-PROBE 切主题不改候选边颜色（否则会被刷成主题蓝）',
+    !!setThemeBody && !/candidateLines\.material\.color/.test(stripComments(setThemeBody)),
+    'setTheme overwrites candidate color');
 
   // 候选高亮**不得**写 selectedEdge/selectedFace（会把已选中的样式覆盖掉）
   const candEdgeBody = functionBody(renderSrc, 'setCandidateEdge');

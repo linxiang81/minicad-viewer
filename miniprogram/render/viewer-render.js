@@ -109,6 +109,12 @@ function createViewer(canvas, opts) {
   let candidateFaceOverlay = null;
   let candidateEdge = -1;
   let candidateFace = -1;
+  // 候选边的颜色：**必须与正式选中的边同色系**（选中边是红 0xff3b3b，
+  // 见 buildHighlight），只是更淡 ⇒ 用户一眼看出「这就是待选的那条边」。
+  // ⚠️ 不能用主题边色（深色主题 0x7dd3fc 淡蓝 / 浅色主题 0x1d4ed8 深蓝）——
+  //    那与红色选中完全不同色，真机反馈「蓝色不明显、看不出选的是哪条」。
+  // 候选面同理：与选中面同色（0xffb020），只是 opacity 更低。
+  const CANDIDATE_EDGE_COLOR = 0xff6b6b;
   let dirty = true;
   let lastModel = null;
   let lastMode = 'shaded';
@@ -326,14 +332,14 @@ function createViewer(canvas, opts) {
   }
 
   // ── 探选候选高亮（淡色，与「选中」并列）──
-  // 边：主题色 + 半透明。刻意用「主题色 + 半透明」而不是「红色 + 调暗」
-  // 来区分：选中是醒目红，候选是模型本色系的淡影，扫过时能看清是哪条边
-  // 又不会盖住模型。
+  // 边：红色系淡化版（与选中边同色系），比选中更淡。
+  // 刻意不用主题边色：主题色在深色主题下是淡蓝、浅色主题下是深蓝，
+  // 与红色的正式选中完全不同色 ⇒ 用户看不出「待选的是哪条」（真机反馈）。
   function buildCandidateLines() {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
     const mat = new THREE.LineBasicMaterial({
-      color: THEMES[theme].edge, depthTest: false, transparent: true, opacity: 0.55,
+      color: CANDIDATE_EDGE_COLOR, depthTest: false, transparent: true, opacity: 0.75,
     });
     const lines = new THREE.LineSegments(g, mat);
     // renderOrder 落在「选中高亮(999)」与「选中面片(998)」之下
@@ -444,6 +450,13 @@ function createViewer(canvas, opts) {
     }
     if (candidateFaceOverlay) candidateFaceOverlay.visible = false;
     dirty = true;
+  }
+
+  // 读取「当前候选」：探选期最后一次命中的边/面索引（没有则 -1）。
+  // 为什么需要：用户滑过某条边后滑到空白处抬手，抬手位置拾取不到 ⇒
+  // 应当**维持滑动过程中最后命中的那条**，而不是清空。
+  function getCandidate() {
+    return { edgeIndex: candidateEdge, faceIndex: candidateFace };
   }
 
   function setModel(parsed) {
@@ -867,7 +880,8 @@ function createViewer(canvas, opts) {
     scene.background = new THREE.Color(c.bg);
     if (solidMesh) solidMesh.material.color.setHex(c.mesh);
     if (edgeLines) edgeLines.material.color.setHex(c.edge);
-    if (candidateLines) candidateLines.material.color.setHex(c.edge);
+    // ⚠️ 候选边**不跟随主题**：它必须与红色的正式选中同色系
+    //    （见 CANDIDATE_EDGE_COLOR 处的说明），故这里不 setHex。
     // GridHelper 颜色烘焙在顶点色里 → 重建
     if (grid) {
       scene.remove(grid);
@@ -1230,7 +1244,7 @@ function createViewer(canvas, opts) {
     edgeRange, edgePointScreen,
     // ── 探选：只算不落的拾取 + 淡色候选高亮 + 帧节流钩子 ──
     pickEdgeAt, pickFaceAt,
-    setCandidateEdge, setCandidateFace, clearCandidate,
+    setCandidateEdge, setCandidateFace, clearCandidate, getCandidate,
     requestProbePick, setProbePickHandler, resetTouchAnchor,
     // 诊断：某个屏幕点的射线是否命中实体面、命中深度是多少（无命中返回 null）
     frontSurfaceProbe(px, py) {

@@ -127,6 +127,10 @@ Page({
     this.probeArmTimer = null;        // 60ms 间隔驱动 tick
     this._lastProbePickX = null;       // 同位置缓存（避免重复拾取）
     this._lastProbePickY = null;
+    // 探选期「最后一次命中」的回落缓存：抬手位置没命中时用它
+    // （滑过某条边后滑到空白处松手，仍应选那条边）。
+    this._probeLastEdge = -1;
+    this._probeLastFace = null;
     // 加载代次 + 销毁标记：卸载/重载后旧异步任务必须失效，不能再 setData 或建资源
     this.loadGen = 0;
     this.destroyed = false;
@@ -512,6 +516,9 @@ Page({
   // 探选的帧内拾取：渲染层每帧最多调一次，这里做「同位置缓存 + 落候选高亮」。
   // 抬手时的最终拾取**不走这里**（见 onTouchEnd → _commitProbePick），
   // 因为高亮允许滞后一两帧，但选中的必须精确。
+  //
+  // 这里还负责记下「滑动过程中最后一次命中的完整结果」（含拾取点），
+  // 供抬手时回落使用：滑过某条边后滑到空白处松手，仍应选中那条边。
   _registerProbePickHandler() {
     if (!this.viewer || !this.viewer.setProbePickHandler) return;
     this.viewer.setProbePickHandler((job) => {
@@ -522,10 +529,22 @@ Page({
         const idx = this.viewer.pickEdgeAt(job.x, job.y, {
           ignoreOcclusion: this.data.ignoreOcclusion, tolerance: PICK_TOLERANCE,
         });
-        this.viewer.setCandidateEdge(idx);
+        // ⚠️ 未命中时**不清候选高亮**：滑到空白处不代表「取消选中」，
+        //    抬手仍会回落到最后命中的那条（见 _commitProbePick）。
+        //    若这里把候选清掉，画面上那条淡红边会消失，而抬手却又选中它
+        //    ⇒ 画面与最终结果对不上，用户以为没选中。
+        //    候选只在抬手（clearCandidate）时才清。
+        if (idx >= 0) {
+          this.viewer.setCandidateEdge(idx);
+          this._probeLastEdge = idx;
+        }
       } else {
         const r = this.viewer.pickFaceAt(job.x, job.y);
-        this.viewer.setCandidateFace(r ? r.faceIndex : -1);
+        if (r && r.faceIndex >= 0) {
+          this.viewer.setCandidateFace(r.faceIndex);
+          this._probeLastFace = r;
+        }
+        // 同上：未命中时保持上一次的面候选
       }
     });
   },
@@ -678,6 +697,10 @@ Page({
     // 单指且探选适用 ⇒ 进入预备态（按住不动 600ms 后就绪）
     if (ts.length === 1 && this._probeEnabled()) {
       this.probe.begin(ts[0].x, ts[0].y, Date.now());
+      // 新手势 ⇒ 回落缓存重置（本次手势扫过的命中才作数）
+      this._probeLastEdge = -1;
+      this._probeLastFace = null;
+      this._lastProbePickX = null; this._lastProbePickY = null;
       this._startProbeTimer();
       this.setData({ probeActive: true, probeX: ts[0].x, probeY: ts[0].y, probeProgress: 0, probeReady: false });
     } else {
@@ -718,14 +741,27 @@ Page({
     this.viewer && this.viewer.touchEnd(ts);
 
     if (wasProbing) {
-      // 探选态抬手：在**抬手位置**做一次精确拾取（不复用帧内缓存），
-      // 命中则选中并弹信息窗，未命中则清空（与单击未命中一致）。
+      // 探选态抬手：优先**维持滑动过程中最后命中的那条**（候选），
+      // 抬手位置本身没命中（滑到空白处松手）时也保留它 —— 这才是
+      // 「扫选」的语义：手指扫过哪条，就选中哪条。
+      // 抬手位置恰好命中时，用抬手位置（更精确，指哪选哪）。
       this._stopProbeTimer();
       this.probe.reset();
       this._hideProbeRing();
+      // ⚠️ 顺序要紧：**先读候选，再清候选**。反了会永远读到 -1。
+      const cand = this.viewer && this.viewer.getCandidate
+        ? this.viewer.getCandidate() : { edgeIndex: -1, faceIndex: -1 };
+      // 页面层的回落缓存更完整（含面拾取点），优先用它；
+      // 渲染层的候选索引作为兜底（两者通常一致）。
+      const fallback = {
+        edgeIndex: this._probeLastEdge >= 0 ? this._probeLastEdge : cand.edgeIndex,
+        faceIndex: this._probeLastFace && this._probeLastFace.faceIndex >= 0
+          ? this._probeLastFace.faceIndex : cand.faceIndex,
+        face: this._probeLastFace || null,
+      };
       this.viewer && this.viewer.clearCandidate();
       this._lastProbePickX = null; this._lastProbePickY = null;
-      this._commitProbePick(ex, ey);
+      this._commitProbePick(ex, ey, fallback);
       this.touchStart = null;
       return;
     }
@@ -808,19 +844,29 @@ Page({
   _hideProbeRing() {
     this.setData({ probeActive: false, probeProgress: 0, probeReady: false });
   },
-  // 探选抬手的最终提交：在抬手位置精确拾取 → 选中 / 清空。
+  // 探选抬手的最终提交。
+  //
+  // 选中对象的判定顺序（这是「扫选」语义的核心）：
+  //   1) 抬手位置能命中 → 选它（指哪选哪，最精确）；
+  //   2) 抬手位置没命中，但**滑动过程中命中过** → 维持最后命中的那条
+  //      （用户滑过某条边后滑到空白处松手，仍应选那条边）；
+  //   3) 全程没命中过 → 清空（与单击未命中一致）。
+  //
   // ⚠️ 拾取用「只算不落」的 pickEdgeAt/pickFaceAt（探选期的候选高亮不能
   //    覆盖已选中的样式），**但命中后必须显式落选中高亮** ——
   //    否则面板弹出来了、画面上却没有那条红边。
   // ⚠️ 未命中时必须清掉旧的选中高亮：只关面板不清高亮，画面上会留着
-  //    一条没有对应信息的红边（验收标准：探选到空白处抬手 ⇒ 旧选中清空）。
-  _commitProbePick(x, y) {
+  //    一条没有对应信息的红边。
+  _commitProbePick(x, y, cand) {
     if (!this.viewer || !this.data.ready) return;
     const kind = this.data.measureKind;
+    const c = cand || { edgeIndex: -1, faceIndex: -1 };
     if (kind === 'edge') {
-      const idx = this.viewer.pickEdgeAt(x, y, {
+      let idx = this.viewer.pickEdgeAt(x, y, {
         ignoreOcclusion: this.data.ignoreOcclusion, tolerance: PICK_TOLERANCE,
       });
+      // 抬手位置没命中 ⇒ 回落到滑动过程中最后命中的那条边
+      if (idx < 0) idx = c.edgeIndex;
       if (idx < 0) {
         this.viewer.setHighlightEdge(-1);
         this.viewer.clearPickFace();
@@ -840,7 +886,23 @@ Page({
       this.raw.edge = { edge, idx };
       this.refreshMeasurement();
     } else {
-      const r = this.viewer.pickFaceAt(x, y);
+      let r = this.viewer.pickFaceAt(x, y);
+      // 抬手位置没命中 ⇒ 回落到滑动过程中最后命中的那个面
+      if (!r && c.faceIndex >= 0) {
+        if (c.face) {
+          r = c.face;   // 完整结果（含拾取点），直接复用
+        } else {
+          const f = this.parsed && this.parsed.faces ? this.parsed.faces[c.faceIndex] : null;
+          if (f) {
+            r = {
+              faceIndex: f.index != null ? f.index : c.faceIndex,
+              point: null,
+              distance: null,
+              face: f,
+            };
+          }
+        }
+      }
       if (!r) {
         this.viewer.clearPickFace();
         this.viewer.setHighlightEdge(-1);
@@ -1004,6 +1066,8 @@ Page({
     this._stopProbeTimer();
     if (this.probe) this.probe.reset();
     if (this.viewer && this.viewer.clearCandidate) this.viewer.clearCandidate();
+    this._probeLastEdge = -1;
+    this._probeLastFace = null;
     this._hideProbeRing();
     this.viewer && (this.viewer.clearPick(), this.viewer.clearPickFace(), this.viewer.clearMeasure());
     this.measurePts = [];
