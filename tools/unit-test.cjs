@@ -811,6 +811,24 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
     delete global.wx;
   }
 
+  // ⑤ 探针 wasm 必须留在主包（约束 #3：FileSystemManager 不能读分包内文件）
+  // probes.js 在 pkg-dev 分包里，但它用 FileSystemManager 读的是**主包**的
+  // probes-wasm/*.wasm（路径 'probes-wasm/xxx.wasm' 相对小程序根，与代码在哪个包无关）。
+  // 一旦有人把 probes-wasm/ 挪进分包，读不到 ⇒ 探针全挂，而症状是「探针失败」
+  // 而不是「路径写错了」—— 极难定位。这里把它钉住。
+  {
+    const probesDir = path.join(ROOT, 'probes-wasm');
+    const appJson2 = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'));
+    const pkgRoots2 = (appJson2.subpackages || []).map((p) => p.root);
+    const inAnyPkg = pkgRoots2.some((r) => 'probes-wasm'.startsWith(r + '/') || r.startsWith('probes-wasm/'));
+    ok('R-WPKG 探针 wasm 留在主包（约束 #3：不能读分包内文件）',
+      fs.existsSync(probesDir) && !inAnyPkg,
+      { exists: fs.existsSync(probesDir), inAnyPkg });
+    const probesSrc = fs.readFileSync(path.join(ROOT, 'pkg-dev/probes.js'), 'utf8');
+    ok('R-WPKG probes.js 的 wasm 路径是主包相对路径（不带 pkg-dev/ 前缀）',
+      /probes-wasm\/simd\.wasm/.test(probesSrc) && !/pkg-dev\/probes-wasm/.test(probesSrc));
+  }
+
   // ④ 桥侧：createWorker 必须发生在预下载之后（源码级，剥注释后比对调用顺序）
   {
     const WB = path.join(ROOT, 'core/worker-bridge.js');
