@@ -912,7 +912,9 @@ function createViewer(canvas, opts) {
   function pickFaceAt(px, py) {
     if (!solidMesh) return null;
     _ndc.set((px / cssW) * 2 - 1, -(py / cssH) * 2 + 1);
-    _ray.setFromCamera(_ndc, camera);
+    // 射线用**生效相机**：写死透视 camera 的话，平行（正交）投影下射线方向错误
+    // ⇒ 探选扫选出来的面全是错的。
+    _ray.setFromCamera(_ndc, activeCamera());
     let hits = [];
     try { hits = _ray.intersectObject(solidMesh, false); } catch (e) { hits = []; }
     if (!hits.length) return null;

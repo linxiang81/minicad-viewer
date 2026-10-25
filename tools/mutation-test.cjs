@@ -346,6 +346,15 @@ const MUTATIONS = [
   }`,
     expect: ['R-PROJ applyZoomFactor 无条件更新 orbit.radius'],
   },
+  {
+    id: 'M40-probe-face-ray-hardcodes-perspective',
+    file: 'miniprogram/render/viewer-render.js',
+    // 探选的 pickFaceAt 写死透视相机（合并探选分支时带入的）：
+    // 平行投影下射线方向错误 ⇒ 探选扫选出来的面全错
+    from: '    _ray.setFromCamera(_ndc, activeCamera());\n    let hits = [];\n    try { hits = _ray.intersectObject(solidMesh, false); } catch (e) { hits = []; }\n    if (!hits.length) return null;\n    const hit = hits[0];\n    const f = faceOfTriangle(hit.faceIndex);\n    // STL/glTF 无 OCCT 面：合成伪面（无面片可高亮，faceIndex 仍是 -1）',
+    to: '    _ray.setFromCamera(_ndc, camera);\n    let hits = [];\n    try { hits = _ray.intersectObject(solidMesh, false); } catch (e) { hits = []; }\n    if (!hits.length) return null;\n    const hit = hits[0];\n    const f = faceOfTriangle(hit.faceIndex);\n    // STL/glTF 无 OCCT 面：合成伪面（无面片可高亮，faceIndex 仍是 -1）',
+    expect: ['R-PROJ 全部 setFromCamera 调用点都用生效相机'],
+  },
 ];
 
 function sh(cmd, args, cwd) {

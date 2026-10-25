@@ -2777,6 +2777,17 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-PROJ pickFace 用生效相机发射线（不得写死透视 camera）',
     !!faceBody && /setFromCamera\(_ndc, activeCamera\(\)\)/.test(faceBody) && !/setFromCamera\(_ndc, camera\)/.test(faceBody),
     faceBody ? faceBody.trim() : 'not found');
+  // 探选分支新增的 pickFaceAt 同样必须用生效相机：
+  // 写死透视相机 ⇒ 平行投影下探选扫出来的面全错（症状：探选只在透视下正常）。
+  // 这里不逐个函数点名，而是**全量扫描**所有 setFromCamera 调用点 ——
+  // 漏一个就是漏一个（点名法只守住已知的几处，新加的函数照样能写死）。
+  {
+    const rayCalls = vrC.match(/setFromCamera\([^)]*\)/g) || [];
+    const hardcoded = rayCalls.filter((c) => !/activeCamera\(\)/.test(c));
+    ok('R-PROJ 全部 setFromCamera 调用点都用生效相机（无一处写死透视 camera）',
+      rayCalls.length > 0 && hardcoded.length === 0,
+      JSON.stringify({ total: rayCalls.length, hardcoded }));
+  }
 
   // ── 6) 深度口径：正交下必须用轴向距离（欧氏距离会被横向偏移主导 ⇒ 遮挡剔除误判）──
   const segBody2 = functionBody(fs.readFileSync(path.join(ROOT, 'core/pick-core.js'), 'utf8'), 'segNearest');
