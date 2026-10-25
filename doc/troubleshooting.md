@@ -1,0 +1,62 @@
+# 常见坑速查（症状 → 根因 → 处置）
+
+> **何时需要读本文**：出现**异常行为、报错、或症状不明**时——真机崩溃、加载失败、页面白屏/卡住、数值对不上、自动化脚本结果异常。
+> 日常改代码不需要读本文；本文是**排查时查的**，不是常驻规则。
+> 平台约束本身在 `AGENTS.md` §2（改代码前必读），本文只收录「约束之外、只能靠经验记住」的坑。
+
+---
+
+## 1. 平台约束的典型症状速查
+
+先按症状定位到 `AGENTS.md` §2 的约束编号，再去那儿看处置：
+
+| 症状 | 约束 |
+|---|---|
+| `Function.prototype.apply was called on [object Object]` | #1 |
+| 真机 `TextDecoder is not defined`（模拟器正常） | #2 |
+| `readFile: permission denied` | #3 / #4 |
+| 页面永久卡在「解析中」 | #5 |
+| 真机打开 DWG 崩溃、模拟器正常 | #6 |
+| iOS 微信闪退 | #7 |
+| `missing import global` | #8 |
+| 预览上传 `80058 ... exceed max limit 2MB` | #9 |
+| `missing import function`（仅 iOS） | #10 |
+| iOS 打开大 STEP 极慢或卡死 | #11 |
+| 多 Worker 需求 | #12 |
+| 真机 `load wasm failed`（模拟器正常） | #13 |
+
+---
+
+## 2. 约束之外的坑
+
+| 症状 | 根因 | 处置 |
+|---|---|---|
+| 页面永久卡在「解析中」 | `readFile` 未回调（约束 #5） | 加超时 + 内嵌兜底 |
+| 主模块启动期死循环（placeholder 递归） | secondary 实例化晚于 glue ctors | 严格按 `AGENTS.md` §3.2 的顺序 |
+| **首页进同一文件正常，「从聊天打开」却报 `stage=placeholder-ns` + `pkg-cad/occt-primary.wasm.br=>load wasm failed!`** | pkg-cad 原本只挂在 welcome 的 `preloadRule` 上；从聊天冷启动直进 viewer 时页面栈里没有 welcome ⇒ preloadRule 不触发 ⇒ primary wasm 从未下载 | 新增 `app.ensurePkgCad()`，并在 viewer STEP 分支**第一次 `ensureReady` 之前**调用。守卫见 `unit-test.cjs` 的 `R-CAD` 组。⚠️ 这类「只差入口」的缺陷**模拟器零覆盖**（分包文件在本地磁盘上，必成功） |
+| 加了 `ensurePkgX()` 后 `SUMMARY 0/10`，日志出现 `navigateTo with an already exist webviewId`、`initMs` 从 ~1.2s 涨到 ~13s | 前置检查里**任何**会触发跳转的路径（直接 `navigateTo`，或把导航兜底挂在 `loadSubpackage` 的 fail 上——pkg-cad 已在 welcome 的 `preloadRule` 里、首页路径早已加载完成，再 load 属「重复加载已加载分包」必然 fail） | `ensurePkgCad` 与 `ensurePkgStep` **分工不同**：前者只在实例化**之前**做「不跳页」的提前下载，失败也只 resolve；导航激活由 `warmupPkgCadByNavigation()` 负责，且**只在 Worker 实例化失败后**调用。⚠️ 抄同级方法时先问「那个分包的 preloadRule 状态是不是和我一样」——pkg-step 不在 preloadRule 里所以能 load 成功，pkg-cad 在，抄错分级结构就是抄了个更贵的 bug |
+| 真机 `split instantiate failed: ...load wasm failed`（stage=primary-ready），模拟器正常 | 自测/诊断入口直接 `createBridge()`，没做分包激活（约束 #13） | 走 `core/worker-tests.js` 的 `createReadyBridge()` 三级兜底；**不要**在别处裸建桥 |
+| DWG「转换成功但图纸全空」 | 目标版本被降级（`--as r2000/r12` 会写出空 `ENTITIES`） | 保持源版本输出（`VERSION_KEEP_SOURCE = -1`） |
+| DWG 第二次转换挂起 / 死锁 | 复用了同一个 LibreDWG wasm 实例 | 一文件一 Worker，切换即 `terminate()`（`dwg-bridge.dispose()`） |
+| 真机打开 DWG 崩溃、模拟器正常 | glue 里 `self.location` 无守卫（worker 无 `self.location`，约束 #6） | 构建期 `tools/dwg-wasm/patch-glue.cjs` 强制加守卫，缺失即构建失败 |
+| iOS 打开较大的 STEP 要几十秒~几分钟，或直接卡死 | **通常是 `workerMode` 不是 `experimental`**——标准 worker 在 iOS 上非真并行，长时间同步计算会冻住整个小程序（约束 #11） | 先看摘要里的 `worker=`：是 `standard` 就是这个问题，检查 `createWorkerCompat()` 的三条件门控。⚠️ **不要**一上来就砍 wasm 工作量——那是在标准 worker 下得出的错误方向；开对开关后 iOS 实测 **1803 ops/s，比 PC/JIT 的 1576 还快** |
+| 用某个调用的慢速去外推别的调用的慢速 | 惩罚**按调用类型不同**（标准 worker 下 `getVolume` 与 `importStep` 差很多倍——这些倍率**同样作废**，只说明当时 worker 没开对） | 外推无效。判断耗时花在哪必须用 per-stage 实测（解析冒烟结果的 `stages`）。⚠️ 任何 iOS 性能数字先确认 `workerMode=experimental` |
+| bench 探针 `timerZeroDiffRatio = 1` 看着像异常 | 两次 `Date.now()` 之间没有工作，落在同一毫秒是正常的 | 这是「分辨率 1ms」的正常读数。判断计时器是否被冻结要看 `elapsedMs` 是否与设定时长吻合；更强的反证是 `iterations` 差异（iOS 86 vs Android 3309） |
+| 想把「总边长」改成逐边 `curveLength` 之和——**已经改了，别再改回去** | 旧的整形状 `BRepGProp::LinearProperties` 按「边出现次数」积分，闭合实体每条边有 2 个相邻面 ⇒ 同一条边被积分两次，10×20×30 的方盒给出 480（真实值 240） | 2026-10-03 起 `length = Σ edgeMeta[i].length`（edges 阶段采样时已逐条算过，白捡），同时修掉了数字与那 2 倍重复曲线积分。golden 的 `length` 已从 480 改为 240（`core/worker-tests.js` 有推导说明），别看着「和历史值不同」就改回去 |
+| 模拟器报 `RENDER FAIL` 但截图有线框 | `probeRender` 原先只采样 64 个单像素，2D 细线会被整体漏采 | 已改为整帧读回统计非背景像素（`render/viewer-render.js`）；勿退回点采样 |
+| 判别实验只跑了「一次成功」的路径就以为兜底被覆盖 | 模拟器里分包/资源在本地磁盘上，第一级必然成功 | 兜底分支的回归守卫必须用**让第一级失败**的替身（见 `unit-test.cjs` 的 `R-PKG` 组） |
+
+---
+
+## 3. 两类「入口数据」必须分开对待
+
+聊天素材是典型场景：
+
+| 来源 | 性质 | 允许交付次数 |
+|---|---|---|
+| `App.onShow` / `globalData` 捕获 | **事件驱动**：每次从聊天打开新文件都写入一条**新**记录 | 每次一条 |
+| `wx.getEnterOptionsSync()` / `getLaunchOptionsSync()` | **静态**：全程是同一份「本次启动」参数 | 全会话一次 |
+
+把静态参数当成事件流反复消费，会让拿到它的页面（如 viewer 的 `onShow`）判定「又来一个文件」而不断重定向，症状是**页面被反复重建**，而不是一个安静的空数据。
+
+⇒ 进入参数兜底**只补一次**（`app.js` 的 `_enterScanned`）；闸只拦兜底、**不拦** `globalData.forwardMaterial`（后者事件驱动，拦了会静默吞掉第二次打开）。守卫见 `unit-test.cjs` 的 `R-FWD` 组。
