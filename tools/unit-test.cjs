@@ -734,6 +734,76 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
   delete global.wx;
 }
 
+// ── R-LOAD：不得使用 wx.loadSubpackage（小程序里没有这个 API）──
+//
+// 这是一条**真实踩过的坑**（2026-10-25 模拟器验证时暴露）：
+// 实现 pkg-dev 预下载时用了 wx.loadSubpackage，但它**只存在于小游戏**
+// （官方路径 minigame/dev/api/subpackages/），小程序侧没有。
+// 实测证据：DevTools 模拟器 App 上下文里 wx 共 594 个 API，可枚举属性与原型属性
+// 都**没有** loadSubpackage，且 wx.canIUse('loadSubpackage') === false。
+// 小程序侧只有 wx.preDownloadSubpackage，而官方明确说它
+// 「目前只开放了下载 worker 分包的能力，还不支持下载普通类型的分包」。
+//
+// 为什么单测没抓到：app.js 的 ensurePkgStep / ensurePkgCad 早就用了它，
+// 但那两处都带导航兜底 ⇒ 不跳页那一级从未真正生效，功能却没坏，
+// 于是「用了不存在的 API」这件事一直没人发现。直到 pkg-dev 把它当成**前置条件**
+// （await 它才导航），才暴露成「永远进不去测试页」。
+//
+// 后果形态很恶劣：不报错、不崩溃，只是那条路径**永远不执行** ——
+// 单测全绿、模拟器进不去页面，只能靠真跑才发现。
+//
+// 判据：miniprogram/ 下**不得**出现 wx.loadSubpackage 的调用。
+// app.js 里 ensurePkgStep / ensurePkgCad 的既有调用是历史遗留（带兜底、不影响功能），
+// 本组先只禁**新增**用法：对 app.js 之外的 miniprogram 源码全量禁用。
+{
+  const bad = [];
+  const walkJs = (d) => {
+    for (const n of fs.readdirSync(path.join(ROOT, d))) {
+      const rel = d + '/' + n;
+      const full = path.join(ROOT, rel);
+      const st = fs.statSync(full);
+      if (st.isDirectory()) { walkJs(rel); continue; }
+      if (!n.endsWith('.js')) continue;
+      const live = stripComments(fs.readFileSync(full, 'utf8'));
+      if (/wx\.loadSubpackage\s*\(/.test(live)) bad.push(rel);
+    }
+  };
+  for (const d of ['app.js', 'core', 'pages', 'render', 'workers', 'pkg-dev', 'assets']) {
+    const full = path.join(ROOT, d);
+    if (!fs.existsSync(full)) continue;
+    if (fs.statSync(full).isDirectory()) walkJs(d);
+    else {
+      const live = stripComments(fs.readFileSync(full, 'utf8'));
+      if (/wx\.loadSubpackage\s*\(/.test(live)) bad.push(d);
+    }
+  }
+  // app.js 是历史遗留（ensurePkgStep / ensurePkgCad 带导航兜底），单列出来不算违规，
+  // 但要在报告里点名 —— 免得以为那两处也在用有效 API。
+  const newBad = bad.filter((f) => f !== 'app.js');
+  ok('R-LOAD 新代码不得使用 wx.loadSubpackage（小程序无此 API，是小游戏 API）',
+    newBad.length === 0, newBad.join(', '));
+
+  // 入口写法：小程序进入普通分包的正确方式是**直接 navigateTo**（框架自行下载分包）。
+  // 实测（DevTools 模拟器 2026-10-25）：navigateTo 到 /pkg-dev/pages/test/index，
+  // 800ms 内进入，页面正常渲染，18 个测试项全部注册。
+  // ⇒ goTestPage 必须是同步的一次跳转；若改成「先 await 某个预下载再跳转」，
+  //   在小程序里必然卡住（那个 API 不存在）⇒ 永远进不去测试页。
+  {
+    const WEL = path.join(ROOT, 'pages/welcome/index.js');
+    const welLive = stripComments(fs.readFileSync(WEL, 'utf8'));
+    const goIdx = welLive.indexOf('goTestPage');
+    const navIdx = welLive.indexOf('/pkg-dev/pages/test/index');
+    ok('R-LOAD goTestPage 直接导航到分包页面（路径正确）',
+      goIdx >= 0 && navIdx > goIdx, { goIdx, navIdx });
+    // goTestPage 的函数体里不许出现 await（预下载那套在小程序里不存在）
+    const bodyStart = welLive.indexOf('goTestPage()');
+    const bodyEnd = welLive.indexOf('onTapItem', bodyStart > 0 ? bodyStart : 0);
+    const goBody = bodyStart >= 0 ? welLive.slice(bodyStart, bodyEnd > bodyStart ? bodyEnd : bodyStart + 400) : '';
+    ok('R-LOAD goTestPage 内无 await（小程序无分包预下载 API，await 必然卡住）',
+      goBody.indexOf('await') === -1, goBody.slice(0, 120));
+  }
+}
+
 // ── R-WPKG：worker 代码已打包为独立分包（app.json 的 workers.isSubpackage）──
 //
 // 背景（2026-10-25 主包瘦身）：app.json 改成
@@ -776,6 +846,29 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
     ok('R-WPKG 同一 worker 分包只下载一次（两个桥共用，避免重复下载被误读成性能退化）',
       called2 === 0, { called2 });
     delete global.wx;
+  }
+
+  // ⑥ 样本完整性：pkg-dev 必须持有**全部**样本，worker-tests 要用到全套
+  // 真实 bug（2026-10-25 模拟器验证暴露）：最初把 box.step 留在主包
+  // （生产排障路径 core/experiments.js 需要它），pkg-dev/samples.js 只留其余 9 个。
+  // 而 pkg-dev/worker-tests.js require 的是**同包**的 ./samples.js ⇒ 测试项
+  // 报「示例不存在：box.step」⇒ parse-step / timeout-recovery 两项失败。
+  // 单测当时全绿：没有任何断言比对「测试项要用哪些样本」与「包里实际有哪些」。
+  {
+    const devSamples = require(path.join(ROOT, 'pkg-dev/samples.js'));
+    const mainSamples = require(path.join(ROOT, 'assets/samples.js'));
+    const ALL_KEYS = ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf',
+                      'box.gltf', 'box.glb', 'plan.dwg', 'solid.dwg', '1.STEP'];
+    const missing = ALL_KEYS.filter((k) => !devSamples[k]);
+    ok('R-WPKG pkg-dev 持有全部 10 个样本（测试项用的是全套，不只 box.step）',
+      missing.length === 0, { missing, got: Object.keys(devSamples).length });
+    // 两份 box.step 必须一致（主包那份给生产排障，分包那份给测试页，不能有分歧）
+    ok('R-WPKG 两份 box.step 内容一致（主包给排障路径、分包给测试页）',
+      JSON.stringify(mainSamples['box.step']) === JSON.stringify(devSamples['box.step']));
+    // 主包那份不能被清空 —— 生产排障路径（core/experiments.js）依赖它
+    ok('R-WPKG 主包 samples 仍持有 box.step（生产排障路径 core/experiments.js 需要）',
+      !!mainSamples['box.step'] && Object.keys(mainSamples).length >= 1,
+      Object.keys(mainSamples));
   }
 
   // ② 失败语义：API 不存在 ⇒ 明确报错，不静默继续

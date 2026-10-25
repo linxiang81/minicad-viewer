@@ -36,16 +36,21 @@ const GOLDEN = {
   'box.brep': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 240, bbox: [0, 0, 0, 10, 20, 30] },
   'compound.step': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 480, bbox: [0, 0, 0, 30, 20, 30] },
   'compound.brep': { triangleCount: 24, edgeCount: 24, volume: 12000, area: 4400, length: 480, bbox: [0, 0, 0, 30, 20, 30] },
-  // STL / glTF：仅网格，无边/无体积
-  'box.stl': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
-  'box.gltf': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
-  'box.glb': { triangleCount: 12, edgeCount: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
+  // STL / glTF：仅网格，**无实体体积/面积/总边长**（那是 OCCT 管线的量）。
+  // ⚠️ 但它们**有边和面**：自 dacfffc（feat(mesh): STL/GLTF 支持线框模式与选边选面）
+  // 起，core/mesh-topology.js 会从网格派生「唯一几何边 / 特征棱 / 共面面片」。
+  // 权威值见 unit-test.cjs 的 R-MESH 组（边 18 / 特征棱 12 / 面片 6）。
+  // 这里原先写的是 edgeCount: 0（"STL/glTF 无边"）—— 那是 dacfffc 之前的旧行为，
+  // 功能扩展后没跟着更新，于是 STL/glTF/GLB 三项一直 FAIL（geometry + facePickPass）。
+  'box.stl': { triangleCount: 12, edgeCount: 18, faces: 6, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
+  'box.gltf': { triangleCount: 12, edgeCount: 18, faces: 6, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
+  'box.glb': { triangleCount: 12, edgeCount: 18, faces: 6, volume: null, area: null, length: null, bbox: [0, 0, 0, 10, 20, 30] },
   // DXF 2D：4 个图元（LINE/CIRCLE/ARC/LWPOLYLINE）
-  'plan.dxf': { triangleCount: 0, edgeCount: 4, volume: null, area: null, length: null, bbox: [-40, -40, 0, 100, 80, 0] },
+  'plan.dxf': { triangleCount: 0, edgeCount: 4, faces: 0, volume: null, area: null, length: null, bbox: [-40, -40, 0, 100, 80, 0] },
   // DWG：本地 LibreDWG 转 ASCII DXF 后走同一 2D 路径（期望与 fixtures/plan-r2000.golden.json 一致）
-  'plan.dwg': { triangleCount: 0, edgeCount: 4, volume: null, area: null, length: null, bbox: [-40, 0, 0, 100, 80, 0] },
+  'plan.dwg': { triangleCount: 0, edgeCount: 4, faces: 0, volume: null, area: null, length: null, bbox: [-40, 0, 0, 100, 80, 0] },
   // DWG（含 3D 实体）：只渲染 LINE，3DSOLID 触发可关闭提示（fixtures/solid-r2000.golden.json）
-  'solid.dwg': { triangleCount: 0, edgeCount: 1, volume: null, area: null, length: null, bbox: [0, 0, 0, 50, 0, 0] },
+  'solid.dwg': { triangleCount: 0, edgeCount: 1, faces: 0, volume: null, area: null, length: null, bbox: [0, 0, 0, 50, 0, 0] },
 };
 
 (async () => {
@@ -220,7 +225,10 @@ const GOLDEN = {
         try {
           const facePick = await callDiag(p, '__pickFaceTest');
           rec.facePick = facePick;
-          const expectFace = g.volume != null; // STEP/BREP 应有面；STL 无
+          // 该格式**有没有面** —— 不能用 volume != null 判：STL/glTF 没有实体体积
+          // （volume 为 null），但自 dacfffc 起它们**有面片**（mesh-topology 派生），
+          // 所以网格也应当能选中面。判据改为读 golden 的 faces 字段。
+          const expectFace = g.faces != null ? g.faces > 0 : g.volume != null;
           rec.facePickPass = expectFace ? !!(facePick && facePick.faceIndex >= 0 && facePick.area > 0) : !!(facePick && (facePick.miss || facePick.faceIndex < 0));
           console.log(`  facePick: ${JSON.stringify(facePick)} => ${rec.facePickPass ? 'FACE PASS' : 'FACE FAIL'}`);
         } catch (e) { rec.facePickErr = e.message; }
