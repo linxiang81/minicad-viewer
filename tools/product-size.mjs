@@ -1,18 +1,19 @@
 // product-size.mjs — 产品分包体积守卫
 //   ① 主包(业务文件) ≤ 1536 KB —— 仓库内部红线
-//   ② **上传整包**(主包 + worker 分包 + project*.config.json) ≤ 1.5 MiB
-//      —— 这是 DevTools「代码质量 → 主包大小」那条检查的真实口径
+//   ② **上传整包** ≤ 1,500,000 B（1.5e6）—— 这才是 DevTools「代码质量 → 主包大小
+//      （应小于 1.5M）」那条检查的真实口径与真实阈值
 //   ③ 各分包 ≤ 2048 KB（微信「单个代码包 2M」硬限）
 //   ④ 同一 preloadRule 的分包总和 ≤ 2048 KB（约束 #9）
 //
-// ⚠️ 为什么必须有口径②（2026-10-25 踩过的坑）：
-//   worker 代码配成独立分包后（app.json 的 workers.isSubpackage），
-//   DevTools 的「代码依赖分析」图里 workers 单独成块、**不计入**它显示的
-//   「主包 1.09MB」；但「代码质量 → 主包大小（应小于 1.5M）」那条检查
-//   判的是**上传时的整包** —— 含 worker 分包。两者口径不同，所以会同时看到
-//   「主包 1.09MB」和「主包大小未通过」—— 不是数据矛盾，是两个口径。
-//   证据：DevTools 的数字口径 = 字节 ÷ 1048576（用「代码包总体积 5.05MB」
-//   与实际 5,298,223 B 交叉验证得到：5,298,223/1048576 = 5.05）。
+// ⚠️ 为什么必须有口径②（2026-10-25 用 DevTools 导出的 analyse-data.json 实测得出）：
+//   DevTools 同时显示「主包 1.09MB」与「主包大小未通过」——**不是数据矛盾，是两个口径**：
+//   ① 「代码依赖分析」图：worker 分包**单独成块**（packageType="subpackage"），
+//      不计入它显示的「主包」（packageType==null，1,143,309 B = 1.0903 MiB）；
+//   ② 「代码质量 → 主包大小」：判的是**上传时的整包**。依据是导出数据里
+//      MainPackage:app.json 的 deps 列表**包含 workers/**（app.json 的 workers 字段
+//      引用它）⇒ worker 分包被算进「主包」。
+//   ⇒ 上传整包 = 主包业务 + worker 分包 + project*.config.json
+//                = 1,143,309 + 424,513 + 1,723 = 1,569,545 B
 //
 //   ⚠️ worker 分包**不减小上传包总量**，只改变下载时机
 //   （主包+workers 的字节数与 workers 留在主包时完全相同）。
@@ -28,7 +29,11 @@ import { gzipSync } from 'node:zlib';
 const ROOT = resolve(process.cwd(), 'miniprogram');
 
 const MAIN_LIMIT = 1536 * 1024;  // 仓库内部红线（主包业务文件）
-const UPLOAD_LIMIT = 1.5 * 1024 * 1024; // DevTools「主包大小」判的整包口径
+const UPLOAD_LIMIT = 1.5 * 1e6;  // DevTools「主包大小（应小于 1.5M）」的真实阈值
+//   ⚠️ 单位陷阱：DevTools **显示**大小用 ÷1048576（已用 pkg-cad 1,833,177B 显示
+//   1.75MB、pkg-step 899KB、pkg-dwg 741KB、workers 415KB 逐一验证），但「1.5M」
+//   这条红线对应的字节数是 1.5×1000000 —— 若按 1.5MiB 算，所有候选口径都会
+//   「通过」，与实际显示的「未通过」矛盾。⇒ 守住 1.5e6 才是真的守住那条线。
 const PKG_LIMIT = 2048 * 1024;   // 微信「单个代码包 2M」硬限
 
 function walk(dir, out = []) {
