@@ -29,7 +29,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 2 个相邻面 ⇒ 同一条边积分两次。
 //   box     10×20×30，12 条边 = 4×10+4×20+4×30 = 240（旧值 480 = 2×）
 //   compound 两个不相邻的同尺寸盒子，24 条边 = 2×240 = 480（旧值 960 = 2×）
-// 与 core/worker-tests.js 的 BOX_GOLDEN 保持一致；mvp/ 下那份归档基线是 POC 时期的
+// 与 pkg-dev/worker-tests.js 的 BOX_GOLDEN 保持一致；mvp/ 下那份归档基线是 POC 时期的
 // 历史产物，按 R1 不改。
 const GOLDEN = {
   'box.step': { triangleCount: 12, edgeCount: 12, volume: 6000, area: 2200, length: 240, bbox: [0, 0, 0, 10, 20, 30] },

@@ -1,8 +1,7 @@
 {
   "pages": [
     "pages/welcome/index",
-    "pages/viewer/index",
-    "pages/test/index"
+    "pages/viewer/index"
   ],
   "subpackages": [
     {
@@ -24,6 +23,13 @@
       "name": "pkg-dwg",
       "pages": [
         "pages/loading/index"
+      ]
+    },
+    {
+      "root": "pkg-dev",
+      "name": "pkg-dev",
+      "pages": [
+        "pages/test/index"
       ]
     }
   ],

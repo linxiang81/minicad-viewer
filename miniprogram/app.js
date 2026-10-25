@@ -350,4 +350,48 @@ App({
       this.globalData._pkgDwgResolve = null;
     }
   },
+
+  // 确保 pkg-dev（开发自测分包）已下载。
+  //
+  // 与 ensurePkgStep / ensurePkgDwg 不同：pkg-dev **不含 wasm**，只是普通 JS 分包
+  // （测试页 + 测试项注册表 + 测试样本），所以 wx.loadSubpackage 成功即可用，
+  // 不需要「导航到占位页激活」那一套兜底。
+  //
+  // 为什么不进 preloadRule：约束 #9 —— 同一 preloadRule 的分包总和 ≤ 2MB，
+  // 而 pkg-cad 自己就 1790KB，再加 pkg-dev 会超限、工具打包时直接报错。
+  // dev 入口本来就低频，按需下载即可。
+  ensurePkgDev() {
+    if (this.globalData._pkgDevReady) return this.globalData._pkgDevReady;
+    const self = this;
+    const p = new Promise((resolve, reject) => {
+      if (typeof wx.loadSubpackage !== 'function') {
+        reject(new Error('当前环境不支持分包加载'));
+        return;
+      }
+      let settled = false;
+      const ok = (tag) => {
+        if (settled) return;
+        settled = true;
+        self.globalData._pkgDevReady = null; // 允许下次重试（成功也不缓存，避免脏状态）
+        resolve(tag);
+      };
+      try {
+        wx.loadSubpackage({
+          name: 'pkg-dev',
+          success: () => ok('loaded'),
+          fail: (e) => {
+            if (settled) return;
+            settled = true;
+            self.globalData._pkgDevReady = null;
+            reject(new Error('加载 pkg-dev 失败：' + (e && e.errMsg)));
+          },
+        });
+        setTimeout(() => ok('timeout-fallback'), 15000); // 真机兜底
+      } catch (e) {
+        if (!settled) { settled = true; reject(e); }
+      }
+    });
+    this.globalData._pkgDevReady = p;
+    return p;
+  },
 });

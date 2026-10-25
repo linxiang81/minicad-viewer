@@ -278,7 +278,11 @@ const { createStore } = require(path.join(ROOT, 'core/store.js'));
 }
 
 // ── DXF / glTF ──
-const samples = require(path.join(ROOT, 'assets/samples.js'));
+// 测试样本：除 box.step 外的 9 个已随测试页下沉到 pkg-dev 分包（主包体积所限），
+// 在这里从分包目录取。box.step 仍在主包 assets/samples.js（生产排障路径需要），
+// 需要它的断言从 MAIN_SAMPLES 取。
+const samples = require(path.join(ROOT, 'pkg-dev/samples.js'));
+const MAIN_SAMPLES = require(path.join(ROOT, 'assets/samples.js'));
 const { parseDXF } = require(path.join(ROOT, 'core/dxf-parser.js'));
 const { parseGLTF } = require(path.join(ROOT, 'core/gltf-parser.js'));
 
@@ -671,7 +675,7 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
 // primary-ready 之后失败 —— 而模拟器因为分包文件在本地磁盘上，永远测不出来。
 // 所以这里必须用**会让前几次实例化失败**的替身来验，光跑模拟器没有意义。
 {
-  const WT = path.join(ROOT, 'core/worker-tests.js');
+  const WT = path.join(ROOT, 'pkg-dev/worker-tests.js');
   const src = fs.readFileSync(WT, 'utf8');
   // ensurePkgStep / warmupPkgStepByNavigation 已收编到 core/bridge-factory.js
   const BF = path.join(ROOT, 'core/bridge-factory.js');
@@ -765,7 +769,7 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
     warmupPkgStepByNavigation: async () => { warmed++; },
     ensurePkgDwg: async () => {},
   });
-  const WTT = path.join(ROOT, 'core/worker-tests.js');
+  const WTT = path.join(ROOT, 'pkg-dev/worker-tests.js');
   delete require.cache[require.resolve(WTT)];
   const wt2 = require(WTT);
   const res2 = await wt2.runTest('kernel-load', {});
@@ -1188,7 +1192,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
 // 因此这里直接读 Worker 源码把白名单抠出来，与主线程清单逐项比对：
 // 两份清单任一侧漏加/多加，本条立刻转红（可精确拆掉验证：从任一侧删掉 noop 即红）。
 {
-  const wt = require(path.join(ROOT, 'core/worker-tests.js'));
+  const wt = require(path.join(ROOT, 'pkg-dev/worker-tests.js'));
   const BENCH_CALLS = wt.BENCH_CALLS;
   const keys = BENCH_CALLS.map((c) => c.k);
   const WANT = ['getVolume', 'getShapeType', 'getLength', 'getSurfaceArea', 'getBoundingBox', 'noop'];
@@ -1249,7 +1253,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   }
   // 源码断言：证明页面真的走了 resolveCall，而不是又绕回注册表。
   // 两条都可精确拆掉验证：把 onRunTest 改回 `ctx.call = t.call` 并删掉 resolveCall 调用即转红。
-  const pageSrc = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const pageSrc = fs.readFileSync(path.join(ROOT, 'pkg-dev/pages/test/index.js'), 'utf8');
   ok('R-BENCH 页面 onRunTest 用 resolveCall(id, this.data.tests) 取档（而非只读注册表）',
     /resolveCall\(\s*id\s*,\s*this\.data\.tests\s*\)/.test(pageSrc),
     /resolveCall[^\n]*/.exec(pageSrc) || 'not found');
@@ -1273,8 +1277,8 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
 // 因此只能守源码——「整形状面积分必须且只能在守卫分支里出现」。
 {
   const src = fs.readFileSync(path.join(ROOT, 'workers/parse-worker.js'), 'utf8');
-  // BOX_GOLDEN 在 core/worker-tests.js（R-AREA 是独立作用域，这里得自己 require）
-  const wtA = require(path.join(ROOT, 'core/worker-tests.js'));
+  // BOX_GOLDEN 在 pkg-dev/worker-tests.js（R-AREA 是独立作用域，这里得自己 require）
+  const wtA = require(path.join(ROOT, 'pkg-dev/worker-tests.js'));
   // 只数整形状那次（faces 阶段逐面那次传的是 fid，不是 shapeId，天然区分开）
   ok('R-AREA 整形状 getSurfaceArea 在整个 Worker 里只出现一次',
     (src.match(/getSurfaceArea\(shapeId\)/g) || []).length === 1,
@@ -1324,7 +1328,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-AREA golden 总边长是去重值 240（480 是相邻面数重复计数的产物）',
     wtA.BOX_GOLDEN && wtA.BOX_GOLDEN.length === 240, wtA.BOX_GOLDEN && wtA.BOX_GOLDEN.length);
 
-  // 同一组 golden 在两个文件里各写了一份（core/worker-tests.js 与 tools/product-automator.cjs）。
+  // 同一组 golden 在两个文件里各写了一份（pkg-dev/worker-tests.js 与 tools/product-automator.cjs）。
   // 今天已经在这类「两份副本」上栽过两次（bench 被测调用清单、这次的 length 基线），
   // 所以这里直接跨文件比对，不靠人记得同步。
   // product-automator.cjs 有顶层副作用（会拉起开发者工具），不能 require，只解析源码。
@@ -1743,13 +1747,13 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     !!t1 && t1.text.indexOf('ISO-10303-21;') === 0 && /END-ISO-10303-21;\s*$/.test(t1.text),
     t1 ? JSON.stringify(t1.text.slice(0, 16)) : 'missing');
 
-  const wtK = require(path.join(ROOT, 'core/worker-tests.js'));
+  const wtK = require(path.join(ROOT, 'pkg-dev/worker-tests.js'));
   const item = (wtK.TESTS || []).filter((x) => x.id === 'measure-knife')[0];
   ok('R-KNIFE 测试项 measure-knife 已注册', !!item, item ? item.id : 'missing');
   ok('R-KNIFE measure-knife 导出可被单测直接调用', typeof wtK.measureKnifeTest === 'function',
     typeof wtK.measureKnifeTest);
   // 只抠出 measureKnifeTest 的函数体再匹配 stopAfter：全文件正则会匹配到别处。
-  const wtSrc = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  const wtSrc = fs.readFileSync(path.join(ROOT, 'pkg-dev/worker-tests.js'), 'utf8');
   const mk = /async function measureKnifeTest\(([\s\S]*?)\n\}/.exec(wtSrc);
   ok('R-KNIFE measureKnifeTest 的函数体可从源码解析（正则失配即视为解析失败）', !!mk, mk ? 'ok' : 'not found');
   ok('R-KNIFE measure-knife 用 stopAfter:measure（跑满全程会连 edges/faces 一起，量不到干净的 measure）',
@@ -1762,7 +1766,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     !!item && /sampleKey:\s*'1\.STEP'/.test(item.run.toString()), item ? 'ok' : 'missing');
 
   // fmtResult 必须把 stages 露出来：否则真机账本里只有 parse 总数，per-stage 拿不到。
-  const tvSrc = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const tvSrc = fs.readFileSync(path.join(ROOT, 'pkg-dev/pages/test/index.js'), 'utf8');
   const fr = /function fmtResult\(r\) \{([\s\S]*?)\n\}/.exec(tvSrc);
   ok('R-KNIFE fmtResult 的函数体可从源码解析（正则失配即视为解析失败）', !!fr, fr ? 'ok' : 'not found');
   ok('R-KNIFE fmtResult 输出分段耗时（iOS 上慢在哪一段只能从这里看到）',
@@ -1832,7 +1836,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-RECOVERY 生产/诊断批次的调用点都不传 budgetMs（护栏 R4 不能被关掉）',
     pass.length === 0, '违规文件: ' + pass.join(','));
 
-  const wtR = require(path.join(ROOT, 'core/worker-tests.js'));
+  const wtR = require(path.join(ROOT, 'pkg-dev/worker-tests.js'));
   const item = (wtR.TESTS || []).filter((x) => x.id === 'timeout-recovery')[0];
   ok('R-RECOVERY 测试项 timeout-recovery 已注册', !!item, item ? item.id : 'missing');
   // ⚠️ 不得标 danger：danger 会在 onRunTest 里弹模态确认框（pages/test/index.js:158），
@@ -1849,7 +1853,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     '违规: ' + dangerInAuto.join(','));
   ok('R-RECOVERY timeoutRecoveryTest 可被单测直接调用', typeof wtR.timeoutRecoveryTest === 'function',
     typeof wtR.timeoutRecoveryTest);
-  const wtSrcR = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  const wtSrcR = fs.readFileSync(path.join(ROOT, 'pkg-dev/worker-tests.js'), 'utf8');
   const tr = /async function timeoutRecoveryTest\(([\s\S]*?)\n\}/.exec(wtSrcR);
   ok('R-RECOVERY timeoutRecoveryTest 的函数体可从源码解析（正则失配即视为解析失败）', !!tr, tr ? 'ok' : 'not found');
   // 判据必须同时要求「确实超时了」和「确实恢复了」——
@@ -1861,7 +1865,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     !!tr && /out\.checks\.every/.test(tr[1]) && /BOX_GOLDEN/.test(tr[1]), 'missing golden check');
 
   // fmtResult 必须露出这两个信号，否则 ios-remote 账本里看不到
-  const tvR = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const tvR = fs.readFileSync(path.join(ROOT, 'pkg-dev/pages/test/index.js'), 'utf8');
   const frR = /function fmtResult\(r\) \{([\s\S]*?)\n\}/.exec(tvR);
   ok('R-RECOVERY fmtResult 露出 forcedTimeout / recovered',
     !!frR && /r\.forcedTimeout/.test(frR[1]) && /r\.recovered/.test(frR[1]), frR ? 'ok' : 'not found');
@@ -1872,14 +1876,14 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
 // （AGENTS R3）。用户把文件转发给小程序时 viewer 已把它落到 USER_DATA_PATH 并记进
 // core/history.js，savedPath 现成 —— 不必搬运字节。
 {
-  const wtB = require(path.join(ROOT, 'core/worker-tests.js'));
+  const wtB = require(path.join(ROOT, 'pkg-dev/worker-tests.js'));
   const item = (wtB.TESTS || []).filter((x) => x.id === 'bigstep-import')[0];
   ok('R-BIGFILE bigstep-import 已注册', !!item, item ? item.id : 'missing');
   ok('R-BIGFILE 标为 fireAndForget 且不标 danger',
     !!item && item.fireAndForget === true && !item.danger,
     item ? JSON.stringify({ ff: item.fireAndForget, danger: !!item.danger }) : 'missing');
 
-  const wtSrcB = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  const wtSrcB = fs.readFileSync(path.join(ROOT, 'pkg-dev/worker-tests.js'), 'utf8');
   const bf = /async function bigFileImportTest\(([\s\S]*?)\n\}/.exec(wtSrcB);
   ok('R-BIGFILE bigFileImportTest 的函数体可从源码解析（正则失配即视为解析失败）', !!bf, bf ? 'ok' : 'not found');
   // 读法必须是生产的 readStepText：§1.21.5 的教训 —— 自己实现编码出的错在任何耗时断言下都隐形
@@ -1895,7 +1899,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
 
   // onRunTest 必须有 fireAndForget 分支且**不 await** —— automator 的 callMethod
   // 在 IDE 侧有响应超时（~19s 就报），长预算解析跑几分钟，await 必然打断。
-  const tvB = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const tvB = fs.readFileSync(path.join(ROOT, 'pkg-dev/pages/test/index.js'), 'utf8');
   const orB = /async onRunTest\(e\) \{([\s\S]*?)\n  \},/.exec(tvB);
   ok('R-BIGFILE onRunTest 的函数体可从源码解析', !!orB, orB ? 'ok' : 'not found');
   ok('R-BIGFILE onRunTest 有 fireAndForget 分支且不 await runTest',
@@ -1919,7 +1923,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
 //      readUnfinishedRun() 恒为 null —— 崩溃现场从未被标记过。
 // 又与 R-B8 / R-KNIFE 同族：**仪器和守卫一起空**。
 {
-  const wtF = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  const wtF = fs.readFileSync(path.join(ROOT, 'pkg-dev/worker-tests.js'), 'utf8');
   // ⚠️ 必须只看活代码：本节在 evidence() 里写的说明性注释**点名了 trailTail / readWarnings**，
   // 不过滤的话注释里的字样就把守卫喂饱了 —— 扰动 F2 实测：不加这一步，
   // 把 `trailTail:` 那行删掉，守卫照样绿（本条在写完后第一轮扰动里就是这么漏的）。
@@ -1932,7 +1936,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-FORENSIC evidence 回 trailTail（只有 trailCount 时驱动侧看不到「死在哪一步」）',
     !!evF && /trailTail/.test(evF[1]), evF ? evF[1].slice(0, 80) : 'not found');
 
-  const tvF = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const tvF = fs.readFileSync(path.join(ROOT, 'pkg-dev/pages/test/index.js'), 'utf8');
   const orF = /async onRunTest\(e\) \{([\s\S]*?)\n  \},/.exec(tvF);
   ok('R-FORENSIC onRunTest 的函数体可从源码解析', !!orF, orF ? 'ok' : 'not found');
   ok('R-FORENSIC 测试项也上未完成标记（此前只有 viewer 上，测试项崩溃后恒读不到）',
@@ -1965,7 +1969,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // 范围窄是**设计要求**，不是偷懒：把整个 miniprogram/ 算进来，改一句无关 UI 文案
   // 就会作废整份账本，真机重跑（每次要人扫码）退化成「每改一行全部重来」= 没有账本。
   // 扰动 B2 实测：把无关的 pages/welcome/index.js 加进范围，指纹不变 ⇒ 账本作废面失控。
-  const needIn = ['pages/test/index.js', 'core/worker-tests.js', 'workers/parse-worker.js', 'tools/ios-remote.cjs'];
+  const needIn = ['pkg-dev/pages/test/index.js', 'pkg-dev/worker-tests.js', 'workers/parse-worker.js', 'tools/ios-remote.cjs'];
   ok('R-FORENSIC 指纹范围覆盖「测试项做什么 + 结果怎么报 + 驱动本身」',
     !!bfL && needIn.every((f) => bfL[1].indexOf(f) >= 0),
     bfL ? needIn.filter((f) => bfL[1].indexOf(f) < 0).join(',') || 'all present' : 'not found');
@@ -2086,15 +2090,15 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // 真机可读：没这个量就无法判断报告里的数字该怎么解释。
   ok('R-EXPWORKER 实际用上的模式可读（getWorkerMode）且进了测试项摘要',
     /getWorkerMode:\s*\(\)\s*=>\s*workerMode/.test(wbLive)
-      && /workerMode: bridge\.getWorkerMode\(\)/.test(fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8'))
-      && /worker=/.test(fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8')), 'mode not observable');
+      && /workerMode: bridge\.getWorkerMode\(\)/.test(fs.readFileSync(path.join(ROOT, 'pkg-dev/worker-tests.js'), 'utf8'))
+      && /worker=/.test(fs.readFileSync(path.join(ROOT, 'pkg-dev/pages/test/index.js'), 'utf8')), 'mode not observable');
 }
 // §1.26 之后，「墙钟上限」与「工作量/内存上限」两条假设只能靠
 // GL13035（1.4 MB / wasm 恒 32 MB）与 06L.stp（5.8 MB / wasm 涨到 115 MB）的对照分开。
 // 两项若不同构，对照就不成立：danger 会弹模态框把自动化挂死；没有 fireAndForget
 // 会被 automator 的 ~19s IDE 超时打断；danger+await 的组合上一轮真的把整轮跑挂过。
 {
-  const wtL = require(path.join(ROOT, 'core/worker-tests.js'));
+  const wtL = require(path.join(ROOT, 'pkg-dev/worker-tests.js'));
   const items = (wtL.TESTS || []).filter((x) => /bigstep-import/.test(x.id));
   const ids = items.map((x) => x.id).sort();
   ok('R-LADDER 尺寸阶梯两项都在（缺一就无法构成对照）',
@@ -2106,7 +2110,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   ok('R-LADDER 两项都不带 danger（会弹模态框把自动化挂死，上一轮真挂过）',
     items.length === 2 && items.every((x) => !x.danger),
     JSON.stringify(items.map((x) => x.id + ':danger=' + !!x.danger)));
-  const wtSrcL = fs.readFileSync(path.join(ROOT, 'core/worker-tests.js'), 'utf8');
+  const wtSrcL = fs.readFileSync(path.join(ROOT, 'pkg-dev/worker-tests.js'), 'utf8');
   const wtLiveL = wtSrcL.split('\n').filter((l) => l.trim().indexOf('//') !== 0).join('\n');
   ok('R-LADDER 06L 项按文件名匹配（match:"06L"），不是取最近一个',
     /bigFileImportTest\(Object\.assign\(\{ match: '06L' \}, ctx\)\)/.test(wtLiveL), 'no explicit match');
@@ -2242,7 +2246,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     /function copyLocalToUserData/.test(fi), '缺入口');
   ok('R-PICK copyLocalToUserData 有 copyFile→readFile 兜底',
     /copyFile/.test(fi) && /readFileBuffer\(srcPath/.test(fi), '无兜底');
-  const tp = fs.readFileSync(path.join(ROOT, 'pages/test/index.js'), 'utf8');
+  const tp = fs.readFileSync(path.join(ROOT, 'pkg-dev/pages/test/index.js'), 'utf8');
   ok('R-PICK core 默认仍穿透（DXF tapLine 不传参走 core 默认，且 2D front 恒 null，双保险）',
     /ignoreOcclusion:\s*true/.test(pc) && /ignoreOcclusion:\s*true/.test(pd), 'core 默认被改了');
   ok('R-PICK 页面默认遮挡剔除（被表面挡住的边不可选，贴合肉眼所见）',

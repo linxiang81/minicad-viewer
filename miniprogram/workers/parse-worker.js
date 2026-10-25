@@ -22,7 +22,7 @@ let placeholderCalls = 0; // placeholder JS 跳板调用计数（正常应为 0�
 let kernelReadyWasmBytes = null; // kernel-ready 时刻的 wasm 线性内存字节数（实例化阶段占用，与后续增长区分）
 
 // bench 探针可测的内核调用（白名单：不接受任意属性名，避免 task.call 变成任意调用入口）
-// 注：标签只存在于主线程 core/worker-tests.js（BENCH_CALLS），**这里不要再来一份** ——
+// 注：标签只存在于主线程 pkg-dev/worker-tests.js（BENCH_CALLS），**这里不要再来一份** ——
 // 两份清单漂移时最坏的结果是「选了 A 测了 B」。Worker 侧靠下面的「未知调用直接报错」兜底。
 // getBoundingBox 每次返回一个新 embind 对象（累积 JS 堆），getShapeType 每次返回一个新字符串，
 // 与返回标量的 getVolume/getLength/getSurfaceArea 不同类，读数时不要混在一起比。

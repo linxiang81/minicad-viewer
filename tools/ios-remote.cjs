@@ -126,8 +126,8 @@ function envReady() {
 // 把整个 miniprogram/ 都算进来的话，改一句无关 UI 的文案就会作废整份账本，
 // 真机重跑（每次都要人扫码）会退化成「每改一行全部重来」—— 那等于没有账本。
 const BUILD_FILES = [
-  'miniprogram/pages/test/index.js',        // 结果怎么报（fmtResult）
-  'miniprogram/core/worker-tests.js',        // 测试项做什么（注册表与实现）
+  'miniprogram/pkg-dev/pages/test/index.js',        // 结果怎么报（fmtResult）
+  'miniprogram/pkg-dev/worker-tests.js',        // 测试项做什么（注册表与实现）
   'miniprogram/core/bridge-factory.js',      // 桥就绪与分包兜底路径
   'miniprogram/core/worker-bridge.js',       // 测试项经它驱动内核
   'miniprogram/core/diag.js',                // 取证数据源
@@ -391,7 +391,7 @@ async function modeTestPage(mini) {
 
   // 真机可能携带聊天入口参数，reLaunch welcome 后被 App.onShow 转去 viewer；
   // 直接进入测试页，仍由页面 onLoad 的 isDebug() 守卫开发态访问。
-  await withRetry(() => mini.reLaunch('/pages/test/index'), 60000, 'reLaunch(test)');
+  await withRetry(() => mini.reLaunch('/pkg-dev/pages/test/index'), 60000, 'reLaunch(test)');
   await sleep(2500);
   const page = await withRetry(() => mini.currentPage(), 20000, 'currentPage');
   console.log('当前页面:', page.path);
@@ -509,7 +509,7 @@ async function pCall(fn, ms, label, tries) {
 }
 
 async function pOpenTestPage(mini) {
-  await withRetry(() => mini.reLaunch('/pages/test/index'), 60000, 'reLaunch(test)');
+  await withRetry(() => mini.reLaunch('/pkg-dev/pages/test/index'), 60000, 'reLaunch(test)');
   await sleep(2500);
   const page = await withRetry(() => mini.currentPage(), 20000, 'currentPage');
   if (!/pages\/test/.test(page.path || '')) throw new Error('[product] 未进入测试页: ' + page.path);

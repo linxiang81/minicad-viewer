@@ -4,9 +4,11 @@
 // 一个入口；为 false 时该入口整体不渲染。内容仍保留在 wxml 中，只隐藏不移除（便于随时恢复自测）。
 // 示例模型（9 个格式入口）与「模拟聊天转发（dev）」已迁至测试页（pages/test），首页不再保留。
 //
-// 独立测试页（pages/test）：入口按钮在首页该块末尾；页面自身在 onLoad 也用本开关
+// 独立测试页（pkg-dev/pages/test）：入口按钮在首页该块末尾；页面自身在 onLoad 也用本开关
 // 兜底（非开发态显示「不可用」），故体验版/正式版无法使用测试功能。
-// 测试项注册表见 core/worker-tests.js（新增测试只改那里）；平台特性探针见 core/probes.js。
+// 测试项注册表见 pkg-dev/worker-tests.js（新增测试只改那里）；平台特性探针见 pkg-dev/probes.js。
+// （测试页与其资产已下沉到 pkg-dev 分包 —— 主包体积所限；box.step 仍留在主包
+//   assets/samples.js，因生产排障路径要用它。）
 //
 // 判定优先级：FORCE（显式覆盖，null = 不覆盖）> 运行环境 envVersion：
 //   develop（开发者工具 / 预览 / 真机调试）→ 开发态（显示）

@@ -5,14 +5,20 @@
 //
 // 注意：各测试都走**产品真实桥接层**（core/worker-bridge）与真实解析路径
 // （core/model），因此结果对产品行为有直接参考价值。
-const { createBridge } = require('./worker-bridge');
-const { createReadyBridge: createReadyBridgeFactory } = require('./bridge-factory');
-const { createDwgBridge } = require('./dwg-bridge');
-const { loadModel } = require('./model');
-const { writeBufferToUserData, readStepText } = require('./file-intake');
-const { createDiag, readTrail, readUnfinishedRun, readWarnings } = require('./diag');
-const history = require('./history'); // 「最近文件」：大文件不上机，改走这里取 savedPath
-const samples = require('../assets/samples');
+// 注意：本文件在 pkg-dev 分包内（与 miniprogram/ 同级）。分包**可以 require 主包**的 JS
+// （官方规则：packageA 无法 require packageB，但可以 require 主包、packageA 内的 JS），
+// 所以下列主包模块的路径写成 ../core/xxx —— 即「从 pkg-dev/ 上溯一级到小程序根，
+// 再进 core/」。这与官方 require 文档的示例写法一致（主包 pages/index.js 用
+// '../../subpackage/common.js' 引用分包），也是文件系统式相对路径，
+// 于是 Node 下的单元测试能直接 require 本文件，无需任何路径适配层。
+const { createBridge } = require('../core/worker-bridge');
+const { createReadyBridge: createReadyBridgeFactory } = require('../core/bridge-factory');
+const { createDwgBridge } = require('../core/dwg-bridge');
+const { loadModel } = require('../core/model');
+const { writeBufferToUserData, readStepText } = require('../core/file-intake');
+const { createDiag, readTrail, readUnfinishedRun, readWarnings } = require('../core/diag');
+const history = require('../core/history'); // 「最近文件」：大文件不上机，改走这里取 savedPath
+const samples = require('./samples.js'); // 测试样本（除 box.step 外）同在 pkg-dev 内
 
 // 与 p05 golden 一致的方盒期望值（回归断言用；相对误差 1e-6）
 //

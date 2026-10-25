@@ -129,7 +129,7 @@ async function waitTest(page, id, timeoutMs) {
     await mini.callWxMethod('setStorageSync', 'diag.memoryWarnings', [
       { at: Date.now(), level: 2 },
     ]);
-    await mini.reLaunch('/pages/test/index');
+    await mini.reLaunch('/pkg-dev/pages/test/index');
     await sleep(1500);
     const dp = await mini.currentPage();
     const dd = await dp.data();

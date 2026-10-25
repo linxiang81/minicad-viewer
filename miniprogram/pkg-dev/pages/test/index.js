@@ -1,20 +1,25 @@
 // test — 独立测试页（仅开发态可用，入口在首页自测区末尾）。
 //
 // 内容：
-//   1) 测试项：core/worker-tests.js 的注册表（内核加载 / 解析冒烟 / DWG / 内存探针 / 取证）
+//   1) 测试项：pkg-dev/worker-tests.js 的注册表（内核加载 / 解析冒烟 / DWG / 内存探针 / 取证）
 //   2) 示例模型：9 个格式示例 → 查看器
 //   3) 模拟聊天转发（dev）
-//   4) 特性探针：core/probes.js（WXWebAssembly 特性矩阵，逐项落盘、崩溃可恢复）
+//   4) 特性探针：pkg-dev/probes.js（WXWebAssembly 特性矩阵，逐项落盘、崩溃可恢复）
 //
-// 新增测试：在 core/worker-tests.js 的 TESTS 里加一项即可，本页自动出现入口。
-const debug = require('../../core/debug');
-const history = require('../../core/history');
-const { detectFormat, writeBufferToUserData, copyLocalToUserData } = require('../../core/file-intake');
-const { createDiag, readTrail, readUnfinishedRun, readWarnings, stampDiag, markRunStart, markRunEnd } = require('../../core/diag');
-const samples = require('../../assets/samples');
-const workerTests = require('../../core/worker-tests');
-const probes = require('../../core/probes');
-const log = require('../../core/log');
+// 新增测试：在 pkg-dev/worker-tests.js 的 TESTS 里加一项即可，本页自动出现入口。
+// 本页在 pkg-dev 分包内（pkg-dev/pages/test/，与 miniprogram/ 同级）。
+// 分包可以 require 主包的 JS（官方规则），故 core/* 走 ../../../core/
+// ——「从 pkg-dev/pages/test/ 上溯三级到小程序根，再进 core/」；
+// 同包模块（worker-tests / probes / samples）走相对路径。
+// 这个写法与 Node 的文件系统解析一致 ⇒ 单元测试能直接 require 本文件。
+const debug = require('../../../core/debug');
+const history = require('../../../core/history');
+const { detectFormat, writeBufferToUserData, copyLocalToUserData } = require('../../../core/file-intake');
+const { createDiag, readTrail, readUnfinishedRun, readWarnings, stampDiag, markRunStart, markRunEnd } = require('../../../core/diag');
+const samples = require('../../samples.js');       // 测试样本（除 box.step 外）同在 pkg-dev 内
+const workerTests = require('../../worker-tests.js');
+const probes = require('../../probes.js');
+const log = require('../../../core/log');
 
 const SAMPLE_KEYS = ['box.step', 'box.brep', 'compound.step', 'box.stl', 'plan.dxf', 'plan.dwg', 'solid.dwg', 'box.gltf', 'box.glb'];
 
@@ -173,7 +178,7 @@ Page({
     const id = e.currentTarget.dataset.id;
     const t = workerTests.TESTS.filter((x) => x.id === id)[0];
     if (!t) return;
-    // 时长类探针先选规模（探针默认时长在 core/worker-tests.js 的注册表里，这里只覆盖所选值）
+    // 时长类探针先选规模（探针默认时长在 pkg-dev/worker-tests.js 的注册表里，这里只覆盖所选值）
     let picked = null;
     if (t.durations && t.durations.length) {
       const v = await this.pickDuration(t);
