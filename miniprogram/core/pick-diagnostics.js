@@ -695,14 +695,15 @@ function __pickCompareOldNew(ctx, limit) {
   // 真实使用会旋转/缩放；某些视角下模型会侧视、边会退化成「屏幕上极短的点」
   // 或「深度层次拉开」，那才是 miss 的来源。测不出来就等于没测。
   //
-  // 视角选「用户真的会转到的」那几个：等轴 / 正视 / 俯视 / 侧视，
+  // 视角选「用户真的会转到的」那几个：等轴 / 前视 / 左视 / 后视 / 右视 / 上视 / 下视，
   // 外加一个**拉远 3 倍**（模拟用户缩小看全貌）。
   function __pickQualityViews(ctx, samplesPerEdge, edgeLimit) {
     if (!ctx.viewer || !ctx.parsed) return { err: 'no viewer' };
     const edges = (ctx.parsed && ctx.parsed.edges) || [];
     const N = Math.max(3, samplesPerEdge || 5);
     const limit = Math.min(edges.length, edgeLimit || 80);
-    const VIEWS = ['iso', 'front', 'top', 'left', 'back'];
+    // 7 个标准视图（与页面 cycleView 的循环顺序一致）
+    const VIEWS = ['iso', 'front', 'left', 'back', 'right', 'top', 'bottom'];
     const ZOOMS = [1, 3];
     const rows = [];
     const origView = ctx.data.mode;
@@ -783,7 +784,8 @@ function __modeViewTest(ctx) {
       out.modes.push({ mode: m, nonBg: pr.nonBg, err: pr.err || pr.renderErr || null });
     }
     ctx.viewer.setMode('shaded');
-    for (const v of ['front', 'top', 'left', 'iso']) {
+    // 渲染冒烟覆盖全部 7 个标准视图（含新加的 bottom —— 它的 up 覆盖最容易写错）
+    for (const v of ['iso', 'front', 'left', 'back', 'right', 'top', 'bottom']) {
       ctx.viewer.setView(v);
       const pr = ctx.viewer.probeRender();
       out.views.push({ view: v, nonBg: pr.nonBg, err: pr.err || pr.renderErr || null });

@@ -152,6 +152,82 @@ const MUTATIONS = [
     to: '// this._lastTap = [x, y];',
     expect: ['记录最近触点'],
   },
+  // ── R-VIEW：7 视图 + up 覆盖的平行移动 ──
+  // 这一组守护对应的用户症状是「切到上视图后画面翻转 / 侧躺」，**没有任何报错**，
+  // 也没有任何数值测试会红 ⇒ 只能靠源码级守护钉住机制。
+  {
+    id: 'M19-view-drops-transportUp',
+    file: 'miniprogram/render/viewer-render.js',
+    // 删掉 up 的平行移动：up 覆盖原地不动 ⇒ 拖到正面/背面机位时 up 与视线平行
+    // ⇒ lookAt 退化 ⇒ 画面 180° 翻转（实测复现：相邻两帧跳 180.00°）
+    from: '      transportUp(_prevDir, _nextDir);',
+    to: '      // transportUp(_prevDir, _nextDir);',
+    expect: ['R-VIEW touchMove 旋转时搬运 up 覆盖', 'R-VIEW 搬运发生在改 az/el 之后'],
+  },
+  {
+    id: 'M20-view-bottom-loses-up',
+    file: 'miniprogram/render/viewer-render.js',
+    // 下视图丢掉 up 覆盖：视线与世界 up 平行 ⇒ lookAt 只能靠 1e-4 扰动兜底 ⇒ 朝向不可预期
+    from: "case 'bottom': s = dirToSpherical(0, -1, 0); up = new THREE.Vector3(0, 0, 1); break;",
+    to: "case 'bottom': s = dirToSpherical(0, -1, 0); break;",
+    expect: ['R-VIEW 下视图 up 覆盖为 (0,0,1)'],
+  },
+  {
+    id: 'M21-view-top-up-flipped',
+    file: 'miniprogram/render/viewer-render.js',
+    // 上视图 up 方向写反：画面上下颠倒
+    from: "case 'top': s = dirToSpherical(0, 1, 0); up = new THREE.Vector3(0, 0, -1); break;",
+    to: "case 'top': s = dirToSpherical(0, 1, 0); up = new THREE.Vector3(0, 0, 1); break;",
+    expect: ['R-VIEW 上视图 up 覆盖为 (0,0,-1)'],
+  },
+  {
+    id: 'M22-view-fitview-keeps-up',
+    file: 'miniprogram/render/viewer-render.js',
+    // 适配不复位 up：适配回等轴视角后朝向仍是翻转过的
+    from: '    orbit.up = null;',
+    to: '    // orbit.up = null;',
+    expect: ['R-VIEW fitView 复位 up 覆盖'],
+  },
+  {
+    id: 'M23-view-applycamera-hardcodes-up',
+    file: 'miniprogram/render/viewer-render.js',
+    // applyCamera 写死世界 up：上/下视图的覆盖等于没做
+    from: 'camera.up.set(up.x, up.y, up.z);',
+    to: 'camera.up.set(0, 1, 0);',
+    expect: ['R-VIEW applyCamera 不再写死 camera.up.set(0, 1, 0)', 'R-VIEW applyCamera 使用 orbit.up 覆盖'],
+  },
+  {
+    id: 'M24-view-cycle-shrinks-to-4',
+    file: 'miniprogram/pages/viewer/index.js',
+    // 循环数组缩回 4 项：后视/右视/下视再也切不到
+    from: "const order = ['iso', 'front', 'left', 'back', 'right', 'top', 'bottom'];",
+    to: "const order = ['iso', 'front', 'top', 'left'];",
+    expect: ['R-VIEW cycleView 循环顺序为等轴/前/左/后/右/上/下'],
+  },
+  {
+    id: 'M25-view-wxml-label-changed',
+    file: 'miniprogram/pages/viewer/index.wxml',
+    // 按钮文案被改：用户看到的名字与循环顺序对不上
+    from: "viewDir==='top'?'上视'",
+    to: "viewDir==='top'?'俯视图'",
+    expect: ['R-VIEW 视图按钮文案用词为前视/左视/后视/右视/上视/下视'],
+  },
+  {
+    id: 'M26-view-setview-loses-bottom',
+    file: 'miniprogram/render/viewer-render.js',
+    // setView 里 bottom 分支被改名：视图集合少一个（页面循环仍会切到它 ⇒ 静默失效）
+    from: "case 'bottom': s = dirToSpherical(0, -1, 0); up = new THREE.Vector3(0, 0, 1); break;",
+    to: "case 'bottomView': s = dirToSpherical(0, -1, 0); up = new THREE.Vector3(0, 0, 1); break;",
+    expect: ['R-VIEW setView 覆盖 7 个视图名', 'R-VIEW 下视图 up 覆盖为 (0,0,1)'],
+  },
+  {
+    id: 'M27-view-label-back-to-3chars',
+    file: 'miniprogram/pages/viewer/index.wxml',
+    // 把两字文案改回三字：按钮不等宽了，且「前视图」与循环顺序描述对不上
+    from: "viewDir==='front'?'前视'",
+    to: "viewDir==='front'?'前视图'",
+    expect: ['R-VIEW 视图按钮文案用词为前视/左视/后视/右视/上视/下视', 'R-VIEW 视图按钮文案全部两字'],
+  },
 ];
 
 function sh(cmd, args, cwd) {

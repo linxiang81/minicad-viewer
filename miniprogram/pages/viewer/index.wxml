@@ -91,14 +91,15 @@
   <!-- 工具栏 -->
   <view wx:if="{{ready && !error}}" class="toolbar">
     <!-- 二级面板改为单击循环切换（样板同 cycleUnit）：模式 着色→线框→混合→透明、
-         视图 正视→俯视→侧视→等轴（适配不进循环，独立按钮）、测量 选边→选面→测距。
+         视图 等轴→前视→左视→后视→右视→上视→下视（适配不进循环，独立按钮）、
+         测量 选边→选面→测距。
          选边支持穿透/遮挡切换（默认遮挡剔除），见 data.ignoreOcclusion 与 toggleOcclusion -->
     <view class="trow">
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn" bindtap="cycleMode">
         {{mode==='wireframe'?'线框':mode==='mixed'?'混合':mode==='transparent'?'透明':'着色'}}
       </view>
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn" bindtap="cycleView">
-        {{viewDir==='front'?'正视':viewDir==='top'?'俯视':viewDir==='left'?'侧视':'等轴'}}
+        {{viewDir==='front'?'前视':viewDir==='left'?'左视':viewDir==='back'?'后视':viewDir==='right'?'右视':viewDir==='top'?'上视':viewDir==='bottom'?'下视':'等轴'}}
       </view>
       <view class="tbtn" bindtap="fitView">适配</view>
       <view wx:if="{{modelKind!=='dxf'}}" class="tbtn {{gridOn?'on':''}}" bindtap="toggleGrid">网格</view>
@@ -128,7 +129,7 @@
     <view class="gcard">
       <view class="gtitle">快速上手</view>
       <view class="grow">· 单指拖动旋转，双指捏合缩放 / 平移</view>
-      <view class="grow">· 底部「着色」「正视」等按钮单击循环切换</view>
+      <view class="grow">· 底部「着色」「前视」等按钮单击循环切换</view>
       <view class="grow">· 「适配」缩放到全窗口，「测量」按钮循环选边 / 选面 / 测距</view>
       <view class="grow">· 「信息」查看体积 / 表面积 / 外形尺寸</view>
       <view class="grow">· 「网格 / 单位 / 适配」按需切换</view>

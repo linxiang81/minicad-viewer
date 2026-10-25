@@ -22,6 +22,37 @@ function stripComments(src) {
     .replace(/(^|[^:'"\\])\/\/[^\n]*/g, '$1'); // 行注释（避开 URL 里的 //）
 }
 
+// 源码级提取器：取顶层 function 声明的函数体。
+// 用**括号配对**而不是正则：正则 `\n  \}` 依赖缩进，重排代码就会静默失配
+// （第一版就是这么写的，失配后 segFn 为 null，报错信息还长得像被测代码坏了）。
+function functionBody(src, name) {
+  const i = src.indexOf('function ' + name);
+  if (i < 0) return null;
+  const open = src.indexOf('{', i);
+  if (open < 0) return null;
+  let depth = 0;
+  for (let k = open; k < src.length; k++) {
+    if (src[k] === '{') depth++;
+    else if (src[k] === '}') { depth--; if (depth === 0) return src.slice(open + 1, k); }
+  }
+  return null;
+}
+// 页面方法体提取：页面方法是对象成员形式（`name(...) {`），functionBody 只认
+// 顶层 function 声明，直接复用会恒返回 null。返回串从方法名开头起，
+// 调用方用 startsWith 验证「提取到的确实是这个方法」（防提取器静默失配）。
+// 调用点（如 this.handleTap(x, y);）以分号结尾，不满足 \s*\{，不会误命中。
+function methodBody(src, name) {
+  const m = new RegExp('\\b' + name + '\\s*\\([^)]*\\)\\s*\\{').exec(src);
+  if (!m) return null;
+  const open = src.indexOf('{', m.index);
+  let depth = 0;
+  for (let k = open; k < src.length; k++) {
+    if (src[k] === '{') depth++;
+    else if (src[k] === '}') { depth--; if (depth === 0) return src.slice(m.index, k + 1); }
+  }
+  return null;
+}
+
 // ── STL ──
 const { parseSTL } = require(path.join(ROOT, 'core/stl-parser.js'));
 
@@ -1744,36 +1775,7 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // 5) 零分配护栏：大模型 7.5 万线段，每段 new 一个 Vector3 就是 22 万个对象。
   //    iOS 上足以卡住一帧以上（约束 #11 的量级），而**症状是「点不动」**，
   //    与「选不中」难以区分 ⇒ 必须钉住。
-  //
-  //    提取函数体用**括号配对**而不是正则：正则 `\n  \}` 依赖缩进，重排代码就会静默失配
-  //    （第一版就是这么写的，失配后 segFn 为 null，报错信息还长得像被测代码坏了）。
-  function functionBody(src, name) {
-    const i = src.indexOf('function ' + name);
-    if (i < 0) return null;
-    const open = src.indexOf('{', i);
-    if (open < 0) return null;
-    let depth = 0;
-    for (let k = open; k < src.length; k++) {
-      if (src[k] === '{') depth++;
-      else if (src[k] === '}') { depth--; if (depth === 0) return src.slice(open + 1, k); }
-    }
-    return null;
-  }
-  // 页面方法体提取：页面方法是对象成员形式（`name(...) {`），functionBody 只认
-  // 顶层 function 声明，直接复用会恒返回 null。返回串从方法名开头起，
-  // 调用方用 startsWith 验证「提取到的确实是这个方法」（防提取器静默失配）。
-  // 调用点（如 this.handleTap(x, y);）以分号结尾，不满足 \s*\{，不会误命中。
-  function methodBody(src, name) {
-    const m = new RegExp('\\b' + name + '\\s*\\([^)]*\\)\\s*\\{').exec(src);
-    if (!m) return null;
-    const open = src.indexOf('{', m.index);
-    let depth = 0;
-    for (let k = open; k < src.length; k++) {
-      if (src[k] === '{') depth++;
-      else if (src[k] === '}') { depth--; if (depth === 0) return src.slice(m.index, k + 1); }
-    }
-    return null;
-  }
+  //    （functionBody / methodBody 两个提取器已提到文件顶层，供 R-VIEW 等组复用。）
   const segBody = functionBody(pc, 'segNearest');
   ok('R-PICK segNearest 的函数体可提取（提取失败即视为守护失效）', !!segBody, segBody ? 'ok' : 'not found');
   ok('R-PICK segNearest 内不得出现 new Vector3（零分配，iOS 上会卡帧）',
@@ -1846,10 +1848,24 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
   // 多视角量测：默认视角复现不出用户的故障，必须保留多视角这一路。
   ok('R-PICK 提供多视角选边量测（默认等轴视角 miss 恒为 0，复现不出故障）',
     /function __pickQualityViews\(/.test(pd), '缺多视角量测');
+  // 视角集合按**语义**钉（关键视角必须都在），不钉字面顺序与连续子串。
+  // 原因：字面连续子串会在扩列时误报（旧守护钉死 'iso','front','top','left','back'
+  // 这段连续字面，扩到 7 视图后子串不成立 → 明明实现正确却报红），
+  // 而且裸 pd 匹配会被注释里的视角名列表喂饱。先剥注释再从函数体里取数组。
+  const pdC = stripComments(pd);
+  const pvBody = functionBody(pdC, '__pickQualityViews');
+  const pvMatch = pvBody && /const\s+VIEWS\s*=\s*\[([^\]]*)\]/.exec(pvBody);
+  const pvViews = pvMatch
+    ? pvMatch[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+    : [];
   ok('R-PICK 多视角覆盖正对视角（front/back 是遮挡判据失效的那个视角）',
-    /'iso', 'front', 'top', 'left', 'back'/.test(pd), '视角集合缺正/后视');
+    pvViews.includes('front') && pvViews.includes('back'),
+    '视角集合缺正/后视，实际=' + JSON.stringify(pvViews));
+  ok('R-PICK 多视角覆盖上下/左右/等轴（bottom 的 up 覆盖最易写错，必须进量测）',
+    ['iso', 'left', 'right', 'top', 'bottom'].every(v => pvViews.includes(v)),
+    '视角集合缺 iso/left/right/top/bottom，实际=' + JSON.stringify(pvViews));
   ok('R-PICK 多视角含拉远档（用户缩小看全貌时边投影变细）',
-    /ZOOMS = \[1, 3\]/.test(pd), '缺缩放档');
+    /ZOOMS = \[1, 3\]/.test(pdC), '缺缩放档');
 
   // 9) 遮挡归因：必须能区分「剔除过头（真缺陷）」与「正确剔除（指标盲区）」。
   //    这条守护存在的理由：__pickQualityViews 把「没选中目标边」一律记 wrong，
@@ -1963,6 +1979,119 @@ const { experimentList } = require(path.join(ROOT, 'core/diag-experiments.js'));
     edgeTipRule ? '疑似全屏遮罩' : 'not found');
   ok('R-PICK 选边提示 z-index 低于测量面板（不得盖住结果面板）',
     /z-index:\s*1[0-9]/.test(edgeTipRule), 'z-index 过高');
+}
+
+// ── R-VIEW：视图切换（7 视图）+ 上/下视图的 up 覆盖与平行移动 ──
+// 为什么单测只钉「接线与不变量」：7 个视图的朝向是**数值事实**，由临时复验脚本
+// 走真实 setView → applyCamera → camera.lookAt → 读 camera.matrixWorld 逐个核对
+// （right/up/back 三轴 + 拖拽全程的连续性）。单测负责钉住那些
+// 一旦退化就静默失守、且症状与「视图切换坏了」完全同形的部分：
+// 视图集合被改小、up 覆盖被删、搬运被摘掉 ⇒ 用户看到的是「切到上视图后画面翻转」，
+// 但没有任何报错、也没有任何测试会红。
+{
+  const vr = fs.readFileSync(path.join(ROOT, 'render/viewer-render.js'), 'utf8');
+  const pgv = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.js'), 'utf8');
+  const wxv = fs.readFileSync(path.join(ROOT, 'pages/viewer/index.wxml'), 'utf8');
+  const vrC = stripComments(vr);   // 剥注释：注释里出现的视角名/函数名会把守护喂饱
+
+  // 0) 提取器自证：函数体取不到时，后续断言会**恒为真** ⇒ 必须先钉住「取得到」
+  const svBody = functionBody(vrC, 'setView');
+  const acBody = functionBody(vrC, 'applyCamera');
+  const fvBody = functionBody(vrC, 'fitView');
+  const tmBody = functionBody(vrC, 'touchMove');
+  const tuBody = functionBody(vrC, 'transportUp');
+  ok('R-VIEW 五个关键函数体均可提取（提取失败即视为守护失效）',
+    !!svBody && !!acBody && !!fvBody && !!tmBody && !!tuBody,
+    JSON.stringify({ setView: !!svBody, applyCamera: !!acBody, fitView: !!fvBody, touchMove: !!tmBody, transportUp: !!tuBody }));
+  ok('R-VIEW 提取器确实看到 setView 的真实代码（不是空壳）',
+    !!svBody && svBody.indexOf('dirToSpherical') >= 0, svBody ? svBody.slice(0, 60) : 'null');
+
+  // 1) setView 必须覆盖 7 个视图名（按 case 语义，不靠字面连续子串）
+  const VIEW_NAMES = ['iso', 'front', 'left', 'back', 'right', 'top', 'bottom'];
+  const caseNames = (svBody.match(/case\s+'([a-z]+)'/g) || []).map(s => s.replace(/^case\s+'|'$/g, ''));
+  ok('R-VIEW setView 覆盖 7 个视图名',
+    VIEW_NAMES.every(v => caseNames.includes(v)), '实际=' + JSON.stringify(caseNames));
+
+  // 2) up 覆盖：只有上/下视图需要，方向必须对
+  //    （上/下视图中视线与世界 up 平行，three 的 lookAt 只能靠 1e-4 扰动兜底 ⇒ 朝向不可预期）
+  function caseSlice(body, name) {
+    const start = body.indexOf("case '" + name + "'");
+    if (start < 0) return null;
+    const rest = body.slice(start + 6);
+    const m = /case\s+'|default:/.exec(rest);
+    return m ? body.slice(start, start + 6 + m.index) : body.slice(start);
+  }
+  const topCase = caseSlice(svBody, 'top');
+  const botCase = caseSlice(svBody, 'bottom');
+  ok('R-VIEW 上视图 up 覆盖为 (0,0,-1)（相机在上方时屏幕上方朝 -Z）',
+    !!topCase && /up\s*=\s*new THREE\.Vector3\(0,\s*0,\s*-1\)/.test(topCase),
+    topCase ? topCase.trim() : 'not found');
+  ok('R-VIEW 下视图 up 覆盖为 (0,0,1)（与上视图相反）',
+    !!botCase && /up\s*=\s*new THREE\.Vector3\(0,\s*0,\s*1\)/.test(botCase),
+    botCase ? botCase.trim() : 'not found');
+  // 其余 5 个视图不得带 up 覆盖（否则切回等轴时残留上/下视图的朝向）
+  const othersWithUp = ['iso', 'front', 'left', 'back', 'right']
+    .filter(v => { const c = caseSlice(svBody, v); return c && /up\s*=/.test(c); });
+  ok('R-VIEW 其余 5 个视图不得带 up 覆盖（切视图必须复位朝向）',
+    othersWithUp.length === 0, '仍带覆盖的视图=' + JSON.stringify(othersWithUp));
+  ok('R-VIEW setView 把 up 写回 orbit（覆盖必须进轨道状态，否则拖拽搬运无从谈起）',
+    /orbit\.up\s*=\s*up/.test(svBody), 'up 未落进 orbit');
+
+  // 3) applyCamera 必须真的用上覆盖（不得写死世界 up）
+  ok('R-VIEW applyCamera 使用 orbit.up 覆盖',
+    !!acBody && /const up = orbit\.up \|\| DEFAULT_UP/.test(acBody)
+      && /camera\.up\.set\(up\.x, up\.y, up\.z\)/.test(acBody), 'up 覆盖没接上');
+  ok('R-VIEW applyCamera 不再写死 camera.up.set(0, 1, 0)（那样覆盖等于没做）',
+    !!acBody && !/camera\.up\.set\(\s*0\s*,\s*1\s*,\s*0\s*\)/.test(acBody), '写死了世界 up');
+
+  // 4) up 覆盖必须跟着视线一起转（平行移动），否则拖到正面/背面机位时
+  //    up 与视线平行 ⇒ lookAt 退化 ⇒ 画面 180° 翻转（实测复现：相邻两帧跳 180.00°）
+  ok('R-VIEW touchMove 旋转时搬运 up 覆盖',
+    !!tmBody && /transportUp\(/.test(tmBody), '拖拽未搬运 up');
+  ok('R-VIEW 搬运发生在改 az/el 之后、applyCamera 之前',
+    !!tmBody && tmBody.indexOf('transportUp(') > tmBody.indexOf('orbit.az -=')
+      && tmBody.indexOf('transportUp(') < tmBody.indexOf('applyCamera()'), '搬运顺序错');
+  ok('R-VIEW transportUp 用最小旋转搬运（cross + atan2 + applyAxisAngle）',
+    !!tuBody && /crossVectors/.test(tuBody) && /atan2/.test(tuBody) && /applyAxisAngle/.test(tuBody), '搬运方式变了');
+  ok('R-VIEW transportUp 搬运后正交化（保证 up ⟂ 视线，不留数值漂移）',
+    !!tuBody && /addScaledVector/.test(tuBody), '缺正交化');
+
+  // 5) fitView 必须复位 up（适配回等轴视角后不该还是翻转过的朝向）
+  ok('R-VIEW fitView 复位 up 覆盖',
+    !!fvBody && /orbit\.up\s*=\s*null/.test(fvBody), 'fitView 未复位');
+
+  // 6) 页面层：循环顺序 = 用户指定的 7 视图顺序（等轴/前/左/后/右/上/下）
+  const cvBody = methodBody(stripComments(pgv), 'cycleView');
+  const cvMatch = cvBody && /\[[^\]]*\]/.exec(cvBody);
+  const cvOrder = cvMatch
+    ? cvMatch[0].slice(1, -1).split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+    : [];
+  ok('R-VIEW cycleView 循环顺序为等轴/前/左/后/右/上/下',
+    JSON.stringify(cvOrder) === JSON.stringify(VIEW_NAMES), '实际=' + cvOrder.join(','));
+  ok('R-VIEW 页面初始 viewDir 是等轴（与循环首项一致，第一次点击才进前视）',
+    /viewDir:\s*'iso'/.test(pgv), '初始 viewDir 不是 iso');
+
+  // 7) 按钮文案：7 个视图一一对应，顺序即循环顺序
+  const labelPairs = [];
+  const labelRe = /viewDir==='(\w+)'\s*\?\s*'([^']+)'/g;
+  let lm;
+  while ((lm = labelRe.exec(wxv)) !== null) labelPairs.push([lm[1], lm[2]]);
+  ok('R-VIEW 视图按钮文案覆盖 6 个非等轴视图',
+    JSON.stringify(labelPairs.map(p => p[0])) === JSON.stringify(['front', 'left', 'back', 'right', 'top', 'bottom']),
+    JSON.stringify(labelPairs));
+  ok('R-VIEW 视图按钮文案用词为前视/左视/后视/右视/上视/下视',
+    JSON.stringify(labelPairs.map(p => p[1])) === JSON.stringify(['前视', '左视', '后视', '右视', '上视', '下视']),
+    JSON.stringify(labelPairs.map(p => p[1])));
+  // 文案必须**全部两字**：等宽按钮才排得齐，用户一眼扫过就知道当前是哪个视图。
+  // 「上试图」这种笔误也在这一条里被挡住（3 字 ⇒ 长度不等）。
+  const ALL_LABELS = ['等轴'].concat(labelPairs.map(p => p[1]));
+  ok('R-VIEW 视图按钮文案全部两字（等轴/前视/左视/后视/右视/上视/下视）',
+    ALL_LABELS.length === 7 && ALL_LABELS.every(s => s.length === 2),
+    JSON.stringify(ALL_LABELS));
+  ok('R-VIEW 视图按钮默认分支文案为「等轴」',
+    /viewDir==='bottom'\s*\?\s*'下视'\s*:\s*'等轴'/.test(wxv), '默认分支文案变了');
+  ok('R-VIEW 视图按钮仍只对 3D 显示（DXF 是 2D，无 3D 视角概念）',
+    /wx:if="\{\{modelKind!=='dxf'\}\}"[\s\S]{0,120}?bindtap="cycleView"/.test(wxv), '视图按钮的显示条件变了');
 }
 
 // ── R-DEPTH：动态深度范围（near/far 随视距自适应，治 z-fighting）──

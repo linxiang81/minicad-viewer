@@ -30,7 +30,17 @@ function createViewer(canvas, opts) {
 
   const camera = new THREE.PerspectiveCamera(45, cssW / cssH, 0.01, 1e7);
   // 轨道状态（球坐标，围绕 target）
-  const orbit = { az: Math.PI / 4, el: Math.PI / 3, radius: 100, target: new THREE.Vector3(0, 0, 0) };
+  // up：本次视图的 up 覆盖（Vector3 或 null）。上/下视图中视线与世界 up(0,1,0) 平行，
+  // three 的 lookAt 只能靠 1e-4 扰动兜底 ⇒ 朝向不可预期，所以这两个视图必须显式给 up。
+  // 覆盖的 up 还要跟着视线一起转（见 transportUp），否则拖到正面/背面机位时
+  // up 与视线平行 ⇒ lookAt 退化 ⇒ 画面 180° 翻转。
+  const orbit = { az: Math.PI / 4, el: Math.PI / 3, radius: 100, target: new THREE.Vector3(0, 0, 0), up: null };
+  // 默认世界 up：除上/下视图外，所有视图都用它
+  const DEFAULT_UP = new THREE.Vector3(0, 1, 0);
+  // 视线方向 / 搬运轴的临时量，避免每帧分配
+  const _prevDir = new THREE.Vector3();
+  const _nextDir = new THREE.Vector3();
+  const _axis = new THREE.Vector3();
   const ROT_SPEED = 0.006;
   const PAN_SPEED = 0.0026;
 
@@ -95,6 +105,44 @@ function createViewer(canvas, opts) {
   let lastBuildMs = 0;
   let lastMeshStats = null;
 
+  // 视线方向（target→相机，已归一化）：直接由轨道参数算，不依赖上一次的 camera.position
+  function viewDir(out) {
+    const { az, el } = orbit;
+    return out.set(Math.sin(el) * Math.cos(az), Math.cos(el), Math.sin(el) * Math.sin(az));
+  }
+
+  // 把 up 覆盖沿视线平行移动（parallel transport）：随视线一起转，始终保持 up ⟂ 视线。
+  // 必须搬运的原因：up 若原地不动，拖到正面/背面机位时会与视线平行 ⇒ lookAt 退化 ⇒ 画面 180° 翻转。
+  // 平行移动是「最小旋转」，因此 az/el 各自变化时都不会额外引入滚转。
+  function transportUp(prevDir, nextDir) {
+    if (!orbit.up) return;
+    const axis = _axis.crossVectors(prevDir, nextDir);
+    const s = axis.length();
+    const c = prevDir.dot(nextDir);
+    if (s < 1e-9) {
+      // 视线几乎没转：无需搬运。反向的情形被 el 钳制挡住，这里只做兜底。
+      if (c < 0) {
+        const alt = _axis.crossVectors(prevDir, orbit.up);
+        const l2 = alt.length();
+        if (l2 > 1e-9) orbit.up.applyAxisAngle(alt.divideScalar(l2), Math.PI);
+      }
+      return;
+    }
+    axis.divideScalar(s);
+    orbit.up.applyAxisAngle(axis, Math.atan2(s, c));
+    // 正交化兜底：抹掉数值漂移出来的「与视线平行」分量，保证 lookAt 不退化
+    orbit.up.addScaledVector(nextDir, -orbit.up.dot(nextDir));
+    const len = orbit.up.length();
+    if (len < 1e-6) {
+      // 理论上到不了（up 始终 ⟂ 视线）：退回世界 up 在视线上的垂线
+      orbit.up.copy(DEFAULT_UP).addScaledVector(nextDir, -DEFAULT_UP.dot(nextDir));
+      const l2 = orbit.up.length();
+      if (l2 < 1e-6) orbit.up.set(0, 0, 1); else orbit.up.divideScalar(l2);
+    } else {
+      orbit.up.divideScalar(len);
+    }
+  }
+
   function applyCamera() {
     const { az, el, radius, target } = orbit;
     const sinE = Math.sin(el), cosE = Math.cos(el);
@@ -104,7 +152,9 @@ function createViewer(canvas, opts) {
       target.y + radius * cosE,
       target.z + radius * sinE * sinA
     );
-    camera.up.set(0, 1, 0);
+    // up 有覆盖就用覆盖（上/下视图），否则用世界 up(0,1,0)
+    const up = orbit.up || DEFAULT_UP;
+    camera.up.set(up.x, up.y, up.z);
     camera.lookAt(target);
     // 动态深度范围：near/far 随视距收紧，避免大 far/near 比导致的 z-fighting（远处碎片化）
     const dr = computeDepthRange({ dist: radius, R: modelR, target, gridExtent });
@@ -361,6 +411,8 @@ function createViewer(canvas, opts) {
     const fov = camera.fov * Math.PI / 180;
     orbit.radius = radius / Math.sin(fov / 2) * 1.25;
     orbit.az = Math.PI / 4; orbit.el = Math.PI / 3;
+    // 适配回等轴视角 ⇒ 清掉上/下视图遗留的 up 覆盖，否则朝向仍是翻转过的
+    orbit.up = null;
     applyCamera();
   }
 
@@ -404,8 +456,12 @@ function createViewer(canvas, opts) {
   function setView(name) {
     if (is2D) { fit2D(); return; }
     let s;
+    // up 覆盖：仅上/下视图需要（视线与世界 up 平行，lookAt 无法自洽）。
+    // 其它视图一律清空，避免切回等轴时残留上/下视图的朝向。
+    let up = null;
     switch (name) {
-      case 'top': s = dirToSpherical(0, 1, 0); break;
+      case 'top': s = dirToSpherical(0, 1, 0); up = new THREE.Vector3(0, 0, -1); break;
+      case 'bottom': s = dirToSpherical(0, -1, 0); up = new THREE.Vector3(0, 0, 1); break;
       case 'front': s = dirToSpherical(0, 0, 1); break;
       case 'back': s = dirToSpherical(0, 0, -1); break;
       case 'left': s = dirToSpherical(-1, 0, 0); break;
@@ -413,6 +469,7 @@ function createViewer(canvas, opts) {
       case 'iso': default: s = dirToSpherical(1, 1, 1); break;
     }
     orbit.az = s.az; orbit.el = s.el;
+    orbit.up = up;
     applyCamera();
   }
 
@@ -742,10 +799,15 @@ function createViewer(canvas, opts) {
     if (touches.length === 1 && lastTouches.length === 1) {
       const dx = touches[0].x - lastTouches[0].x;
       const dy = touches[0].y - lastTouches[0].y;
+      // 旋转前后各取一次视线方向：up 覆盖要跟着视线一起搬，
+      // 否则拖到正面/背面机位时 up 与视线平行 ⇒ lookAt 退化 ⇒ 画面 180° 翻转。
+      viewDir(_prevDir);
       orbit.az -= dx * ROT_SPEED;
       orbit.el -= dy * ROT_SPEED;
       const EPS = 0.05;
       orbit.el = Math.max(EPS, Math.min(Math.PI - EPS, orbit.el));
+      viewDir(_nextDir);
+      transportUp(_prevDir, _nextDir);
       applyCamera();
     } else if (touches.length === 2 && lastTouches.length === 2) {
       const dold = Math.hypot(lastTouches[0].x - lastTouches[1].x, lastTouches[0].y - lastTouches[1].y);

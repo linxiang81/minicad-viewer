@@ -761,8 +761,12 @@ Page({
     this.viewer && this.viewer.setMode(mode);
     this.setData({ mode });
   },
+  // 视图循环：等轴 → 前视 → 左视 → 后视 → 右视 → 上视 → 下视 → 回到等轴。
+  // 顺序即按钮文案顺序，用户按着按钮数就能数出还有几个视图；
+  // 按钮文案统一两字（等轴/前视/左视/后视/右视/上视/下视），按钮等宽、一眼扫过就知道当前是哪个视图。
+  // 'iso' 放在首位，初始 viewDir 也是 'iso'，所以第一次点击进入前视。
   cycleView() {
-    const order = ['front', 'top', 'left', 'iso'];
+    const order = ['iso', 'front', 'left', 'back', 'right', 'top', 'bottom'];
     const v = order[(order.indexOf(this.data.viewDir) + 1) % order.length];
     this.setData({ viewDir: v });
     this.viewer && this.viewer.setView(v);
