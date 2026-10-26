@@ -727,7 +727,10 @@ Page({
       }
       this._lastProbePickX = null; this._lastProbePickY = null;
       this._startProbeTimer();
-      this.setData({ probeActive: true, probeX: ts[0].x, probeY: ts[0].y, probeProgress: 0, probeReady: false });
+      // 不立刻点亮环：等半程（HOLD_MS/2 ≈ 300ms）仍不动才显示，让「一触即拖」
+      // 的旋转手势完全不闪环。环的点亮交给 _onProbeProgress 在 p≥0.5 时驱动；
+      // 这里只先把锚点位置备好，环出现时落在按下点。
+      this.setData({ probeActive: false, probeX: ts[0].x, probeY: ts[0].y, probeProgress: 0, probeReady: false });
     } else {
       this.probe.abort();
     }
@@ -896,8 +899,13 @@ Page({
     this.viewer.requestProbePick({ x, y, kind: this.data.measureKind });
   },
   _onProbeProgress(p) {
+    // 半程前不点亮环：手指不动达 HOLD_MS/2（≈300ms，即归一化进度 p=0.5）才显示，
+    // 使「按下即拖」的旋转手势完全不闪环 —— 移动超抖动预算时状态机会自行放弃
+    // 预备态（idle），此时环若还没点亮就永远不亮。半程后进度从 0.5 起填至 1.0
+    // （就绪）：环一出现即半满，传达「快就绪了」，不必从空圈重头走。
+    if (p < 0.5) return;
     // 只更新进度字段：整页 setData 会把 canvas 之外的都重算，代价高
-    this.setData({ probeProgress: p });
+    this.setData({ probeActive: true, probeProgress: p });
   },
   _hideProbeRing() {
     this.setData({ probeActive: false, probeProgress: 0, probeReady: false });
