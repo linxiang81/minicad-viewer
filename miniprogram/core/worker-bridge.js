@@ -13,10 +13,15 @@ const WORKER_PATH = 'workers/parse-worker.js';
 const INIT_TIMEOUT_MS = 60000;   // 与既有行为一致，首轮不以延长等待掩盖故障
 // 解析超时按平台取值（计划 §3.4 护栏 R4）：目的是让**我们自己的超时**先于系统杀进程触发，
 // 于是走「可 catch 的报错 + 释放」而不是「整个微信退出」。
-// iOS 25s 远早于观测到的 ~30~60s 死亡点。
-// ⚠️ 若 P1-1 判定 H6（iOS Worker 非真并行，整个小程序被冻结），IOS 超时须再降到 15s ——
-//    冻结期间超时是唯一的逃生口。改这一处即可，判决前不动。
-const PARSE_TIMEOUT_IOS = 25000;
+// ⚠️ 2026-11-09：iOS 由 25s 改为 90s，与 Android 对齐。
+//    25s 的唯一依据是「标准 Worker 时代观测到的 ~30~60s 死亡点」，而该结论已被
+//    §1.30 推翻（开 useExperimentalWorker 后墙钟上限消失：GL13035 import 从
+//    「死在 +38.7~40.4s」变成 1848 ms 通过）⇒ 25s 是过时产物，留着只会让 iOS
+//    在本可打开的模型上被提前放弃。
+//    H6（iOS Worker 非真并行）已排除 ⇒ 不再保留「降到 15s」的预案。
+// 仍按平台取值：两端数值当前相等，但 iOS 走实验 Worker，两端运行时特征不同，
+// 将来可能需要分别标定。
+const PARSE_TIMEOUT_IOS = 90000;
 const PARSE_TIMEOUT_ANDROID = 90000;
 const PARSE_TIMEOUT_DEFAULT = 120000; // devtools / 平台未知：保持既有行为
 const CLOSE_ACK_MS = 1000;       // dispose 回执等待上限（内部常量）

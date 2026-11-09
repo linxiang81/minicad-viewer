@@ -794,7 +794,7 @@ bench 解释的是**为什么慢**（iOS 的 wasm 执行比 Android 慢 5×~39×
 | 原计划项 | 原触发条件 | 现状 | 处置 |
 |---|---|---|---|
 | **Phase 3-B** 阶段化可中断（分批 `TransferRoots`、让出、协作式中止） | H1 或 H6 | H6 **排除**、H1 未定 | **仍不启动**。本轮最贵的一条（需改 OCCT facade、触及 R5 的 ABI 红线）。等 H1 有数据再说。 |
-| **R-11** iOS 超时 25s → 15s | H6 成立 | H6 **排除** | **仍不改**。25s 已远早于 ~30~60s 死亡点。 |
+| **R-11** iOS 超时 25s → 15s | H6 成立 | H6 **排除** | **作废**（触发条件 H6 已排除，且 iOS 的 25s 档本身已于 2026-11-09 调到 90s，见 §1.31）。 |
 | **Phase 3-D** 修跨模块 ABI | H4 成立 | H4 **排除** | **仍不执行**。 |
 | **Phase 3-A.1b** `OCCT_MMGT_OPT_DEFAULT=1` 替换手写 arena | H3 成立 | H3 **成立且已定性到工作量** | 决策规则命中「若真因是 H3 → 建议替换 arena」。⚠️ 但 §1.15 表明**杠杆是「减少执行的 wasm 工作量」**：arena 换的是**内存**，不是工作量 ⇒ 在 §1.15 的框架下它**不直接命中**。**暂不动**，且优先级应下调。 |
 | **Phase 3-A.2** 边采样批量 API | per-stage 数据 | ✅ **判死（两条独立理由）** | ① `edges` 仅占真文件成本 5%，且 `d120bdb` 已实现 `curvePointsBatch`；② **§1.15 证明减少 embind 调用次数完全无效**（每次调用开销 ≤ `getVolume` 的 0.027%），这个杠杆方向本身就错。 |
@@ -1725,3 +1725,35 @@ H6（冻结）在 experimental worker 下不成立。
 本轮账本甚至没有 build 戳（`unknown`）。下次改完代码重跑，旧 pass 会被当成
 「同一份代码」跳过 —— 新代码一次不跑、读数却像已验证。本轮用 `--fresh` 绕过；
 修法是 `modeTestPage` 开头现算指纹并回写 `ledger.build`。
+
+### 1.31 2026-11-09：iOS 解析预算 25s → **90s**（与 Android 对齐）
+
+**改动**：`miniprogram/core/worker-bridge.js` 的 `PARSE_TIMEOUT_IOS` 由 `25000` 改为
+`90000`，与 `PARSE_TIMEOUT_ANDROID` 相同；`PARSE_TIMEOUT_DEFAULT=120000` 仍只给
+devtools / 平台未知。守卫同步改在 `tools/worker-lifecycle-test.cjs`（R4 组）。
+
+**为什么改**：25s 这个数的**唯一依据**是「标准 Worker 时代观测到的 ~30~60s 死亡点」
+（§1.28）—— 目的是让**我们自己的超时**先于系统杀进程触发，走「可 catch 的报错 + 释放」
+而不是「整个微信退出」。而该依据已被 **§1.30 推翻**：开 `useExperimentalWorker` 后
+**墙钟上限消失**（GL13035 import 从「死在 +38.7~40.4 s」变成 1848 ms 通过；06L import 8611 ms）。
+⇒ 25s 是标准 Worker 时代的遗留产物，留着只会让 iOS 在**本可打开**的模型上被提前放弃
+（用户侧表现为「在 iOS 上打不开这个模型」，而同一文件在 Android 上整链只要 6891 ms，§1.8b）。
+
+**随之失效的旧结论**（本节同时是它们的作废记录）：
+
+| 旧结论 | 状态 | 依据 |
+|---|---|---|
+| 「iOS 有 ~30~60s 墙钟上限」（25s 预算的全部前提） | **推翻** | §1.30：experimental worker 下该上限消失 |
+| R-11「iOS 25s → 15s」 | **作废** | 触发条件 H6 已排除；25s 档已不存在 |
+| 用户文案「或改用安卓设备打开」 | **删除** | 两端预算已相同；且 §1.30 之后 iOS 算力已不比 Android 慢（1803 vs 1103 ops/s），换机不再能换来更多时间 |
+
+**顺带修掉一处假绿**：`tools/worker-lifecycle-test.cjs` 的「bridge lifecycle」段
+自 worker 分包特性（AGENTS 约束 #14）上线后就没跑过 —— 替身缺 `preDownloadSubpackage`，
+`ensureWorkerPackage()` 直接 reject，于是每个 `ensureReady()` 都抛，**该段全部断言
+（含护栏 R4）从未执行**。已给替身补上该 API（`withWorkerPkg`），该段现为 98 项全绿，
+R4 才真正对生产取值生效。
+
+**未验证**：本条改动由 `tools/unit-test.cjs`（571 项）与 `tools/worker-lifecycle-test.cjs`
+（R4 组）覆盖，**未做模拟器 / 真机验证**（按 R7）。
+90s 档在 iOS 真机上是否被触发过，**没有观测记录**；上一条 iOS 真机读数仍是
+§1.30 的 1848 ms（那次远在预算内，预算档位本就不构成读数变化）。

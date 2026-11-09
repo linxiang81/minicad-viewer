@@ -388,6 +388,13 @@ global.WXWebAssembly = {
     return w;
   }
 
+  // worker 分包（AGENTS 约束 #14）：createWorker 之前必须先 preDownloadSubpackage。
+  // 替身里缺这一项 ⇒ core/worker-pkg.js 直接 reject ⇒ 本段每个 ensureReady 都会炸，
+  // 于是整段「bridge lifecycle」连同护栏 R4 全部**静默失效**（断言跑不到 = 假绿）。
+  const withWorkerPkg = (wx) => Object.assign({
+    preDownloadSubpackage: (o) => { if (o && o.success) o.success({}); },
+  }, wx);
+
   // 成功：ready → parse result → close(回执)
   {
     const fw = makeFakeWorker();
@@ -396,7 +403,7 @@ global.WXWebAssembly = {
       if (msg.type === 'parse') setTimeout(() => w.emit({ type: 'result', id: msg.id, edges: [{ index: 0, length: 1 }], diagnostics: { objects: { live: {} } } }), 1);
       if (msg.type === 'dispose') setTimeout(() => w.emit({ type: 'closed', closeId: msg.closeId }), 1);
     };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     const ms = await bridge.ensureReady();
     ok('ensureReady 解析并探测 wire=typed', bridge.isReady() && bridge.getWire() === 'typed', { state: bridge.getState(), wire: bridge.getWire() });
@@ -414,7 +421,7 @@ global.WXWebAssembly = {
   {
     const fw = makeFakeWorker();
     fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     const p = bridge.parse({ method: 'fromBREP', text: 'x' });
@@ -431,7 +438,7 @@ global.WXWebAssembly = {
     const fw = makeFakeWorker();
     fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
     fw.throwOn = false;
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     fw.autoRespond = null;
@@ -445,7 +452,7 @@ global.WXWebAssembly = {
   {
     const fw = makeFakeWorker();
     fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     const realSetTimeout = global.setTimeout;
@@ -463,11 +470,11 @@ global.WXWebAssembly = {
     const runTimeoutCase = async (platform) => {
       const fw = makeFakeWorker();
       fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
-      global.wx = {
+      global.wx = withWorkerPkg({
         createWorker: () => fw,
         getDeviceInfo: () => ({ model: 'test', platform, system: 'sys' }),
         getAccountInfoSync: () => ({ miniProgram: { envVersion: 'develop' } }),
-      };
+      });
       const bridge = createBridge();
       await bridge.ensureReady();
       // 记录实际配置的超时值，同时把真实等待压到 1ms 免得测试干等
@@ -482,13 +489,14 @@ global.WXWebAssembly = {
     const ios = await runTimeoutCase('ios');
     const android = await runTimeoutCase('android');
     const devtools = await runTimeoutCase('devtools');
-    ok('R4 iOS 解析超时 = 25s（远早于观测到的 30~60s 死亡点）', ios.delays.indexOf(25000) >= 0, ios.delays);
+    ok('R4 iOS 解析超时 = 90s（与 Android 对齐）', ios.delays.indexOf(90000) >= 0, ios.delays);
     ok('R4 Android 解析超时 = 90s', android.delays.indexOf(90000) >= 0, android.delays);
     ok('R4 devtools/未知平台保留 120s 原值', devtools.delays.indexOf(120000) >= 0, devtools.delays);
-    ok('R4 平台取值互不串用（iOS 不取 Android/默认档）',
-      ios.delays.indexOf(90000) < 0 && ios.delays.indexOf(120000) < 0
-      && android.delays.indexOf(25000) < 0 && devtools.delays.indexOf(25000) < 0,
+    ok('R4 两端取值相等（旧的 25s 档已作废）',
+      ios.delays.indexOf(25000) < 0 && android.delays.indexOf(25000) < 0
+      && devtools.delays.indexOf(25000) < 0,
       { ios: ios.delays, android: android.delays, devtools: devtools.delays });
+    ok('R4 iOS 不取 devtools 默认档（120s 只留给平台未知）', ios.delays.indexOf(120000) < 0, ios.delays);
     ok('R4 超时以可 catch 的错误码中止并终止 Worker（而非进程消失）',
       ios.rejected && /PARSE_BUDGET_EXCEEDED/.test(ios.rejected.message)
       && /解析超时/.test(ios.rejected.message) && ios.state === 'closed' && ios.term, ios.rejected && ios.rejected.message);
@@ -501,7 +509,7 @@ global.WXWebAssembly = {
       if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
       if (msg.type === 'dispose') setTimeout(() => w.emit({ type: 'closed', closeId: msg.closeId }), 1);
     };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     let progressHits = 0;
@@ -516,7 +524,7 @@ global.WXWebAssembly = {
   {
     const fw = makeFakeWorker();
     fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'fatal', error: 'split instantiate failed: missing import function' }), 1); };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     let rejected = null;
     try { await bridge.ensureReady(); } catch (e) { rejected = e; }
@@ -528,7 +536,7 @@ global.WXWebAssembly = {
   {
     const fw = makeFakeWorker();
     fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     fw.emit({ type: 'stage-guard', id: 1, stage: 'import', wasmBytes: 123 });
@@ -545,7 +553,7 @@ global.WXWebAssembly = {
       if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
       if (msg.type === 'parse') setTimeout(() => w.emit({ type: 'stage-result', id: msg.id, stage: 'import', stats: { sampleHash: 'x' } }), 1);
     };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     const r = await bridge.parse({ method: 'fromBREP', text: 'x', stopAfter: 'import' });
@@ -563,7 +571,7 @@ global.WXWebAssembly = {
         w.emit({ type: 'stage-result', id: msg.id, stage: 'grow-ok', stats: { mb: 64 } });
       }, 1);
     };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     const r = await bridge.growProbe(256);
@@ -578,12 +586,12 @@ global.WXWebAssembly = {
     const store = new Map();
     const fw = makeFakeWorker();
     fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
-    global.wx = {
+    global.wx = withWorkerPkg({
       createWorker: () => fw,
       getStorageSync: (k) => (store.has(k) ? store.get(k) : ''),
       setStorageSync: (k, v) => { store.set(k, v); },
       removeStorageSync: (k) => { store.delete(k); },
-    };
+    });
     const diagCore = require(path.join(MP, 'core/diag.js'));
     diagCore.clearTrail();
     const bridge = createBridge();
@@ -619,7 +627,7 @@ global.WXWebAssembly = {
         w.emit({ type: 'stage-result', id: msg.id, stage: 'churn-ok', stats: { iterations: msg.iterations } });
       }, 1);
     };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     const r = await bridge.churnProbe('x', 5000);
@@ -639,7 +647,7 @@ global.WXWebAssembly = {
         w.emit({ type: 'stage-result', id: msg.id, stage: 'spin-ok', stats: { seconds: msg.seconds, iterations: 42 } });
       }, 1);
     };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     const r = await bridge.spinProbe('x', 3);
@@ -678,7 +686,7 @@ global.WXWebAssembly = {
             diagnostics: { bench: { opsPerSec: 1000, avgUsPerOp: 1000 } } });
         }, 300);
       };
-      global.wx = { createWorker: () => fw };
+      global.wx = withWorkerPkg({ createWorker: () => fw });
       const bridge = createBridge();
       await bridge.ensureReady();
       const r = await bridge.benchProbe('x', 300);
@@ -703,7 +711,7 @@ global.WXWebAssembly = {
       if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
       if (msg.type === 'bench-probe') w.emit({ type: 'stage-result', id: msg.id, stage: 'bench-ok', stats: { ms: 300, elapsedMs: 300, iterations: 1, opsPerSec: 3 }, diagnostics: { bench: { opsPerSec: 3 } } });
     };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     const r = await bridge.benchProbe('x', 300);
@@ -722,7 +730,7 @@ global.WXWebAssembly = {
         if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
         if (msg.type === 'bench-probe') setTimeout(() => w.emit({ type: 'error', id: msg.id, stage: 'bench-probe', message: 'bench boom' }), 260);
       };
-      global.wx = { createWorker: () => fw };
+      global.wx = withWorkerPkg({ createWorker: () => fw });
       const bridge = createBridge();
       await bridge.ensureReady();
       let rejected = null;
@@ -740,7 +748,7 @@ global.WXWebAssembly = {
     try {
       const fw = makeFakeWorker();
       fw.autoRespond = (msg, w) => { if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1); };
-      global.wx = { createWorker: () => fw };
+      global.wx = withWorkerPkg({ createWorker: () => fw });
       const bridge = createBridge();
       await bridge.ensureReady();
       const p = bridge.benchProbe('x', 3000);
@@ -754,7 +762,7 @@ global.WXWebAssembly = {
         if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
         if (msg.type === 'bench-probe') w.emit({ type: 'stage-result', id: msg.id, stage: 'bench-ok', stats: { opsPerSec: 5 }, diagnostics: { bench: { opsPerSec: 5 } } });
       };
-      global.wx = { createWorker: () => fw2 };
+      global.wx = withWorkerPkg({ createWorker: () => fw2 });
       const bridge2 = createBridge();
       await bridge2.ensureReady();
       const r2 = await bridge2.benchProbe('x', 300);
@@ -770,7 +778,7 @@ global.WXWebAssembly = {
       if (msg.type === 'init') setTimeout(() => w.emit({ type: 'ready', probe: { f32: [1.5, 2.5], ab: new ArrayBuffer(2) } }), 1);
       if (msg.type === 'parse') setTimeout(() => w.emit({ type: 'result', id: msg.id, edges: null, diagnostics: { bench: null } }), 1);
     };
-    global.wx = { createWorker: () => fw };
+    global.wx = withWorkerPkg({ createWorker: () => fw });
     const bridge = createBridge();
     await bridge.ensureReady();
     await bridge.parse({ method: 'importStep', text: 'x', profile: 'lite' });
