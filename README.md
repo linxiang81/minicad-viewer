@@ -44,9 +44,29 @@
 
 - 模型文件只在本机微信内解析和渲染，**不会上传到服务器**。
 - 历史文件列表仅保存在本机，清除小程序数据或更换设备后不会保留。
+
 ---
 
 ## 开发者文档
+
+### 本地配置（AppID 与 ICP 备案号）
+
+仓库不保存真实的微信小程序 AppID 与备案号，二者均在本地配置：
+
+1. **AppID**：在 `miniprogram/project.private.config.json` 的顶层 `appid` 字段填写自己的 AppID（或在微信开发者工具「详情 → 基本信息」中修改）。该文件已被 `.gitignore` 忽略，不会入库；`miniprogram/project.config.json` 保持占位值 `touristappid`。
+2. **ICP 备案号**：复制 `miniprogram/local.config.example.js` 为 `miniprogram/local.config.js`，填入 `icp` 字段（首次克隆后必须先复制，否则小程序无法编译）。
+
+可复制的示例：
+
+```powershell
+Copy-Item miniprogram\local.config.example.js miniprogram\local.config.js
+```
+
+```js
+module.exports = { icp: '粤ICP备XXXXXXXX号' };
+```
+
+### 文档
 
 | 文档 | 说明 |
 |---|---|
