@@ -1182,8 +1182,20 @@ ok('isDebug() 正式版为 false', freshDebug(mockWx('release').wxMock).isDebug(
 {
   const wxmlW = fs.readFileSync(path.join(ROOT, 'pages/welcome/index.wxml'), 'utf8');
   const wxssW = fs.readFileSync(path.join(ROOT, 'pages/welcome/index.wxss'), 'utf8');
-  ok('R-ICP 首页展示备案号（请填写ICP备案号）',
-    wxmlW.includes('请填写ICP备案号'), 'welcome wxml 缺备案号文本');
+  const welcomeJs = fs.readFileSync(path.join(ROOT, 'pages/welcome/index.js'), 'utf8');
+  const identityJs = fs.readFileSync(path.join(ROOT, 'core/identity.js'), 'utf8');
+  const gi = fs.readFileSync(path.join(ROOT, '..', '.gitignore'), 'utf8');
+  ok('R-ICP 首页备案号走数据绑定（源码不写死真实值）',
+    /\{\{icp\}\}/.test(wxmlW), 'welcome wxml 未绑定 {{icp}}');
+  ok('R-ICP 备案号来自本地私有配置 core/identity（缺失回退占位符）',
+    /require\(['"]\.\.\/\.\.\/core\/identity['"]\)/.test(welcomeJs)
+      && /icp:\s*identity\.icp/.test(welcomeJs)
+      && /请填写ICP备案号/.test(identityJs),
+    'welcome 未从 core/identity 注入 icp 或 identity 缺占位回退');
+  ok('R-ICP 本地私有配置被 .gitignore 忽略',
+    /miniprogram\/local\.config\.js/.test(gi)
+      && /miniprogram\/project\.private\.config\.json/.test(gi),
+    '.gitignore 缺本地私有配置条目');
   ok('R-ICP 备案样式有定义（提取器取不到即守护失效）',
     /\.icp\s*\{/.test(wxssW), 'welcome wxss 缺 .icp 规则');
 }

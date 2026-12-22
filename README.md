@@ -61,6 +61,34 @@ minicad-viewer/
 3. AppID 填自己的（或用测试号）
 4. 基础库版本选 **≥ 2.27.3**（workers 分包需要）
 
+#### 3.2.1 本地私有配置（真实 AppID / ICP 备案号）
+
+仓库不保存真实的微信小程序 AppID 与 ICP 备案号；这两个值由本机私有文件提供，相关文件已写入 `.gitignore`，不会被提交或推送。
+
+1. **真实 AppID**：创建或编辑 `miniprogram/project.private.config.json`，在顶层加入 `appid` 字段：
+
+   ```json
+   {
+     "appid": "wx你的真实AppID"
+   }
+   ```
+
+   微信开发者工具会优先读取该文件中的 `appid`（在「详情 → 基本信息」里修改 AppID 时也会写回此文件），而仓库中的 `miniprogram/project.config.json` 保持占位值 `touristappid`（游客模式）。
+2. **ICP 备案号**：复制示例文件后填入真实备案号：
+
+   ```powershell
+   Copy-Item miniprogram\local.config.example.js miniprogram\local.config.js
+   ```
+
+   然后编辑 `miniprogram/local.config.js`：
+
+   ```js
+   module.exports = { icp: '粤ICP备XXXXXXXX号' };
+   ```
+
+   `miniprogram/core/identity.js` 直接 `require` 这个本地文件，**首次克隆后必须先复制示例文件**，否则小程序无法编译。首页左下角备案信息由 `pages/welcome/index.wxml` 绑定 `{{icp}}` 展示；`tools/badge-automator.cjs` 也会从 `project.private.config.json`（或环境变量 `MINICAD_APPID`）读取 AppID，缺省回退 `touristappid`。
+3. 注意：`miniprogram/local.config.js` 不进入 Git，但位于 `miniprogram/` 目录下，本地构建/上传时会随小程序代码包一起上传（备案号本身按要求需在小程序界面展示）。
+
 ### 3.3 wasm 产物
 
 > ⚠️ **产物版本必须成套**。产品用的是「命名版 primary」：primary/secondary 由同一次构建切出，glue 是 `occt-wasm.js`。**`mvp/` 归档里的是 POC 期的旧产物**（旧 primary/secondary + `glue.js`），与当前产品**不兼容**，不要混用。

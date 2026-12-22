@@ -21,6 +21,17 @@ const automator = require(path.resolve(ROOT, 'mvp/tools/node_modules/miniprogram
 const CLI = 'C:\\Program Files (x86)\\Tencent\\微信web开发者工具\\cli.bat';
 const PROJECT = path.resolve(ROOT, 'miniprogram');
 const LOGS = path.resolve(ROOT, 'logs');
+
+// 真实 AppID 不入库：优先环境变量，其次本地私有配置 project.private.config.json
+function localAppId() {
+  if (process.env.MINICAD_APPID) return process.env.MINICAD_APPID;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.resolve(PROJECT, 'project.private.config.json'), 'utf8'));
+    if (cfg && cfg.appid) return cfg.appid;
+  } catch (e) {}
+  return 'touristappid';
+}
+const APP_ID = localAppId();
 const AUTO_PORT = Number(process.env.AUTO_PORT || 9423);
 const WS = `ws://127.0.0.1:${AUTO_PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -66,7 +77,7 @@ function ok(cond, label, extra) {
 
       // 关键：先 mock 再 reLaunch，确保页面 onLoad 读到的就是被替换的值
       await mini.mockWxMethod('getAccountInfoSync', {
-        miniProgram: { envVersion: c.env, version: '1.0.0', appId: 'touristappid' },
+        miniProgram: { envVersion: c.env, version: '1.0.0', appId: APP_ID },
       });
       await mini.reLaunch('/pages/welcome/index');
       await sleep(2200);

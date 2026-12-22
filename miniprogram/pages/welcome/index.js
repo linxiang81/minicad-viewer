@@ -4,6 +4,7 @@ const { pickFile, saveToUserData, UnsupportedError } = require('../../core/file-
 const debug = require('../../core/debug');
 const log = require('../../core/log');
 const feedback = require('../../core/feedback');
+const identity = require('../../core/identity');
 
 // 文件接收失败埋点（约束 #5：真机 readFile 不回调 / permission denied）。只记格式与分类，不记文件名。
 function fileReadEvent(phase, ext, e) {
@@ -16,7 +17,7 @@ function fileReadEvent(phase, ext, e) {
 }
 
 Page({
-  data: { history: [], hasHistory: false, loading: false, tip: '', showSelfTest: false, verBadge: null },
+  data: { history: [], hasHistory: false, loading: false, tip: '', showSelfTest: false, verBadge: null, icp: identity.icp },
 
   onLoad() {
     // 开发态（develop）才显示底部自测区；体验版/正式版（客户使用）隐藏，见 core/debug.js

@@ -35,6 +35,6 @@
     </view>
   </block>
 
-  <!-- ICP 备案：监管要求备案信息在小程序内可见；常驻底部，纯静态文本 -->
-  <view class="icp">请填写ICP备案号</view>
+  <!-- ICP 备案：监管要求备案信息在小程序内可见；值来自本地私有配置 core/identity.js（见 README §3.2.1） -->
+  <view class="icp">{{icp}}</view>
 </view>

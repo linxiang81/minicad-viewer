@@ -31,3 +31,7 @@ logs/preview-qr.png
 
 # 大体积测试夹具（不入库：选边验证用的真实装配体，单个 2.7MB）
 tools/fixtures/
+
+# 本地私有配置（真实 AppID / ICP 备案号，不入库；说明见 README §3.2.1）
+miniprogram/project.private.config.json
+miniprogram/local.config.js
